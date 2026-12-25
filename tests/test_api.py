@@ -50,3 +50,43 @@ async def test_api_key_is_required(client):
         response = await client.post("/runs", json={"message": "hi"}, headers=headers)
         assert response.status_code == 401
     assert (await client.get("/healthz", headers={"Authorization": ""})).status_code == 200
+
+
+async def test_decide_stop_and_read_the_log(client, queue):
+    run = (await client.post("/runs", json={"message": "hi"})).json()
+    url = f"/runs/{run['id']}"
+    claimed = await queue.claim(30, 5)
+    action = await queue.propose_action(claimed.id, "call-1", "send", {"to": "bob"})
+    await queue.wait(claimed)
+
+    [shown] = (await client.get(f"{url}/actions")).json()
+    assert (shown["tool"], shown["args"], shown["status"]) == ("send", {"to": "bob"}, "pending")
+    decision = f"{url}/actions/{action.id}/decision"
+    assert (await client.post(decision, json={"approve": True})).json()["status"] == "approved"
+    assert (await client.post(decision, json={"approve": False})).status_code == 409
+    missing = f"{url}/actions/{uuid4()}/decision"
+    assert (await client.post(missing, json={"approve": True})).status_code == 404
+
+    assert (await client.post(f"{url}/stop")).json()["status"] == "stopped"
+    assert (await client.post(f"{url}/stop")).status_code == 200
+    log = [event["kind"] for event in (await client.get(f"{url}/events")).json()]
+    assert log == [
+        "started",
+        "approval_requested",
+        "waiting",
+        "approved",
+        "stop_requested",
+        "stopped",
+    ]
+
+
+async def test_new_endpoints_need_the_api_key(client):
+    base = f"/runs/{uuid4()}"
+    for method, path in [
+        ("GET", "/actions"),
+        ("GET", "/events"),
+        ("POST", "/stop"),
+        ("POST", f"/actions/{uuid4()}/decision"),
+    ]:
+        response = await client.request(method, base + path, headers={"Authorization": ""})
+        assert response.status_code == 401

@@ -8,7 +8,7 @@ import signal
 import uvicorn
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-from loop_server.agent import build_agent
+from loop_server.agent import build_agent, make_model
 from loop_server.api import create_app
 from loop_server.config import ApiSettings, Settings
 from loop_server.db import RunQueue, migrate, open_pool
@@ -20,8 +20,9 @@ async def run_worker(settings: Settings) -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     async with open_pool(settings.database_url, settings.concurrency + 4) as pool:
-        agent = build_agent(settings.model, AsyncPostgresSaver(pool))
-        await Worker(RunQueue(pool), agent, settings).serve(stop)
+        queue = RunQueue(pool)
+        agent = build_agent(make_model(settings), AsyncPostgresSaver(pool), queue)
+        await Worker(queue, agent, settings).serve(stop)
 
 
 def main() -> None:

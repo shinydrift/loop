@@ -28,7 +28,7 @@ async def test_an_old_lease_cannot_change_the_run(queue):
     await expire(queue)
     new = await queue.claim(30, 5)
     assert new.id == old.id
-    assert not await queue.renew(old, 30)
+    assert await queue.renew(old, 30) == "lost"
     assert not await queue.succeed(old, "stale")
     assert await queue.succeed(new, "fresh")
     assert (await queue.get(new.id)).output == "fresh"

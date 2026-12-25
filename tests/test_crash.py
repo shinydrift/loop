@@ -9,7 +9,7 @@ from pathlib import Path
 
 def start_worker(log_file: Path, mode: str, database_url: str) -> subprocess.Popen:
     return subprocess.Popen(
-        [sys.executable, str(Path(__file__).parent / "scripted.py"), str(log_file), mode],
+        [sys.executable, str(Path(__file__).parent / "scripted.py"), str(log_file), *mode.split()],
         env={**os.environ, "LOOP_DATABASE_URL": database_url},
     )
 

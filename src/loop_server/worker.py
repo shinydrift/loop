@@ -10,19 +10,26 @@ from langgraph.graph.state import CompiledStateGraph
 
 from loop_server.config import Settings
 from loop_server.db import Run, RunQueue
+from loop_server.guard import RUN_KEY, SpendCapReached, SpendMeter
 
 log = logging.getLogger(__name__)
 
-# Saved with each checkpoint, to tell which run it came from.
-RUN_KEY = "loop_run_id"
+# Trying again would only hit the same limit, or hand out more steps.
+NOT_RETRIED = (GraphRecursionError, SpendCapReached)
 
 
-async def execute(agent: CompiledStateGraph, run: Run, max_steps: int) -> str:
-    """Start the run, or continue it from its last saved step."""
+async def execute(
+    agent: CompiledStateGraph, run: Run, max_steps: int, meter: SpendMeter
+) -> str | None:
+    """Start the run, or continue it from its last saved step.
+
+    Returns the agent's answer, or None if the run now waits for an approval.
+    """
     config = {
         "configurable": {"thread_id": str(run.thread_id)},
         "metadata": {RUN_KEY: str(run.id)},
         "recursion_limit": max_steps,
+        "callbacks": [meter],
     }
     state = await agent.aget_state(config)
     started = (state.metadata or {}).get(RUN_KEY) == str(run.id)
@@ -32,6 +39,8 @@ async def execute(agent: CompiledStateGraph, run: Run, max_steps: int) -> str:
         # "sync" saves each step before the next one begins.
         await agent.ainvoke(new_input, config, durability="sync")
         state = await agent.aget_state(config)
+    if state.next:
+        return None
     last = state.values["messages"][-1]
     return last.text if isinstance(last, AIMessage) else ""
 
@@ -41,6 +50,7 @@ class Worker:
         self.queue = queue
         self.agent = agent
         self.settings = settings
+        self.price = settings.price()
 
     async def serve(self, stop: asyncio.Event) -> None:
         """Work until stop is set, then hand unfinished runs back."""
@@ -74,14 +84,19 @@ class Worker:
 
     async def process(self, run: Run) -> None:
         log.info("run %s: attempt %s", run.id, run.attempt)
-        work = asyncio.create_task(execute(self.agent, run, self.settings.max_steps))
+        meter = SpendMeter(self.queue, self.settings, self.price, run.id)
+        work = asyncio.create_task(execute(self.agent, run, self.settings.max_steps, meter))
         lease = asyncio.create_task(self._hold_lease(run))
         try:
             await asyncio.wait({work, lease}, return_when=asyncio.FIRST_COMPLETED)
-            if not work.done():
-                log.warning("run %s: lease lost, stopping", run.id)
+            if work.done():
+                await self._record(run, work)
                 return
-            await self._record(run, work)
+            reason = lease.result()
+            log.warning("run %s: ending early, lease says %r", run.id, reason)
+            await _stop(work)
+            if reason == "stop":
+                await self.queue.mark_stopped(run)
         except asyncio.CancelledError:
             await _stop(work)
             await self.queue.release(run)
@@ -96,36 +111,40 @@ class Worker:
     async def _record(self, run: Run, work: asyncio.Task) -> None:
         error = work.exception()
         if error is None:
-            await self.queue.succeed(run, work.result())
-            log.info("run %s: succeeded", run.id)
+            answer = work.result()
+            if answer is None:
+                await self.queue.wait(run)
+                log.info("run %s: waiting for approval", run.id)
+            else:
+                await self.queue.succeed(run, answer)
+                log.info("run %s: succeeded", run.id)
             return
         log.error("run %s: attempt %s failed", run.id, run.attempt, exc_info=error)
         text = f"{type(error).__name__}: {error}"
-        # Retrying a run that hit the step limit would only hand it more steps.
-        if isinstance(error, GraphRecursionError) or run.attempt >= self.settings.max_attempts:
+        if isinstance(error, NOT_RETRIED) or run.attempt >= self.settings.max_attempts:
             await self.queue.fail(run, text)
         else:
             await self.queue.retry(run, text, delay_seconds=min(2**run.attempt, 60))
 
-    async def _hold_lease(self, run: Run) -> None:
-        """Renew the lease until it is lost, then return."""
+    async def _hold_lease(self, run: Run) -> str:
+        """Renew the lease until the run must end. Returns "stop" or "lost"."""
         lease_seconds = self.settings.lease_seconds
         # Counted from before each renewal, so this never outlasts the real lease.
         deadline = time.monotonic() + lease_seconds * 0.9
         while True:
-            await asyncio.sleep(lease_seconds / 4)
+            # Renewing is also how a worker hears about a stop, so do it often.
+            await asyncio.sleep(min(lease_seconds / 4, 2))
             asked_at = time.monotonic()
             try:
-                async with asyncio.timeout_at(
-                    asyncio.get_running_loop().time() + max(deadline - asked_at, 0)
-                ):
-                    if not await self.queue.renew(run, lease_seconds):
-                        return
+                async with asyncio.timeout(max(deadline - asked_at, 0)):
+                    state = await self.queue.renew(run, lease_seconds)
+                if state != "held":
+                    return state
                 deadline = asked_at + lease_seconds * 0.9
             except Exception:
                 log.warning("run %s: could not renew the lease", run.id, exc_info=True)
                 if time.monotonic() >= deadline:
-                    return
+                    return "lost"
 
 
 async def _stop(task: asyncio.Task) -> None:

@@ -3,6 +3,7 @@ import os
 import psycopg
 import pytest
 import pytest_asyncio
+from scripted import SCRIPTED
 
 from loop_server.config import Settings
 from loop_server.db import RunQueue, migrate, open_pool
@@ -26,11 +27,12 @@ async def queue(database_url):
     async with open_pool(database_url) as pool:
         async with pool.connection() as conn:
             await conn.execute(
-                "truncate runs, threads, checkpoints, checkpoint_blobs, checkpoint_writes"
+                "truncate runs, threads, actions, run_events, "
+                "checkpoints, checkpoint_blobs, checkpoint_writes"
             )
         yield RunQueue(pool)
 
 
 @pytest.fixture
 def settings(database_url) -> Settings:
-    return Settings(database_url=database_url, lease_seconds=2, poll_seconds=0.05)
+    return Settings(database_url=database_url, lease_seconds=2, poll_seconds=0.05, **SCRIPTED)

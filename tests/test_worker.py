@@ -2,20 +2,23 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
-from deepagents import create_deep_agent
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from scripted import ScriptedModel
 
+from loop_server.agent import build_agent
+from loop_server.guard import Access, SpendMeter
 from loop_server.worker import Worker, execute
 
 
 def make_agent(queue, step=None):
-    return create_deep_agent(
-        model=ScriptedModel(steps=[step.name] if step else []),
-        tools=[step] if step else [],
-        checkpointer=AsyncPostgresSaver(queue.pool),
+    return build_agent(
+        ScriptedModel(steps=[step.name] if step else []),
+        AsyncPostgresSaver(queue.pool),
+        queue,
+        [step] if step else [],
+        {step.name: Access.ALLOW} if step else {},
     )
 
 
@@ -94,9 +97,10 @@ async def test_step_limit_fails_the_run_at_once(queue, settings):
 async def test_result_saved_before_a_crash_is_not_recomputed(queue, settings):
     run = await queue.enqueue("once")
     agent = make_agent(queue)
-    first = await execute(agent, run, settings.max_steps)
+    meter = SpendMeter(queue, settings, settings.price(), run.id)
+    first = await execute(agent, run, settings.max_steps, meter)
     agent.ainvoke = None  # calling the agent again would raise
-    assert await execute(agent, run, settings.max_steps) == first
+    assert await execute(agent, run, settings.max_steps, meter) == first
 
 
 @pytest.fixture

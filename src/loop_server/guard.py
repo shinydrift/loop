@@ -1,0 +1,187 @@
+"""Guardrails that hold whatever the model says: tool access, approvals and spend caps."""
+
+from collections.abc import Mapping
+from decimal import Decimal
+from enum import Enum
+from typing import Any
+from uuid import UUID
+
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.messages import ToolMessage
+from langchain_core.outputs import LLMResult
+from langgraph.types import interrupt
+
+from loop_server.config import Price, Settings
+from loop_server.db import Action, RunQueue
+
+# Saved with each checkpoint, to tell which run it came from.
+RUN_KEY = "loop_run_id"
+
+LOGGED_CHARACTERS = 2_000
+
+
+class Access(Enum):
+    # Runs at once, and may run again after a crash. Only for tools that change nothing
+    # outside the agent's own saved state.
+    ALLOW = "allow"
+    # Waits for a person's yes, then runs at most once.
+    ASK = "ask"
+
+
+class ToolGuard(AgentMiddleware):
+    """Blocks every tool that is not listed, and holds the ones that need approval."""
+
+    def __init__(self, queue: RunQueue, access: Mapping[str, Access]) -> None:
+        super().__init__()
+        self.queue = queue
+        self.access = access
+
+    async def awrap_model_call(self, request, handler):
+        # Hiding a tool only saves the model a wasted call. awrap_tool_call does the blocking.
+        listed = [
+            tool
+            for tool in request.tools
+            if (tool.get("name") if isinstance(tool, dict) else tool.name) in self.access
+        ]
+        return await handler(request.override(tools=listed))
+
+    async def awrap_tool_call(self, request, handler):
+        call = request.tool_call
+        run_id = UUID(request.runtime.config["metadata"][RUN_KEY])
+        access = self.access.get(call["name"])
+        if access is None:
+            await self.queue.log(run_id, "tool_blocked", tool=call["name"])
+            return _reply(call, "This tool is not allowed.", error=True)
+        if access is Access.ASK:
+            return await self._ask(run_id, request, handler)
+        return await self._run(run_id, request, handler)
+
+    async def _ask(self, run_id: UUID, request, handler) -> ToolMessage:
+        call = request.tool_call
+        action = await self.queue.propose_action(run_id, call["id"], call["name"], call["args"])
+        if (action.tool, action.args) != (call["name"], call["args"]):
+            return _reply(call, "Not done: this call reused the id of another one.", error=True)
+        if action.status == "pending":
+            # Ends this attempt. The run comes back here once the decision is recorded.
+            interrupt({"action_id": str(action.id)})
+        if action.status == "rejected":
+            reason = f" They said: {action.note}" if action.note else ""
+            return _reply(call, f"Not done: the person declined this.{reason}", error=True)
+        if action.status in ("done", "failed"):
+            return _reply(call, action.result, error=action.status == "failed")
+        if action.status == "approved" and await self.queue.begin_action(action):
+            return await self._run_once(run_id, action, request, handler)
+        if action.status == "executing":
+            return _reply(
+                call,
+                "Outcome unknown: the server was interrupted while doing this, so it may or may "
+                "not have happened. Check before you try again.",
+                error=True,
+            )
+        return _reply(call, "Not done: the run was stopped.", error=True)
+
+    async def _run_once(self, run_id: UUID, action: Action, request, handler) -> ToolMessage:
+        try:
+            reply = await self._run(run_id, request, handler)
+        except Exception as error:
+            # Raising would retry the run. The person approved one try, so report it instead.
+            text = f"{type(error).__name__}: {error}. It may have partly happened."
+            reply = _reply(request.tool_call, text, error=True)
+        status = "failed" if reply.status == "error" else "done"
+        await self.queue.finish_action(action, status, reply.text)
+        return reply
+
+    async def _run(self, run_id: UUID, request, handler):
+        call = request.tool_call
+        await self.queue.log(run_id, "tool_started", tool=call["name"], args=_short(call["args"]))
+        try:
+            reply = await handler(request)
+        except Exception as error:
+            await self.queue.log(run_id, "tool_failed", tool=call["name"], error=_short(error))
+            raise
+        result = reply.text if isinstance(reply, ToolMessage) else ""
+        failed = isinstance(reply, ToolMessage) and reply.status == "error"
+        await self.queue.log(
+            run_id,
+            "tool_failed" if failed else "tool_finished",
+            tool=call["name"],
+            result=_short(result),
+        )
+        return reply
+
+
+def _reply(call: Mapping[str, Any], text: str | None, error: bool) -> ToolMessage:
+    return ToolMessage(
+        text or "",
+        name=call["name"],
+        tool_call_id=call["id"],
+        status="error" if error else "success",
+    )
+
+
+def _short(value: object) -> str:
+    text = str(value)
+    return text if len(text) <= LOGGED_CHARACTERS else text[:LOGGED_CHARACTERS] + "…"
+
+
+class SpendCapReached(Exception):
+    pass
+
+
+class SpendMeter(AsyncCallbackHandler):
+    """Records what each model call costs, and refuses new calls once a cap is reached.
+
+    It listens to the model itself, so it also counts calls the harness makes on its own,
+    such as summaries.
+    """
+
+    # Without this, LangChain would log an error raised here and make the call anyway.
+    raise_error = True
+
+    def __init__(self, queue: RunQueue, settings: Settings, price: Price, run_id: UUID) -> None:
+        self.queue = queue
+        self.settings = settings
+        self.price = price
+        self.loop_run_id = run_id
+
+    async def on_chat_model_start(self, serialized, messages, **kwargs) -> None:
+        run, day = await self.queue.spent(self.loop_run_id)
+        if run >= self.settings.max_run_usd:
+            raise SpendCapReached(
+                f"This run has spent ${run:.2f} of its ${self.settings.max_run_usd} limit."
+            )
+        if day >= self.settings.max_day_usd:
+            raise SpendCapReached(
+                f"Today's runs have spent ${day:.2f} of the ${self.settings.max_day_usd} daily "
+                "limit, which resets at midnight UTC."
+            )
+
+    async def on_llm_end(self, response: LLMResult, **kwargs) -> None:
+        for generations in response.generations:
+            usage = getattr(generations[0].message, "usage_metadata", None)
+            if not usage:
+                raise SpendCapReached("The model did not report its usage, so it cannot be capped.")
+            await self.queue.log(
+                self.loop_run_id,
+                "model_call",
+                cost_of(usage, self.price),
+                input_tokens=usage["input_tokens"],
+                output_tokens=usage["output_tokens"],
+            )
+
+
+def cost_of(usage: Mapping[str, Any], price: Price) -> Decimal:
+    details = usage.get("input_token_details") or {}
+    read = details.get("cache_read") or 0
+    # Anthropic charges twice the input price to cache for an hour.
+    hour_write = details.get("ephemeral_1h_input_tokens") or 0
+    write = (details.get("cache_creation") or 0) + (details.get("ephemeral_5m_input_tokens") or 0)
+    fresh = usage["input_tokens"] - read - write - hour_write
+    return (
+        fresh * price.input
+        + read * price.cache_read
+        + write * price.cache_write
+        + hour_write * price.input * 2
+        + usage["output_tokens"] * price.output
+    ) / 1_000_000
