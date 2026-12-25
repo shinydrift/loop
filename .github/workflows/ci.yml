@@ -7,7 +7,21 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        containers:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: loop_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx install uv
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+  containers:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
