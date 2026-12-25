@@ -9,21 +9,19 @@ decide which tools run, which wait for a person, and how much a run may spend.
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/), Postgres 16 and a model provider key.
+You need Docker and a model provider key.
 
 ```bash
-docker run -d --name loop-postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=loop \
-    -p 127.0.0.1:5432:5432 postgres:16
-cp .env.example .env            # then set LOOP_API_KEY
-export ANTHROPIC_API_KEY=...    # the model key is read from the environment, not .env
-
-uv run loop-server migrate
-uv run loop-server api          # in one terminal
-uv run loop-server worker       # in another; start as many as you like
+cp .env.example .env      # then set LOOP_API_KEY and ANTHROPIC_API_KEY in it
+docker compose up --build
 ```
 
+This starts Postgres, updates its tables, and runs the API on port 8000 and one worker. Only
+your computer can reach them. The data survives `docker compose down`; adding `-v` deletes it.
+The agent works, and scheduled tasks run, only while your computer is awake.
+
 ```bash
-curl localhost:8000/runs -H "Authorization: Bearer $LOOP_API_KEY" \
+curl localhost:8000/runs -H "Authorization: Bearer <your LOOP_API_KEY>" \
     -H "Content-Type: application/json" -d '{"message": "What time is it in Tokyo?"}'
 ```
 
@@ -41,7 +39,16 @@ safely, send the same `Idempotency-Key` header with it.
 | `POST /runs/{id}/stop` | Stop the run |
 | `GET /runs/{id}/events` | The run log: attempts, tool calls, decisions and model costs |
 
-After an update, run `loop-server migrate` again before you restart the API and workers.
+To work on the code, run the parts without containers, using
+[uv](https://docs.astral.sh/uv/):
+
+```bash
+docker compose up -d postgres
+export ANTHROPIC_API_KEY=...    # without containers, it is not read from .env
+uv run loop-server migrate      # again after each update
+uv run loop-server api          # in one terminal
+uv run loop-server worker       # in another; start as many as you like
+```
 
 ## Connect Slack
 
@@ -50,7 +57,8 @@ After an update, run `loop-server migrate` again before you restart the API and 
 2. Under Basic Information, create an app-level token with `connections:write`. Put it in
    `.env` as `LOOP_SLACK_APP_TOKEN`.
 3. Install the app to your workspace. Put the bot token in `.env` as `LOOP_SLACK_BOT_TOKEN`.
-4. Run `uv run loop-server slack`, next to the worker.
+4. Run `docker compose --profile slack up --build`, or `uv run loop-server slack` next to the
+   worker.
 
 It connects out to Slack, so it needs no public address. Then:
 
@@ -74,8 +82,8 @@ server was down run once. A crash at the wrong moment can post an answer twice, 
 
 ## Deploy it
 
-The [`Dockerfile`](Dockerfile) builds one image for every part, for any container host such as
-Render or Kubernetes. The parts share nothing but Postgres, and all settings are environment
+The [`Dockerfile`](Dockerfile) builds one image for every part. The same image that runs
+locally runs on EKS or any other container host. The parts share nothing but Postgres, and all settings are environment
 variables.
 
 | Command | Run it as |
@@ -124,7 +132,8 @@ All settings are in [`config.py`](src/loop_server/config.py).
 The tests empty their database, so they use a separate one whose name must end in `_test`.
 
 ```bash
-docker exec loop-postgres createdb -U postgres loop_test
+docker compose up -d --wait postgres
+docker compose exec postgres createdb -U postgres loop_test
 export LOOP_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/loop_test
 uv run pytest
 uv run ruff check . && uv run ruff format --check .

@@ -1,0 +1,52 @@
+# Runs every part on one computer: docker compose up --build
+x-server: &server
+  image: loop-server
+  build: .
+  env_file: .env
+  environment:
+    LOOP_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/loop
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      # Fine here only because the port is open to this computer alone.
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: loop
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      # Over TCP, because the server's first-time setup answers only on its local socket.
+      test: pg_isready -h 127.0.0.1 -U postgres -d loop
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    <<: *server
+    command: loop-server migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *server
+    ports: ["127.0.0.1:8000:8000"]
+
+  worker:
+    <<: *server
+    command: loop-server worker
+
+  # Needs the Slack tokens in .env: docker compose --profile slack up --build
+  slack:
+    <<: *server
+    command: loop-server slack
+    profiles: [slack]
+
+volumes:
+  postgres:

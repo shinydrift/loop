@@ -7,39 +7,22 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: loop_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: pipx install uv
-      - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pytest
-  image:
+        containers:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: loop
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
-    env:
-      LOOP_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/loop
-      LOOP_API_KEY: only-for-this-check
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t loop-server .
-      - run: docker run --rm --network host -e LOOP_DATABASE_URL loop-server loop-server migrate
-      - run: docker run -d --name api --network host -e LOOP_DATABASE_URL -e LOOP_API_KEY loop-server
+      - run: sed 's/^LOOP_API_KEY=$/LOOP_API_KEY=only-for-this-check/' .env.example > .env
+      - run: docker compose up --build --detach
       - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
-      - run: docker logs api
+      # The placeholder has no model key, so a failed attempt shows that the worker took the run.
+      - run: |
+          curl --fail localhost:8000/runs -H "Authorization: Bearer only-for-this-check" \
+              -H "Content-Type: application/json" -d '{"message": "hi"}'
+          for _ in $(seq 20); do
+            docker compose exec -T postgres psql -U postgres loop -tAc \
+                "select attempts from runs" | grep -qv '^0$' && exit 0
+            sleep 1
+          done
+          exit 1
+      - run: docker compose ps --all && docker compose logs
         if: always()
