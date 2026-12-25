@@ -2,10 +2,10 @@
 
 A server that keeps an agent working between messages, crashes and restarts.
 
-Slack and an HTTP API put runs in a Postgres queue, and workers carry them out with
-[Deep Agents](https://github.com/langchain-ai/deepagents), saving each step. If a worker
-dies, another one continues the run from the last saved step. Guardrails outside the prompt
-decide which tools run, which wait for a person, and how much a run may spend.
+Slack, an HTTP API, new email and new pull requests put runs in a Postgres queue, and workers
+carry them out with [Deep Agents](https://github.com/langchain-ai/deepagents), saving each step.
+If a worker dies, another one continues the run from the last saved step. Guardrails outside the
+prompt decide which tools run, which wait for a person, and how much a run may spend.
 
 ## Run it
 
@@ -85,7 +85,7 @@ Set `LOOP_MODEL` in `.env`, and the key of its provider. The server switches by 
   add a model, with `LOOP_PRICES`.
 - **You can switch at any time.** Conversations go on with the new model, which sees the earlier
   messages but not the earlier model's private reasoning.
-- One model serves everything: Slack, the API and email.
+- One model serves everything: Slack, the API, email and pull request summaries.
 
 ## Connect Slack
 
@@ -215,8 +215,8 @@ The agent keeps short notes about how you want things done, and sees them before
 ## Deploy it
 
 The [`Dockerfile`](Dockerfile) builds one image for every part. The same image that runs
-locally runs on EKS or any other container host. The parts share nothing but Postgres, and all settings are environment
-variables.
+locally runs on EKS or any other container host. The parts share nothing but Postgres, and all
+settings are environment variables.
 
 | Command | Run it as |
 |---|---|
@@ -224,6 +224,7 @@ variables.
 | `loop-server api --host 0.0.0.0` | A web service on port 8000, health check `/healthz` |
 | `loop-server worker` | A background service, one or more copies |
 | `loop-server slack` | A background service, one copy |
+| `loop-server email` | A background service, one copy |
 | `loop-server github` | A background service, one copy |
 
 Workers hand their runs back when the host sends `SIGTERM`.
