@@ -10,12 +10,13 @@ import aiohttp
 import uvicorn
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-from loop_server import email, memory
+from loop_server import email, memory, pulls
 from loop_server.agent import build_agent, make_tools
 from loop_server.api import create_app
 from loop_server.check import problem_with
 from loop_server.config import (
     ApiSettings,
+    GitHubSettings,
     GmailClientSettings,
     GmailSettings,
     Settings,
@@ -46,7 +47,8 @@ async def run_worker(settings: Settings) -> None:
         others = {
             email.AGENT: build_agent(
                 model, saver, queue, email.email_tools(queue), email.ACCESS, email.INSTRUCTIONS
-            )
+            ),
+            pulls.AGENT: build_agent(model, saver, queue, [], {}, pulls.INSTRUCTIONS),
         }
         for name, access, instructions in (
             (memory.LEARNER, memory.LEARN_ACCESS, memory.LEARN_INSTRUCTIONS),
@@ -61,6 +63,17 @@ async def serve_slack(settings: SlackSettings) -> None:
     stop = stop_on_signal()
     async with open_pool(settings.database_url) as pool:
         await run_slack(RunQueue(pool), settings, stop)
+
+
+async def watch_github(settings: GitHubSettings) -> None:
+    stop = stop_on_signal()
+    async with (
+        open_pool(settings.database_url) as pool,
+        aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=60)) as session,
+    ):
+        github = pulls.GitHub(session, settings.github_token.get_secret_value())
+        watcher = pulls.PullRequestWatcher(RunQueue(pool), github, settings.github_repos)
+        await watcher.serve(stop, settings.github_check_seconds)
 
 
 async def watch_email(settings: GmailSettings) -> None:
@@ -132,13 +145,14 @@ def main() -> None:
     commands.add_parser("worker", help="run agents from the queue")
     commands.add_parser("slack", help="connect the agent to Slack")
     commands.add_parser("email", help="watch the Gmail inbox and save reply drafts")
+    commands.add_parser("github", help="watch GitHub for new pull requests")
     report = commands.add_parser("email-report", help="show how many drafts were sent as written")
     report.add_argument("--days", type=int, default=7)
     signin = commands.add_parser("gmail-login", help="sign in to Gmail and get its token")
     signin.add_argument("--host", default="127.0.0.1")
     signin.add_argument("--port", type=int, default=8765)
     check = commands.add_parser("check", help="try out the settings of the parts you use")
-    check.add_argument("parts", nargs="+", choices=["api", "worker", "slack", "email"])
+    check.add_argument("parts", nargs="+", choices=["api", "worker", "slack", "email", "github"])
     notes = commands.add_parser("memory", help="show, add, remove or restore what it remembers")
     notes.add_argument("change", nargs="?", choices=["add", "remove", "restore"])
     notes.add_argument("values", nargs="*", help="the notes to add, or their numbers")
@@ -155,6 +169,8 @@ def main() -> None:
         asyncio.run(serve_slack(SlackSettings()))
     elif args.command == "email":
         asyncio.run(watch_email(GmailSettings()))
+    elif args.command == "github":
+        asyncio.run(watch_github(GitHubSettings()))
     elif args.command == "email-report":
         asyncio.run(report_email(Settings(), args.days))
     elif args.command == "gmail-login":

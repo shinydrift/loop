@@ -154,6 +154,40 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
   leaves a gap in square brackets for anything it does not know.
 - **Emails it reads are kept in the database** and sent to the model provider.
 
+## Pull request summaries
+
+[`pulls.py`](src/loop_server/pulls.py) watches GitHub repositories. When a pull request opens, the
+agent reads the change and posts in Slack what it does and what to look at first. Slack has to be
+connected already.
+
+1. On GitHub, create a [fine-grained token](https://github.com/settings/personal-access-tokens/new).
+   Select only the repositories to watch, and give it one permission: Pull requests, read-only.
+2. In Slack, add the app to the channel with `/invite @loop`, and copy the channel's id from the
+   bottom of its "About" tab.
+3. Set these in `.env`:
+
+   ```bash
+   LOOP_GITHUB_TOKEN=<the token>
+   LOOP_GITHUB_REPOS=owner/name        # commas between several
+   LOOP_GITHUB_SLACK_CHANNEL=C0123456789
+   ```
+4. Run `docker compose --profile slack --profile github up --build`.
+
+- **It asks GitHub once a minute**, so it needs no public address and works the same on a laptop
+  and in a cluster. Pull requests opened while it was off are picked up when it is back.
+- **It starts with new pull requests**, not the ones already there. A draft waits until it is ready
+  for review. One that was closed without merging is left out.
+- **Ask about it in the Slack thread** by mentioning the app. It knows only the title, description
+  and changes as they were at the start, and long changes are cut.
+- **It cannot act on GitHub**, and the agent has no tools, so text in a pull request that tricks it
+  can at worst cause a bad summary. Links are taken out of what it writes, except the one to the
+  pull request, which the code adds. It does not see anyone's memory notes.
+- **Anyone in the channel sees the summary**, also of a private repository, and the change goes to
+  the model provider. In a public repository, strangers can open pull requests that use up the
+  daily spend cap.
+- If Slack refuses the summary, for example because the app is not in the channel, it is kept and
+  tried again every five minutes.
+
 ## Memory
 
 The agent keeps short notes about how you want things done, and sees them before every message.
@@ -190,6 +224,7 @@ variables.
 | `loop-server api --host 0.0.0.0` | A web service on port 8000, health check `/healthz` |
 | `loop-server worker` | A background service, one or more copies |
 | `loop-server slack` | A background service, one copy |
+| `loop-server github` | A background service, one copy |
 
 Workers hand their runs back when the host sends `SIGTERM`.
 

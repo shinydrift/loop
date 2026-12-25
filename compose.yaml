@@ -57,5 +57,12 @@ services:
     command: loop-server email
     profiles: [email]
 
+  # Needs the GitHub settings in .env, and slack to post the summaries:
+  # docker compose --profile slack --profile github up --build
+  github:
+    <<: *server
+    command: loop-server github
+    profiles: [github]
+
 volumes:
   postgres:

@@ -160,11 +160,14 @@ class RunQueue:
         thread_id: UUID | None = None,
         idempotency_key: str | None = None,
         requested_by: str | None = None,
+        agent: str = "assistant",
     ) -> Run:
         """Add a run. Repeating an idempotency key returns the first run."""
         new_thread = thread_id or uuid4()
         async with self.pool.connection() as conn, conn.transaction():
-            run = await insert_run(conn, new_thread, message, idempotency_key, requested_by)
+            run = await insert_run(
+                conn, new_thread, message, idempotency_key, requested_by, agent=agent
+            )
             if run:
                 return run
             cur = conn.cursor(row_factory=class_row(Run))

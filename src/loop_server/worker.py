@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 
+from loop_server import pulls
 from loop_server.config import Settings
 from loop_server.db import Run, RunQueue
 from loop_server.guard import RUN_KEY, SpendCapReached, SpendMeter
@@ -119,7 +120,9 @@ class Worker:
         # A run whose agent is missing fails. It must not reach the general one, which has
         # more tools.
         agent = self.agents.get(run.agent)
-        work = asyncio.create_task(execute(agent, run, self.settings.max_steps, meter, self.memory))
+        # Notes are private to a person. A pull request could talk its agent into repeating them.
+        memory = None if run.agent == pulls.AGENT else self.memory
+        work = asyncio.create_task(execute(agent, run, self.settings.max_steps, meter, memory))
         lease = asyncio.create_task(self._hold_lease(run))
         try:
             await asyncio.wait({work, lease}, return_when=asyncio.FIRST_COMPLETED)

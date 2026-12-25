@@ -57,7 +57,8 @@ class FakeSlack:
         if method == "users.info":
             user = {"id": data["user"], "team_id": "T1", **USERS[data["user"]]}
             return web.json_response({"ok": True, "user": user})
-        return web.json_response({"ok": True, "team_id": "T1", "ts": "1.1", "url": self.socket_url})
+        answer = {"ok": True, "team_id": "T1", "ts": "1.1", "url": self.socket_url}
+        return web.json_response({**answer, "channel": data.get("channel")})
 
     async def socket(self, request: web.Request) -> web.WebSocketResponse:
         """Slack's side of Socket Mode: send one message, and wait for it to be acknowledged."""
@@ -297,7 +298,7 @@ async def test_the_slack_process_connects_and_shuts_down(queue, settings, slack,
 
 
 def test_answers_cannot_page_a_channel_and_errors_stay_private():
-    run = {"status": "succeeded", "output": "<!channel> " + "x" * 12_000, "error": None}
+    run = {"status": "succeeded", "output": "<!channel> " + "x" * 12_000, "agent": "assistant"}
     parts = [m["markdown_text"] for m in result_messages(run)]
     assert len(parts) == 2 and "<!" not in "".join(parts)
     run = {"status": "failed", "error": "OperationalError: host db.internal", "run_id": "r1"}

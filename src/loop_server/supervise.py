@@ -18,7 +18,7 @@ from dotenv import dotenv_values
 log = logging.getLogger(__name__)
 
 # The parts that keep running. Everything else reads the file once and ends by itself.
-WATCHED = ("api", "worker", "slack", "email")
+WATCHED = ("api", "worker", "slack", "email", "github")
 # Set for the process that does the work, so that it does not start another one.
 CHILD = "LOOP_SUPERVISED"
 

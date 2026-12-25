@@ -1,9 +1,11 @@
 """Settings, read from LOOP_* environment variables or a .env file."""
 
+import re
 from decimal import Decimal
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Price(BaseModel):
@@ -93,6 +95,27 @@ class SlackSettings(Settings):
     slack_bot_token: SecretStr
     # An app-level token with connections:write: starts with "xapp-".
     slack_app_token: SecretStr
+    # Where summaries of new pull requests go: a channel id. Only used with GitHub.
+    github_slack_channel: str = ""
+
+
+class GitHubSettings(Settings):
+    # A fine-grained token that can only read pull requests.
+    github_token: SecretStr = Field(min_length=1)
+    # "owner/name", with commas between several.
+    github_repos: Annotated[list[str], NoDecode]
+    github_slack_channel: str = Field(min_length=1)
+    github_check_seconds: float = Field(default=60, gt=0)
+
+    @field_validator("github_repos", mode="before")
+    @classmethod
+    def split(cls, value: Any) -> list[str]:
+        names = value.split(",") if isinstance(value, str) else value
+        # GitHub ignores case in names, and the database does not.
+        names = list(dict.fromkeys(name.strip().lower() for name in names if name.strip()))
+        if not names or not all(re.fullmatch(r"[\w.-]+/[\w.-]+", name) for name in names):
+            raise ValueError("Write repositories as owner/name, with commas between them.")
+        return names
 
 
 class GmailClientSettings(BaseSettings):

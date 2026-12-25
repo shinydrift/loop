@@ -6,9 +6,10 @@ import aiohttp
 from pydantic import ValidationError
 from slack_sdk.errors import SlackApiError
 
-from loop_server.config import ApiSettings, GmailSettings, Settings, SlackSettings
+from loop_server.config import ApiSettings, GitHubSettings, GmailSettings, Settings, SlackSettings
 from loop_server.gmail import Gmail, GmailError, SignInExpired
 from loop_server.models import KEYS, make_model
+from loop_server.pulls import GitHub, GitHubError
 from loop_server.slack import make_client
 
 # Where each provider describes a model. Asking is free, and needs a key that works.
@@ -32,6 +33,8 @@ async def problem_with(part: str) -> str | None:
             return await _worker(Settings())
         if part == "email":
             return await _email(GmailSettings())
+        if part == "github":
+            return await _github(GitHubSettings())
         if part == "slack":
             return await _slack(SlackSettings())
         ApiSettings()
@@ -79,6 +82,21 @@ async def _email(settings: GmailSettings) -> str | None:
         except GmailError as error:
             if error.status in REFUSED:
                 return f"Google refused the Gmail settings (status {error.status})."
+    return None
+
+
+async def _github(settings: GitHubSettings) -> str | None:
+    async with _session() as session:
+        github = GitHub(session, settings.github_token.get_secret_value())
+        for repository in settings.github_repos:
+            try:
+                await github.newest(repository)
+            except GitHubError as error:
+                if error.status in REFUSED:
+                    return (
+                        f"GitHub did not let LOOP_GITHUB_TOKEN read the pull requests of "
+                        f"{repository} (status {error.status})."
+                    )
     return None
 
 

@@ -21,6 +21,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetryHandler
 from slack_sdk.web.async_client import AsyncWebClient
 
+from loop_server import pulls
 from loop_server.config import SlackSettings
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 
@@ -55,7 +56,9 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
     try:
-        await Delivery(queue, client).serve(stop, settings.poll_seconds)
+        await Delivery(queue, client, settings.github_slack_channel).serve(
+            stop, settings.poll_seconds
+        )
     finally:
         await socket.close_async()
 
@@ -96,14 +99,18 @@ def make_app(queue: RunQueue, client: AsyncWebClient, team_id: str) -> AsyncApp:
             text = read_text(event)
             if not text:
                 return
-            thread_id = await conversation(queue, channel, thread_ts)
+            thread_id, agent = await conversation(queue, channel, thread_ts)
             if text.lower().strip(" .!") == "stop":
                 if not await queue.stop_thread(thread_id):
                     await client.chat_postMessage(**place, text="Nothing is running here.")
                 return
             # Slack can deliver an event twice. The key makes the second one do nothing.
             await queue.enqueue(
-                f"{sender_line(user)}\n{text}", thread_id, f"slack:{channel}:{ts}", user["id"]
+                f"{sender_line(user)}\n{text}",
+                thread_id,
+                f"slack:{channel}:{ts}",
+                user["id"],
+                agent,
             )
         except IdempotencyConflict:
             return
@@ -188,9 +195,9 @@ async def acknowledge(client: AsyncWebClient, channel: str, ts: str) -> None:
         log.debug("could not add a reaction", exc_info=True)
 
 
-async def conversation(queue: RunQueue, channel: str, thread_ts: str) -> UUID:
-    """The agent's thread for a Slack conversation, made on first use."""
-    find = "select thread_id from slack_conversations where channel = %s and thread_ts = %s"
+async def conversation(queue: RunQueue, channel: str, thread_ts: str) -> tuple[UUID, str]:
+    """The thread and agent for a Slack conversation, made on first use."""
+    find = "select thread_id, agent from slack_conversations where channel = %s and thread_ts = %s"
     async with queue.pool.connection() as conn:
         row = await (await conn.execute(find, (channel, thread_ts))).fetchone()
         if row is None:
@@ -204,7 +211,7 @@ async def conversation(queue: RunQueue, channel: str, thread_ts: str) -> UUID:
                 if cur.rowcount == 0:
                     await conn.execute("delete from threads where id = %s", (thread_id,))
             row = await (await conn.execute(find, (channel, thread_ts))).fetchone()
-        return row["thread_id"]
+        return row["thread_id"], row["agent"]
 
 
 class Delivery:
@@ -213,14 +220,19 @@ class Delivery:
     A crash between posting and noting it posts the message twice, which beats losing it.
     """
 
-    def __init__(self, queue: RunQueue, client: AsyncWebClient) -> None:
+    def __init__(self, queue: RunQueue, client: AsyncWebClient, pulls_channel: str = "") -> None:
         self.queue = queue
         self.client = client
+        self.pulls_channel = pulls_channel
 
     async def serve(self, stop: asyncio.Event, poll_seconds: float) -> None:
         while not stop.is_set():
             try:
-                while await self.announce_action() or await self.deliver_run():
+                while (
+                    await self.announce_action()
+                    or await self.deliver_run()
+                    or await self.post_pull_request()
+                ):
                     pass
                 pause = poll_seconds
             except Exception:
@@ -248,7 +260,8 @@ class Delivery:
     async def deliver_run(self) -> bool:
         return await self._post_next(
             """
-            select r.id, r.id as run_id, r.status, r.output, r.error, c.channel, c.thread_ts
+            select r.id, r.id as run_id, r.agent, r.status, r.output, r.error,
+                   c.channel, c.thread_ts
             from runs r join slack_conversations c on c.thread_id = r.thread_id
             where r.finished_at is not null and r.delivered_at is null
             order by r.finished_at limit 1 for update of r skip locked
@@ -256,6 +269,57 @@ class Delivery:
             "update runs set delivered_at = now() where id = %s",
             result_messages,
         )
+
+    async def post_pull_request(self) -> bool:
+        """Post one summary, and let its Slack thread go on with the agent that wrote it."""
+        if not self.pulls_channel:
+            return False
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                """
+                select p.id, p.repository, p.number, p.title, p.author, p.run_id,
+                       r.thread_id, r.agent, r.status, r.output, r.error
+                from pull_requests p join runs r on r.id = p.run_id
+                where p.posted_at is null and p.post_after <= now() and r.finished_at is not null
+                order by r.finished_at limit 1 for update of p skip locked
+                """
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            title = pulls.heading(row["repository"], row["number"], row["title"], row["author"])
+            place = {"channel": self.pulls_channel, "unfurl_links": False, "unfurl_media": False}
+            try:
+                [summary] = result_messages(row)[:1]
+                text = summary.get("markdown_text") or summary["text"]
+                sent = await self.client.chat_postMessage(
+                    **place, markdown_text=f"{title}\n\n{text}"
+                )
+            except SlackApiError as error:
+                reason = error.response["error"]
+                if reason in PASSING_ERRORS:
+                    raise
+                # Most likely nobody invited the app to the channel yet, so keep the summary.
+                log.error("Slack refused a summary for channel %s: %s", self.pulls_channel, reason)
+                await log_event(conn, row["run_id"], "slack_refused", error=reason)
+                await conn.execute(
+                    "update pull_requests set post_after = now() + interval '5 minutes' "
+                    "where id = %s",
+                    (row["id"],),
+                )
+                return True
+            await conn.execute(
+                "update pull_requests set posted_at = now() where id = %s", (row["id"],)
+            )
+            # Otherwise deliver_run would post it again, as an answer in the new conversation.
+            await conn.execute(
+                "update runs set delivered_at = now() where id = %s", (row["run_id"],)
+            )
+            await conn.execute(
+                "insert into slack_conversations values (%s, %s, %s, %s) on conflict do nothing",
+                (row["thread_id"], sent["channel"], sent["ts"], row["agent"]),
+            )
+            return True
 
     async def _post_next(
         self, find: str, mark: str, compose: Callable[[dict[str, Any]], list[dict[str, Any]]]
@@ -296,6 +360,8 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"text": f"I could not finish this. {reason}"}]
     # "<!" starts a mention of a whole channel. The invisible space turns it into plain text.
     text = (run["output"] or "Done.").replace("<!", "<\u200b!")
+    if run["agent"] == pulls.AGENT:
+        text = pulls.without_links(text)
     return [
         {"markdown_text": text[start : start + MESSAGE_CHARACTERS]}
         for start in range(0, len(text), MESSAGE_CHARACTERS)
