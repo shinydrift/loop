@@ -22,6 +22,11 @@ OPTIONS: dict[str, dict[str, Any]] = {
         # The tier our prices are for, whatever the OpenAI project has as its default.
         "service_tier": "default",
     },
+    "google_genai": {
+        # Seconds for one call, which is then tried again. Google's client waits forever by
+        # default. The longest reply we allow must fit.
+        "timeout": 300,
+    },
 }
 
 

@@ -1,5 +1,6 @@
 """Each provider's real client, against a local stand-in for its web API."""
 
+import asyncio
 import json
 from decimal import Decimal
 
@@ -13,7 +14,7 @@ from test_worker import finish, serving
 from loop_server.agent import build_agent, current_time
 from loop_server.config import KNOWN_PRICES, Price, Settings
 from loop_server.guard import Access, cost_of
-from loop_server.models import make_model
+from loop_server.models import OPTIONS, make_model
 from loop_server.worker import Worker
 
 CLAUDE, GPT, GEMINI = (
@@ -31,10 +32,14 @@ class FakeProviders:
 
     def __init__(self):
         self.requests = []
+        self.stalls = 0
 
     async def handle(self, request):
         body = await request.json()
         self.requests.append(body)
+        if self.stalls:
+            self.stalls -= 1
+            await asyncio.sleep(3600)
         if request.path.endswith("/messages"):
             return web.json_response(self.claude(body))
         if request.path.endswith("/responses"):
@@ -190,6 +195,17 @@ async def test_a_conversation_goes_on_after_the_model_changes(
         assert "What time is it?" in sent and "says noon" in sent
         assert sent.count("current_time") >= 2
         assert not [m for m, secret in SECRETS.items() if m != other and secret in sent]
+
+
+async def test_a_gemini_call_that_never_answers_is_tried_again(
+    queue, database_url, providers, monkeypatch
+):
+    monkeypatch.setitem(OPTIONS["google_genai"], "timeout", 0.5)
+    providers.stalls = 1
+    run = await ask(queue, database_url, GEMINI, "What time is it?")
+    assert run.output == "gemini says noon"
+    assert run.attempt == 1
+    assert len(providers.requests) == 3  # The stalled call, its retry, and the answer.
 
 
 @pytest.mark.parametrize("model", [GPT, GEMINI])
