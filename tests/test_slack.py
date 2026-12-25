@@ -1,0 +1,313 @@
+"""Slack, with a local stand-in for its web API. Events go in the way Slack sends them."""
+
+import asyncio
+import json
+from collections import defaultdict
+
+import pytest_asyncio
+from aiohttp import WSMsgType, web
+from aiohttp.test_utils import TestServer
+from langchain_core.tools import tool
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from scripted import ScriptedModel
+from slack_bolt.request.async_request import AsyncBoltRequest
+from test_crash import until
+from test_schedules import make_due
+from test_worker import serving
+
+from loop_server.agent import ACCESS, build_agent
+from loop_server.config import SlackSettings
+from loop_server.guard import Access
+from loop_server.schedules import Schedules, schedule_tools
+from loop_server.slack import (
+    Delivery,
+    approval_messages,
+    make_app,
+    make_client,
+    result_messages,
+    run_slack,
+)
+from loop_server.worker import Worker
+
+USERS = {
+    "UALICE": {"real_name": "Alice", "tz": "Asia/Kolkata"},
+    "UBOB": {"real_name": "Bob"},
+    "UGUEST": {"is_restricted": True},
+    "UOTHER": {"team_id": "T2"},
+}
+
+
+class FakeSlack:
+    def __init__(self):
+        self.calls = defaultdict(list)
+        self.errors = {}
+        self.event_count = 0
+
+    async def handle(self, request: web.Request) -> web.Response:
+        method = request.path.strip("/")
+        if method == "socket":
+            return await self.socket(request)
+        if request.content_type == "application/json":
+            data = json.loads(await request.text())
+        else:
+            data = {**request.query, **await request.post()}
+        self.calls[method].append(data)
+        if error := self.errors.get(data.get("channel")):
+            return web.json_response({"ok": False, "error": error})
+        if method == "users.info":
+            user = {"id": data["user"], "team_id": "T1", **USERS[data["user"]]}
+            return web.json_response({"ok": True, "user": user})
+        return web.json_response({"ok": True, "team_id": "T1", "ts": "1.1", "url": self.socket_url})
+
+    async def socket(self, request: web.Request) -> web.WebSocketResponse:
+        """Slack's side of Socket Mode: send one message, and wait for it to be acknowledged."""
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        event = {"type": "message", "channel_type": "im", "user": "UALICE", "text": "hi"}
+        payload = {"type": "event_callback", "team_id": "T1"}
+        payload["event"] = {**event, "channel": "D1", "ts": "1.0"}
+        await ws.send_json({"type": "events_api", "envelope_id": "e1", "payload": payload})
+        async for message in ws:
+            if message.type == WSMsgType.TEXT and "e1" in message.data:
+                self.calls["acknowledged"].append(json.loads(message.data))
+        return ws
+
+    def texts(self, channel):
+        return [
+            m.get("markdown_text") or m.get("text")
+            for m in self.calls["chat.postMessage"]
+            if m["channel"] == channel
+        ]
+
+    async def said(self, channel, count=1):
+        async def check():
+            return len(self.texts(channel)) >= count
+
+        await until(check, 15)
+        return self.texts(channel)
+
+    async def send(self, body):
+        response = await self.app.async_dispatch(AsyncBoltRequest(body=body, mode="socket_mode"))
+        assert response.status == 200
+        # Bolt answers Slack at once and does the work afterwards.
+        await asyncio.sleep(0.3)
+
+    async def event(self, user, text, channel="D1", ts=None, **extra):
+        self.event_count += 1
+        kind = "message" if channel.startswith("D") else "app_mention"
+        event = {
+            "type": kind,
+            "channel_type": "im" if kind == "message" else "channel",
+            "user": user,
+            "text": text,
+            "channel": channel,
+            "ts": ts or f"{self.event_count}.0",
+            **extra,
+        }
+        await self.send({"type": "event_callback", "team_id": "T1", "event": event})
+
+    async def click(self, user, message, choice):
+        [buttons] = [b for b in message["blocks"] if b["type"] == "actions"]
+        [button] = [e for e in buttons["elements"] if e["action_id"] == choice]
+        await self.send(
+            {
+                "type": "block_actions",
+                "team": {"id": "T1"},
+                "user": {"id": user},
+                "message": message,
+                "response_url": f"{self.url}/respond",
+                "actions": [{**button, "block_id": "b"}],
+            }
+        )
+        return self.calls["respond"][-1]
+
+
+@pytest_asyncio.fixture
+async def slack(queue, monkeypatch):
+    # Slack's client would send even local calls through a proxy named here.
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    fake = FakeSlack()
+    server_app = web.Application()
+    server_app.router.add_route("*", "/{path:.*}", fake.handle)
+    async with TestServer(server_app) as server:
+        fake.url = str(server.make_url("")).rstrip("/")
+        fake.socket_url = f"{fake.url}/socket".replace("http", "ws", 1)
+        client = make_client("xoxb-test", f"{fake.url}/")
+        fake.app = make_app(queue, client, "T1")
+        stop = asyncio.Event()
+        fake.delivery = Delivery(queue, client)
+        task = asyncio.create_task(fake.delivery.serve(stop, 0.05))
+        yield fake
+        stop.set()
+        await task
+
+
+def make_worker(queue, settings, model=None, tools=(), access=ACCESS):
+    agent = build_agent(
+        model or ScriptedModel(), AsyncPostgresSaver(queue.pool), queue, tools, access
+    )
+    return Worker(queue, agent, settings)
+
+
+async def runs(queue):
+    async with queue.pool.connection() as conn:
+        return await (await conn.execute("select * from runs order by seq")).fetchall()
+
+
+async def test_a_dm_is_one_conversation_and_gets_answers(queue, settings, slack):
+    async with serving(make_worker(queue, settings)):
+        await slack.event("UALICE", "hello &amp; hi")
+        await slack.said("D1", 1)
+        await slack.event("UALICE", "again")
+        answers = await slack.said("D1", 2)
+    line = "(Slack user UALICE, timezone Asia/Kolkata):"
+    assert answers == [
+        f"answer 1: From Alice {line}\nhello & hi",
+        f"answer 2: From Alice {line}\nagain",
+    ]
+    assert all("thread_ts" not in m for m in slack.calls["chat.postMessage"])
+    assert len(slack.calls["reactions.add"]) == 2
+
+
+async def test_a_channel_mention_is_answered_in_its_thread(queue, settings, slack):
+    async with serving(make_worker(queue, settings)):
+        await slack.event("UALICE", "<@UBOT> one", "C1", ts="5.0")
+        await slack.said("C1", 1)
+        await slack.event("UBOB", "<@UBOT> two", "C1", ts="6.0", thread_ts="5.0")
+        await slack.said("C1", 2)
+        await slack.event("UBOB", "<@UBOT> new", "C1", ts="7.0")
+        answers = await slack.said("C1", 3)
+    assert [a[:9] for a in answers] == ["answer 1:", "answer 2:", "answer 1:"]
+    threads = [m["thread_ts"] for m in slack.calls["chat.postMessage"]]
+    assert threads == ["5.0", "5.0", "7.0"]
+
+
+async def test_a_repeated_event_makes_one_run(queue, slack):
+    await slack.event("UALICE", "hi", ts="9.0")
+    await slack.event("UALICE", "hi", ts="9.0")
+    assert len(await runs(queue)) == 1
+
+
+async def test_outsiders_and_bots_are_turned_away(queue, slack):
+    await slack.event("UGUEST", "hi", "D2")
+    await slack.event("UOTHER", "hi", "D3")
+    await slack.event("UALICE", "hi", "D4", bot_id="B1")
+    await slack.event("UALICE", "hi", "D4", subtype="message_changed")
+    assert await runs(queue) == []
+    assert "full members" in slack.texts("D2")[0]
+    assert "full members" in slack.texts("D3")[0]
+
+
+async def test_only_the_person_who_asked_can_approve(queue, settings, slack):
+    sent = []
+
+    @tool
+    async def send() -> str:
+        """Send the email."""
+        sent.append(1)
+        return "sent"
+
+    worker = make_worker(
+        queue, settings, ScriptedModel(steps=["send"]), [send], {"send": Access.ASK}
+    )
+    async with serving(worker):
+        await slack.event("UALICE", "<@UBOT> email them", "C1", ts="5.0")
+        await slack.said("C1", 1)
+        [message] = slack.calls["chat.postMessage"]
+        assert message["text"].startswith("<@UALICE>")
+
+        refused = await slack.click("UBOB", message, "approve")
+        assert refused["response_type"] == "ephemeral"
+        await asyncio.sleep(0.3)
+        assert sent == []
+
+        accepted = await slack.click("UALICE", message, "approve")
+        assert accepted["text"] == "Approved by <@UALICE>."
+        assert all(block["type"] != "actions" for block in accepted["blocks"])
+        await slack.said("C1", 2)
+        late = await slack.click("UALICE", message, "decline")
+    assert sent == [1]
+    assert "no longer waiting" in late["text"]
+    [run] = await runs(queue)
+    [action] = await queue.list_actions(run["id"])
+    assert (action.status, action.decided_by) == ("done", "UALICE")
+
+
+async def test_stop_ends_a_live_run(queue, settings, slack):
+    started = asyncio.Event()
+
+    @tool
+    async def wait() -> str:
+        """Never returns."""
+        started.set()
+        await asyncio.sleep(600)
+        return "ok"
+
+    worker = make_worker(
+        queue, settings, ScriptedModel(steps=["wait"]), [wait], {"wait": Access.ALLOW}
+    )
+    async with serving(worker):
+        await slack.event("UALICE", "long job")
+        await asyncio.wait_for(started.wait(), 10)
+        await slack.event("UALICE", "Stop.")
+        assert await slack.said("D1", 1) == ["Stopped."]
+        await slack.event("UALICE", "stop")
+        assert (await slack.said("D1", 2))[1] == "Nothing is running here."
+
+
+async def test_a_booked_follow_up_arrives_in_the_same_place(queue, settings, slack):
+    model = ScriptedModel(
+        steps=["schedule_task"], args={"task": "check the release", "in_minutes": 5}
+    )
+    worker = make_worker(queue, settings, model, schedule_tools(Schedules(queue.pool)))
+    async with serving(worker):
+        await slack.event("UALICE", "<@UBOT> follow up in 5 minutes", "C1", ts="5.0")
+        await slack.said("C1", 1)
+        model.steps = []
+        await make_due(queue)
+        answers = await slack.said("C1", 2)
+    assert "Scheduled task" in answers[1]
+    assert [m["thread_ts"] for m in slack.calls["chat.postMessage"]] == ["5.0", "5.0"]
+
+
+async def test_a_dead_channel_does_not_block_the_others(queue, settings, slack):
+    async with serving(make_worker(queue, settings)):
+        slack.errors["D9"] = "is_archived"
+        await slack.event("UALICE", "lost", "D9")
+        await slack.event("UALICE", "fine", "D1")
+        await slack.said("D1", 1)
+        await asyncio.sleep(0.3)
+    assert len(slack.texts("D9")) == 1
+
+
+async def test_the_slack_process_connects_and_shuts_down(queue, settings, slack, monkeypatch):
+    client = slack.app.client
+    monkeypatch.setattr("loop_server.slack.make_client", lambda token: client)
+    config = SlackSettings(
+        **settings.model_dump(), slack_bot_token="xoxb-test", slack_app_token="xapp-test"
+    )
+    stop = asyncio.Event()
+    async with serving(make_worker(queue, settings)):
+        process = asyncio.create_task(run_slack(queue, config, stop))
+        await slack.said("D1", 1)
+        stop.set()
+        await asyncio.wait_for(process, 10)
+    assert slack.calls["acknowledged"][0]["envelope_id"] == "e1"
+
+
+def test_answers_cannot_page_a_channel_and_errors_stay_private():
+    run = {"status": "succeeded", "output": "<!channel> " + "x" * 12_000, "error": None}
+    parts = [m["markdown_text"] for m in result_messages(run)]
+    assert len(parts) == 2 and "<!" not in "".join(parts)
+    run = {"status": "failed", "error": "OperationalError: host db.internal", "run_id": "r1"}
+    assert "db.internal" not in result_messages(run)[0]["text"]
+
+
+def test_approval_shows_everything_or_offers_no_approve_button():
+    action = {"requested_by": "U1", "tool": "send", "run_id": "r", "id": "a"}
+    [short] = approval_messages({**action, "args": {"to": "bob\u202e@x", "body": "y" * 5_000}})
+    shown = "".join(b["text"]["text"] for b in short["blocks"][1:-1])
+    assert "bob\\u202e@x" in shown and "y" * 5_000 in shown
+    [long] = approval_messages({**action, "args": {"body": "y" * 50_000}})
+    assert [b["action_id"] for b in long["blocks"][-1]["elements"]] == ["decline"]

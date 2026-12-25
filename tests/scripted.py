@@ -27,6 +27,7 @@ class ScriptedModel(BaseChatModel):
 
     # A list inside the list means calls made at the same time.
     steps: list[str | list[str]] = []
+    args: dict = {}
     offered: list[str] = []
 
     @property
@@ -44,7 +45,7 @@ class ScriptedModel(BaseChatModel):
         if done < len(self.steps):
             step = self.steps[done]
             calls = [
-                {"name": name, "args": {}, "id": f"call-{len(messages)}-{i}"}
+                {"name": name, "args": self.args, "id": f"call-{len(messages)}-{i}"}
                 for i, name in enumerate([step] if isinstance(step, str) else step)
             ]
             reply = AIMessage("", tool_calls=calls, usage_metadata=usage)

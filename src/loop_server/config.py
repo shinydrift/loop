@@ -58,3 +58,10 @@ class Settings(BaseSettings):
 class ApiSettings(Settings):
     # Callers send this as "Authorization: Bearer <key>".
     api_key: SecretStr = Field(min_length=16)
+
+
+class SlackSettings(Settings):
+    # From the Slack app: starts with "xoxb-".
+    slack_bot_token: SecretStr
+    # An app-level token with connections:write: starts with "xapp-".
+    slack_app_token: SecretStr

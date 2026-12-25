@@ -10,6 +10,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import ToolMessage
 from langchain_core.outputs import LLMResult
+from langgraph.prebuilt import ToolRuntime
 from langgraph.types import interrupt
 
 from loop_server.config import Price, Settings
@@ -21,9 +22,13 @@ RUN_KEY = "loop_run_id"
 LOGGED_CHARACTERS = 2_000
 
 
+def current_run_id(runtime: ToolRuntime) -> UUID:
+    return UUID(runtime.config["metadata"][RUN_KEY])
+
+
 class Access(Enum):
-    # Runs at once, and may run again after a crash. Only for tools that change nothing
-    # outside the agent's own saved state.
+    # Runs at once, and may run again after a crash. Only for tools that are safe to repeat
+    # and change nothing outside this server.
     ALLOW = "allow"
     # Waits for a person's yes, then runs at most once.
     ASK = "ask"
@@ -48,7 +53,7 @@ class ToolGuard(AgentMiddleware):
 
     async def awrap_tool_call(self, request, handler):
         call = request.tool_call
-        run_id = UUID(request.runtime.config["metadata"][RUN_KEY])
+        run_id = current_run_id(request.runtime)
         access = self.access.get(call["name"])
         if access is None:
             await self.queue.log(run_id, "tool_blocked", tool=call["name"])

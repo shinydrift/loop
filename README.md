@@ -2,7 +2,7 @@
 
 A server that keeps an agent working between messages, crashes and restarts.
 
-An HTTP API puts runs in a Postgres queue, and workers carry them out with
+Slack and an HTTP API put runs in a Postgres queue, and workers carry them out with
 [Deep Agents](https://github.com/langchain-ai/deepagents), saving each step. If a worker
 dies, another one continues the run from the last saved step. Guardrails outside the prompt
 decide which tools run, which wait for a person, and how much a run may spend.
@@ -42,6 +42,50 @@ safely, send the same `Idempotency-Key` header with it.
 | `GET /runs/{id}/events` | The run log: attempts, tool calls, decisions and model costs |
 
 After an update, run `loop-server migrate` again before you restart the API and workers.
+
+## Connect Slack
+
+1. At [api.slack.com/apps](https://api.slack.com/apps), create an app from a manifest and paste
+   [`slack-manifest.yaml`](slack-manifest.yaml).
+2. Under Basic Information, create an app-level token with `connections:write`. Put it in
+   `.env` as `LOOP_SLACK_APP_TOKEN`.
+3. Install the app to your workspace. Put the bot token in `.env` as `LOOP_SLACK_BOT_TOKEN`.
+4. Run `uv run loop-server slack`, next to the worker.
+
+It connects out to Slack, so it needs no public address. Then:
+
+- **Send it a direct message, or mention it in a channel** it was invited to. A DM is one long
+  conversation. In a channel each Slack thread is its own, and every message needs a mention.
+- **Ask for something later or regularly**, such as "every weekday at 9, summarise this". The
+  answer arrives in the same place. Repeating work runs at most once an hour.
+- **Say "stop"** to end whatever is running in that conversation.
+
+Rules for a team:
+
+- Only full members of the workspace can use it. Guests, other workspaces and bots cannot.
+- Only the person who asked can approve or decline an action. For scheduled work, that is the
+  person who booked it.
+- Everyone in a channel thread shares that conversation, and any of them can stop it or cancel
+  its schedules.
+- It sees only messages sent to it, not the rest of the channel, and it cannot open files.
+
+A turn of repeating work is skipped while the one before is unfinished. Turns missed while the
+server was down run once. A crash at the wrong moment can post an answer twice, but not lose it.
+
+## Deploy it
+
+The [`Dockerfile`](Dockerfile) builds one image for every part, for any container host such as
+Render or Kubernetes. The parts share nothing but Postgres, and all settings are environment
+variables.
+
+| Command | Run it as |
+|---|---|
+| `loop-server migrate` | A one-off job before each release |
+| `loop-server api --host 0.0.0.0` | A web service on port 8000, health check `/healthz` |
+| `loop-server worker` | A background service, one or more copies |
+| `loop-server slack` | A background service, one copy |
+
+Workers hand their runs back when the host sends `SIGTERM`.
 
 ## How it behaves
 
@@ -88,4 +132,4 @@ uv run ruff check . && uv run ruff format --check .
 
 They use a scripted model and need no model key. `tests/test_crash.py` kills a real worker
 process in the middle of a run and checks that a second one finishes it. `tests/test_guard.py`
-covers the guardrails.
+covers the guardrails, and `tests/test_slack.py` runs against a local stand-in for Slack.

@@ -43,6 +43,9 @@ class Run:
     created_at: datetime
     finished_at: datetime | None
     stop_requested: bool
+    requested_by: str | None
+    schedule_id: UUID | None
+    delivered_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,8 @@ class Action:
     result: str | None
     created_at: datetime
     decided_at: datetime | None
+    decided_by: str | None
+    announced_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -101,7 +106,7 @@ async def migrate(database_url: str) -> None:
         await AsyncPostgresSaver(conn).setup()
 
 
-async def _log(
+async def log_event(
     conn: AsyncConnection, run_id: UUID, kind: str, cost: Decimal | None = None, **detail: Any
 ) -> None:
     await conn.execute(
@@ -110,9 +115,36 @@ async def _log(
     )
 
 
-def _clean(text: str) -> str:
+def clean(text: str) -> str:
     # Postgres text cannot hold this character.
     return text.replace("\0", "")
+
+
+async def insert_run(
+    conn: AsyncConnection,
+    thread_id: UUID,
+    message: str,
+    idempotency_key: str | None = None,
+    requested_by: str | None = None,
+    schedule_id: UUID | None = None,
+) -> Run | None:
+    """Add a run inside the caller's transaction. None means the key was already used."""
+    # Updating the thread row locks it, so seq order is commit order in a thread.
+    await conn.execute(
+        "insert into threads (id) values (%s) on conflict (id) do update set id = excluded.id",
+        (thread_id,),
+    )
+    cur = conn.cursor(row_factory=class_row(Run))
+    await cur.execute(
+        """
+        insert into runs (id, thread_id, message, idempotency_key, requested_by, schedule_id)
+        values (%s, %s, %s, %s, %s, %s)
+        on conflict (idempotency_key) do nothing
+        returning *
+        """,
+        (uuid4(), thread_id, clean(message), idempotency_key, requested_by, schedule_id),
+    )
+    return await cur.fetchone()
 
 
 class RunQueue:
@@ -120,29 +152,19 @@ class RunQueue:
         self.pool = pool
 
     async def enqueue(
-        self, message: str, thread_id: UUID | None = None, idempotency_key: str | None = None
+        self,
+        message: str,
+        thread_id: UUID | None = None,
+        idempotency_key: str | None = None,
+        requested_by: str | None = None,
     ) -> Run:
         """Add a run. Repeating an idempotency key returns the first run."""
         new_thread = thread_id or uuid4()
         async with self.pool.connection() as conn, conn.transaction():
-            cur = conn.cursor(row_factory=class_row(Run))
-            # Updating the thread row locks it, so seq order is commit order in a thread.
-            await cur.execute(
-                "insert into threads (id) values (%s) "
-                "on conflict (id) do update set id = excluded.id",
-                (new_thread,),
-            )
-            await cur.execute(
-                """
-                insert into runs (id, thread_id, message, idempotency_key)
-                values (%s, %s, %s, %s)
-                on conflict (idempotency_key) do nothing
-                returning *
-                """,
-                (uuid4(), new_thread, message, idempotency_key),
-            )
-            if run := await cur.fetchone():
+            run = await insert_run(conn, new_thread, message, idempotency_key, requested_by)
+            if run:
                 return run
+            cur = conn.cursor(row_factory=class_row(Run))
             await cur.execute("select * from runs where idempotency_key = %s", (idempotency_key,))
             run = await cur.fetchone()
             if run.message != message or (thread_id and run.thread_id != thread_id):
@@ -199,7 +221,7 @@ class RunQueue:
                     )
                     run = await cur.fetchone()
                     if run:
-                        await _log(conn, run.id, "started", attempt=run.attempt)
+                        await log_event(conn, run.id, "started", attempt=run.attempt)
                     return run
             except UniqueViolation:
                 return None
@@ -226,7 +248,7 @@ class RunQueue:
             )
             for row in await cur.fetchall():
                 await self._cancel_actions(conn, row["id"])
-                await _log(conn, row["id"], row["status"], error=row["error"])
+                await log_event(conn, row["id"], row["status"], error=row["error"])
 
     async def renew(self, run: Run, lease_seconds: float) -> str:
         """Extend the lease. Says "held", "stop" when asked to stop, or "lost"."""
@@ -245,7 +267,7 @@ class RunQueue:
         return await self._give_up_lease(
             run,
             "status = 'succeeded', output = %s, error = null, finished_at = now()",
-            (_clean(output),),
+            (clean(output),),
             "succeeded",
         )
 
@@ -253,7 +275,7 @@ class RunQueue:
         return await self._give_up_lease(
             run,
             "status = 'failed', error = %s, finished_at = now()",
-            (_clean(error),),
+            (clean(error),),
             "failed",
             error=error,
         )
@@ -262,7 +284,7 @@ class RunQueue:
         return await self._give_up_lease(
             run,
             "status = 'queued', error = %s, available_at = now() + make_interval(secs => %s)",
-            (_clean(error), delay_seconds),
+            (clean(error), delay_seconds),
             "retry_scheduled",
             error=error,
             delay_seconds=delay_seconds,
@@ -309,7 +331,7 @@ class RunQueue:
             )
             if event == "stopped":
                 await self._cancel_actions(conn, run.id)
-            await _log(conn, run.id, event, **detail)
+            await log_event(conn, run.id, event, **detail)
             return True
 
     async def stop(self, run_id: UUID) -> Run | None:
@@ -320,20 +342,28 @@ class RunQueue:
             run = await cur.fetchone()
             if run is None or run.finished_at or run.stop_requested:
                 return run
-            await _log(conn, run_id, "stop_requested")
+            await log_event(conn, run_id, "stop_requested")
             if run.status == "running":
                 await cur.execute(
                     "update runs set stop_requested = true where id = %s returning *", (run_id,)
                 )
                 return await cur.fetchone()
             await self._cancel_actions(conn, run_id)
-            await _log(conn, run_id, "stopped")
+            await log_event(conn, run_id, "stopped")
             await cur.execute(
                 "update runs set stop_requested = true, status = 'stopped', finished_at = now() "
                 "where id = %s returning *",
                 (run_id,),
             )
             return await cur.fetchone()
+
+    async def stop_thread(self, thread_id: UUID) -> int:
+        """Stop everything unfinished in a thread. Returns how many runs that was."""
+        unfinished = [run for run in await self.list_thread(thread_id) if not run.finished_at]
+        # Newest first, so that stopping one run does not let the next one start.
+        for run in reversed(unfinished):
+            await self.stop(run.id)
+        return len(unfinished)
 
     async def _cancel_actions(self, conn: AsyncConnection, run_id: UUID) -> None:
         await conn.execute(
@@ -355,7 +385,7 @@ class RunQueue:
                 (uuid4(), run_id, tool_call_id, tool, Json(args)),
             )
             if action := await cur.fetchone():
-                await _log(
+                await log_event(
                     conn,
                     run_id,
                     "approval_requested",
@@ -371,7 +401,12 @@ class RunQueue:
             return await cur.fetchone()
 
     async def decide(
-        self, run_id: UUID, action_id: UUID, approve: bool, note: str | None
+        self,
+        run_id: UUID,
+        action_id: UUID,
+        approve: bool,
+        note: str | None = None,
+        decided_by: str | None = None,
     ) -> Action | None:
         """Record a person's decision, and continue the run once nothing is pending."""
         async with self.pool.connection() as conn, conn.transaction():
@@ -390,12 +425,14 @@ class RunQueue:
                 raise NotPending
             status = "approved" if approve else "rejected"
             await cur.execute(
-                "update actions set status = %s, note = %s, decided_at = now() "
+                "update actions set status = %s, note = %s, decided_by = %s, decided_at = now() "
                 "where id = %s returning *",
-                (status, note, action_id),
+                (status, note, decided_by, action_id),
             )
             action = await cur.fetchone()
-            await _log(conn, run_id, status, action_id=str(action_id), note=note)
+            await log_event(
+                conn, run_id, status, action_id=str(action_id), note=note, by=decided_by
+            )
             await conn.execute(
                 "update runs set status = 'queued', available_at = now() "
                 "where id = %s and status = 'waiting' and not exists "
@@ -419,7 +456,7 @@ class RunQueue:
         async with self.pool.connection() as conn:
             await conn.execute(
                 "update actions set status = %s, result = %s where id = %s",
-                (status, _clean(result), action.id),
+                (status, clean(result), action.id),
             )
 
     async def list_actions(self, run_id: UUID) -> list[Action]:
@@ -434,7 +471,7 @@ class RunQueue:
         self, run_id: UUID, kind: str, cost: Decimal | None = None, **detail: Any
     ) -> None:
         async with self.pool.connection() as conn:
-            await _log(conn, run_id, kind, cost, **detail)
+            await log_event(conn, run_id, kind, cost, **detail)
 
     async def list_events(self, run_id: UUID) -> list[Event]:
         async with self.pool.connection() as conn:

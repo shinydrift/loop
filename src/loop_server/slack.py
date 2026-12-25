@@ -1,0 +1,343 @@
+"""Slack: takes messages in, and posts answers and approval buttons back.
+
+It connects out to Slack (Socket Mode), so it needs no public address.
+"""
+
+import asyncio
+import html
+import json
+import logging
+import re
+import unicodedata
+from collections.abc import Awaitable, Callable
+from typing import Any
+from uuid import UUID, uuid4
+
+import aiohttp
+from psycopg.rows import dict_row
+from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
+from slack_bolt.async_app import AsyncApp
+from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetryHandler
+from slack_sdk.web.async_client import AsyncWebClient
+
+from loop_server.config import SlackSettings
+from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
+
+log = logging.getLogger(__name__)
+
+# Slack allows 12,000 characters in one markdown message and 3,000 in one block of text.
+MESSAGE_CHARACTERS = 11_000
+BLOCK_CHARACTERS = 2_900
+MAX_ARGUMENT_BLOCKS = 10
+
+# Slack errors worth another try. Any other means the message can never be posted.
+PASSING_ERRORS = {
+    "fatal_error",
+    "internal_error",
+    "ratelimited",
+    "rate_limited",
+    "request_timeout",
+    "service_unavailable",
+}
+
+
+def make_client(token: str, base_url: str = AsyncWebClient.BASE_URL) -> AsyncWebClient:
+    client = AsyncWebClient(token=token, base_url=base_url)
+    client.retry_handlers.append(AsyncRateLimitErrorRetryHandler(max_retry_count=2))
+    return client
+
+
+async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Event) -> None:
+    client = make_client(settings.slack_bot_token.get_secret_value())
+    me = await client.auth_test()
+    app = make_app(queue, client, me["team_id"])
+    socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
+    await socket.connect_async()
+    try:
+        await Delivery(queue, client).serve(stop, settings.poll_seconds)
+    finally:
+        await socket.close_async()
+
+
+class Members:
+    """Who may use the agent: full members of this workspace."""
+
+    def __init__(self, client: AsyncWebClient, team_id: str) -> None:
+        self.client = client
+        self.team_id = team_id
+
+    async def find(self, user_id: str) -> dict[str, Any] | None:
+        """The person's profile, or None if they may not use the agent."""
+        # Asked every time, so that someone who leaves loses access at once.
+        user = (await self.client.users_info(user=user_id))["user"]
+        outsider = user.get("team_id") != self.team_id or any(
+            user.get(flag)
+            for flag in ("deleted", "is_bot", "is_restricted", "is_ultra_restricted", "is_stranger")
+        )
+        return None if outsider else user
+
+
+def make_app(queue: RunQueue, client: AsyncWebClient, team_id: str) -> AsyncApp:
+    app = AsyncApp(client=client, request_verification_enabled=False)
+    members = Members(client, team_id)
+
+    async def receive(event: dict[str, Any], thread_ts: str) -> None:
+        channel, ts = event["channel"], event["ts"]
+        # An empty thread_ts means the top level of a DM.
+        place = {"channel": channel, **({"thread_ts": thread_ts} if thread_ts else {})}
+        try:
+            user = await members.find(event["user"])
+            if user is None:
+                await client.chat_postMessage(
+                    **place, text="Sorry, only full members of this workspace can use me."
+                )
+                return
+            text = read_text(event)
+            if not text:
+                return
+            thread_id = await conversation(queue, channel, thread_ts)
+            if text.lower().strip(" .!") == "stop":
+                if not await queue.stop_thread(thread_id):
+                    await client.chat_postMessage(**place, text="Nothing is running here.")
+                return
+            # Slack can deliver an event twice. The key makes the second one do nothing.
+            await queue.enqueue(
+                f"{sender_line(user)}\n{text}", thread_id, f"slack:{channel}:{ts}", user["id"]
+            )
+        except IdempotencyConflict:
+            return
+        except Exception:
+            log.exception("could not take a Slack message")
+            await client.chat_postMessage(
+                **place, text="Something went wrong and I did not get that. Please send it again."
+            )
+            return
+        await acknowledge(client, channel, ts)
+
+    @app.event("message")
+    async def on_message(event: dict[str, Any]) -> None:
+        # Edits, joins and bot posts are messages too. Only take what a person wrote in a DM.
+        if (
+            event.get("channel_type") == "im"
+            and event.get("subtype") in (None, "file_share")
+            and event.get("user")
+            and not event.get("bot_id")
+        ):
+            await receive(event, event.get("thread_ts", ""))
+
+    @app.event("app_mention")
+    async def on_mention(event: dict[str, Any]) -> None:
+        if event.get("user") and not event.get("bot_id") and not event["channel"].startswith("D"):
+            await receive(event, event.get("thread_ts") or event["ts"])
+
+    @app.action(re.compile("^(approve|decline)$"))
+    async def on_decision(
+        ack: Callable[..., Awaitable], body: dict[str, Any], action: dict[str, Any], respond
+    ) -> None:
+        await ack()
+        user_id = body["user"]["id"]
+        run_id, action_id = (UUID(part) for part in action["value"].split(":"))
+        try:
+            run = await queue.get(run_id)
+            if run is None or run.requested_by != user_id or not await members.find(user_id):
+                await respond(
+                    "Only the person who asked for this can decide.",
+                    response_type="ephemeral",
+                    replace_original=False,
+                )
+                return
+            approve = action["action_id"] == "approve"
+            await queue.decide(run_id, action_id, approve, decided_by=user_id)
+            outcome = f"{'Approved' if approve else 'Declined'} by <@{user_id}>."
+        except NotPending:
+            outcome = "This is no longer waiting for a decision."
+        except Exception:
+            log.exception("could not record a decision")
+            await respond(
+                "That was not recorded. Please press the button again.",
+                response_type="ephemeral",
+                replace_original=False,
+            )
+            return
+        shown = [b for b in body["message"]["blocks"] if b["type"] != "actions"]
+        await respond(text=outcome, blocks=[*shown, mrkdwn(outcome)], replace_original=True)
+
+    return app
+
+
+def read_text(event: dict[str, Any]) -> str:
+    text = re.sub(r"^\s*<@[A-Z0-9]+>", "", event.get("text") or "")
+    text = html.unescape(text).strip()
+    if files := event.get("files"):
+        text += f"\n[{len(files)} attached file(s), which you cannot open]"
+    return text.strip()
+
+
+def sender_line(user: dict[str, Any]) -> str:
+    # People choose their own names, so keep one from passing for more than a name.
+    name = re.sub(r"[^\w .'-]", "", user.get("real_name") or user.get("name") or "")[:60]
+    return f"From {name} (Slack user {user['id']}, timezone {user.get('tz') or 'UTC'}):"
+
+
+async def acknowledge(client: AsyncWebClient, channel: str, ts: str) -> None:
+    try:
+        await client.reactions_add(channel=channel, timestamp=ts, name="eyes")
+    except (SlackApiError, aiohttp.ClientError, TimeoutError):
+        # Only a courtesy, and it fails when Slack sends the same event twice.
+        log.debug("could not add a reaction", exc_info=True)
+
+
+async def conversation(queue: RunQueue, channel: str, thread_ts: str) -> UUID:
+    """The agent's thread for a Slack conversation, made on first use."""
+    find = "select thread_id from slack_conversations where channel = %s and thread_ts = %s"
+    async with queue.pool.connection() as conn:
+        row = await (await conn.execute(find, (channel, thread_ts))).fetchone()
+        if row is None:
+            thread_id = uuid4()
+            async with conn.transaction():
+                await conn.execute("insert into threads (id) values (%s)", (thread_id,))
+                cur = await conn.execute(
+                    "insert into slack_conversations values (%s, %s, %s) on conflict do nothing",
+                    (thread_id, channel, thread_ts),
+                )
+                if cur.rowcount == 0:
+                    await conn.execute("delete from threads where id = %s", (thread_id,))
+            row = await (await conn.execute(find, (channel, thread_ts))).fetchone()
+        return row["thread_id"]
+
+
+class Delivery:
+    """Posts what the database says Slack has not been told yet.
+
+    A crash between posting and noting it posts the message twice, which beats losing it.
+    """
+
+    def __init__(self, queue: RunQueue, client: AsyncWebClient) -> None:
+        self.queue = queue
+        self.client = client
+
+    async def serve(self, stop: asyncio.Event, poll_seconds: float) -> None:
+        while not stop.is_set():
+            try:
+                while await self.announce_action() or await self.deliver_run():
+                    pass
+                pause = poll_seconds
+            except Exception:
+                log.exception("could not post to Slack; trying again")
+                pause = 5
+            try:
+                async with asyncio.timeout(pause):
+                    await stop.wait()
+            except TimeoutError:
+                pass
+
+    async def announce_action(self) -> bool:
+        return await self._post_next(
+            """
+            select a.id, a.run_id, a.tool, a.args, r.requested_by, c.channel, c.thread_ts
+            from actions a join runs r on r.id = a.run_id
+                           join slack_conversations c on c.thread_id = r.thread_id
+            where a.status = 'pending' and a.announced_at is null
+            order by a.created_at limit 1 for update of a skip locked
+            """,
+            "update actions set announced_at = now() where id = %s",
+            approval_messages,
+        )
+
+    async def deliver_run(self) -> bool:
+        return await self._post_next(
+            """
+            select r.id, r.id as run_id, r.status, r.output, r.error, c.channel, c.thread_ts
+            from runs r join slack_conversations c on c.thread_id = r.thread_id
+            where r.finished_at is not null and r.delivered_at is null
+            order by r.finished_at limit 1 for update of r skip locked
+            """,
+            "update runs set delivered_at = now() where id = %s",
+            result_messages,
+        )
+
+    async def _post_next(
+        self, find: str, mark: str, compose: Callable[[dict[str, Any]], list[dict[str, Any]]]
+    ) -> bool:
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            row = await (await conn.cursor(row_factory=dict_row).execute(find)).fetchone()
+            if row is None:
+                return False
+            place = {"channel": row["channel"]}
+            if row["thread_ts"]:
+                place["thread_ts"] = row["thread_ts"]
+            try:
+                for message in compose(row):
+                    # Fetching a preview would tell the linked site about the message.
+                    await self.client.chat_postMessage(
+                        **place, **message, unfurl_links=False, unfurl_media=False
+                    )
+            except SlackApiError as error:
+                if error.response["error"] in PASSING_ERRORS:
+                    raise
+                # For example, the channel was archived. Retrying would block all the others.
+                log.error("Slack refused a message for run %s: %s", row["run_id"], error)
+                reason = error.response["error"]
+                # On this connection, because another one would wait for the row locked here.
+                await log_event(conn, row["run_id"], "slack_refused", error=reason)
+            await conn.execute(mark, (row["id"],))
+            return True
+
+
+def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
+    if run["status"] == "stopped":
+        return [{"text": "Stopped."}]
+    if run["status"] == "failed":
+        error = run["error"] or ""
+        # Other errors can hold internal details, which belong in the log and not in a channel.
+        reason = error.partition(": ")[2] if error.startswith("SpendCapReached: ") else ""
+        reason = reason or f"The log of run {run['run_id']} has the details."
+        return [{"text": f"I could not finish this. {reason}"}]
+    # "<!" starts a mention of a whole channel. The invisible space turns it into plain text.
+    text = (run["output"] or "Done.").replace("<!", "<\u200b!")
+    return [
+        {"markdown_text": text[start : start + MESSAGE_CHARACTERS]}
+        for start in range(0, len(text), MESSAGE_CHARACTERS)
+    ]
+
+
+def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
+    args = show_hidden(json.dumps(action["args"], indent=2, ensure_ascii=False))
+    parts = [args[i : i + BLOCK_CHARACTERS] for i in range(0, len(args), BLOCK_CHARACTERS)]
+    who = f"<@{action['requested_by']}>, may" if action["requested_by"] else "May"
+    question = f"{who} I use `{action['tool']}` with this?"
+    blocks = [mrkdwn(question)]
+    if len(parts) > MAX_ARGUMENT_BLOCKS:
+        # Nobody should approve what they cannot read in full.
+        blocks.append(plain("Too long to show here, so it can only be approved in the API."))
+        parts, choices = [], ["decline"]
+    else:
+        choices = ["approve", "decline"]
+    # Plain text, so that nothing in the arguments can format or hide itself.
+    blocks += [plain(part) for part in parts]
+    value = f"{action['run_id']}:{action['id']}"
+    buttons = [
+        {
+            "type": "button",
+            "action_id": choice,
+            "value": value,
+            "text": {"type": "plain_text", "text": choice.capitalize()},
+            "style": "primary" if choice == "approve" else "danger",
+        }
+        for choice in choices
+    ]
+    return [{"text": question, "blocks": [*blocks, {"type": "actions", "elements": buttons}]}]
+
+
+def show_hidden(text: str) -> str:
+    """Spell out invisible characters, which could make text read differently than it is."""
+    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) == "Cf" else c for c in text)
+
+
+def mrkdwn(text: str) -> dict[str, Any]:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+
+
+def plain(text: str) -> dict[str, Any]:
+    return {"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}

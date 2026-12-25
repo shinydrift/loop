@@ -11,6 +11,7 @@ from langgraph.graph.state import CompiledStateGraph
 from loop_server.config import Settings
 from loop_server.db import Run, RunQueue
 from loop_server.guard import RUN_KEY, SpendCapReached, SpendMeter
+from loop_server.schedules import Schedules
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ class Worker:
         self.agent = agent
         self.settings = settings
         self.price = settings.price()
+        self.schedules = Schedules(queue.pool)
 
     async def serve(self, stop: asyncio.Event) -> None:
         """Work until stop is set, then hand unfinished runs back."""
@@ -58,6 +60,11 @@ class Worker:
         stopping = asyncio.create_task(stop.wait())
         try:
             while not stop.is_set():
+                try:
+                    while await self.schedules.fire_due():
+                        pass
+                except Exception:
+                    log.exception("could not start scheduled work; trying again")
                 run = None
                 if len(active) < self.settings.concurrency:
                     try:

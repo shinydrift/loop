@@ -21,3 +21,25 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: loop
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      LOOP_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/loop
+      LOOP_API_KEY: only-for-this-check
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t loop-server .
+      - run: docker run --rm --network host -e LOOP_DATABASE_URL loop-server loop-server migrate
+      - run: docker run -d --name api --network host -e LOOP_DATABASE_URL -e LOOP_API_KEY loop-server
+      - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
+      - run: docker logs api
+        if: always()
