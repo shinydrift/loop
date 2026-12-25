@@ -46,6 +46,7 @@ class Run:
     requested_by: str | None
     schedule_id: UUID | None
     delivered_at: datetime | None
+    agent: str
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ async def insert_run(
     idempotency_key: str | None = None,
     requested_by: str | None = None,
     schedule_id: UUID | None = None,
+    agent: str = "assistant",
 ) -> Run | None:
     """Add a run inside the caller's transaction. None means the key was already used."""
     # Updating the thread row locks it, so seq order is commit order in a thread.
@@ -137,12 +139,13 @@ async def insert_run(
     cur = conn.cursor(row_factory=class_row(Run))
     await cur.execute(
         """
-        insert into runs (id, thread_id, message, idempotency_key, requested_by, schedule_id)
-        values (%s, %s, %s, %s, %s, %s)
+        insert into runs (id, thread_id, message, idempotency_key, requested_by, schedule_id,
+                          agent)
+        values (%s, %s, %s, %s, %s, %s, %s)
         on conflict (idempotency_key) do nothing
         returning *
         """,
-        (uuid4(), thread_id, clean(message), idempotency_key, requested_by, schedule_id),
+        (uuid4(), thread_id, clean(message), idempotency_key, requested_by, schedule_id, agent),
     )
     return await cur.fetchone()
 

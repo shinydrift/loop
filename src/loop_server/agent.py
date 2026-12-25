@@ -66,6 +66,7 @@ def build_agent(
     queue: RunQueue,
     tools: Sequence[BaseTool],
     access: Mapping[str, Access] = ACCESS,
+    instructions: str = INSTRUCTIONS,
 ) -> CompiledStateGraph:
     if unlisted := {tool.name for tool in tools} - set(access):
         raise ValueError(f"Tools without an access rule: {', '.join(sorted(unlisted))}")
@@ -74,7 +75,7 @@ def build_agent(
     return create_deep_agent(
         model=model,
         tools=tools,
-        system_prompt=INSTRUCTIONS,
+        system_prompt=instructions,
         middleware=[ToolGuard(queue, access)],
         checkpointer=checkpointer,
     )

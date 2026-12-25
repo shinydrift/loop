@@ -47,9 +47,17 @@ async def execute(
 
 
 class Worker:
-    def __init__(self, queue: RunQueue, agent: CompiledStateGraph, settings: Settings) -> None:
+    def __init__(
+        self,
+        queue: RunQueue,
+        agent: CompiledStateGraph,
+        settings: Settings,
+        email_agent: CompiledStateGraph | None = None,
+    ) -> None:
         self.queue = queue
-        self.agent = agent
+        # Without its own agent, an email run fails. It must never reach the general one,
+        # which has more tools.
+        self.agents = {"assistant": agent, "email": email_agent}
         self.settings = settings
         self.price = settings.price()
         self.schedules = Schedules(queue.pool)
@@ -92,7 +100,9 @@ class Worker:
     async def process(self, run: Run) -> None:
         log.info("run %s: attempt %s", run.id, run.attempt)
         meter = SpendMeter(self.queue, self.settings, self.price, run.id)
-        work = asyncio.create_task(execute(self.agent, run, self.settings.max_steps, meter))
+        work = asyncio.create_task(
+            execute(self.agents[run.agent], run, self.settings.max_steps, meter)
+        )
         lease = asyncio.create_task(self._hold_lease(run))
         try:
             await asyncio.wait({work, lease}, return_when=asyncio.FIRST_COMPLETED)

@@ -1,0 +1,246 @@
+"""Watches an inbox and drafts replies for a person to review. Nothing here can send.
+
+The agent never touches the mailbox. It only writes text to the database, and this code
+decides which email a draft answers and puts it in the mailbox.
+"""
+
+import asyncio
+import json
+import logging
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from importlib.resources import files
+from typing import Protocol
+from uuid import UUID, uuid4
+
+from langchain_core.tools import BaseTool, tool
+from langgraph.prebuilt import ToolRuntime
+from psycopg.rows import dict_row
+
+from loop_server.db import RunQueue, clean, insert_run
+from loop_server.guard import Access, current_run_id
+
+log = logging.getLogger(__name__)
+
+AGENT = "email"
+INSTRUCTIONS = (files("loop_server") / "email_instructions.md").read_text()
+
+# With no other tools, an email that tricks the agent can at worst produce a bad draft.
+ACCESS = {"write_draft": Access.ALLOW, "skip_email": Access.ALLOW}
+
+MAX_BODY = 20_000
+MAX_EARLIER = 40_000
+
+
+@dataclass(frozen=True)
+class Email:
+    message_id: str
+    conversation: str
+    sender: str  # the address alone
+    to: str
+    subject: str
+    received_at: datetime
+    body: str
+    # The conversation before this email, oldest first.
+    earlier: str = ""
+    headers: Sequence[tuple[str, str]] = ()
+
+
+class Mailbox(Protocol):
+    """What an email service has to offer. Give it no way to send."""
+
+    address: str
+
+    async def new_emails(self, bookmark: str | None) -> tuple[list[Email], str]:
+        """Emails that arrived in the inbox since the bookmark, oldest first, and a new bookmark.
+
+        With no bookmark, return no emails: the agent starts with what arrives from now on.
+        """
+        ...
+
+    async def save_draft(self, key: str, message_id: str, body: str) -> None:
+        """Save a draft reply to the sender of a message, in its conversation.
+
+        Repeating a key must not leave a second draft.
+        """
+        ...
+
+
+def why_automatic(email: Email, address: str) -> str | None:
+    """Why this email needs no reply, for mail that no person wrote by hand."""
+    headers = {name.lower(): value.strip().lower() for name, value in email.headers}
+    if email.sender.lower() == address.lower():
+        return "sent by the owner"
+    if headers.get("auto-submitted", "no") != "no":
+        return "automatic message"
+    if "list-id" in headers or "list-unsubscribe" in headers:
+        return "mailing list"
+    if headers.get("precedence") in ("bulk", "list", "junk"):
+        return "bulk mail"
+    if re.match(r"(no|do-?not)[-_.]?reply|mailer-daemon@|postmaster@", email.sender.lower()):
+        return "sender takes no replies"
+    return None
+
+
+def prompt(email: Email) -> str:
+    # As JSON, text in an email cannot pretend to be the end of the email.
+    content = {
+        "from": email.sender,
+        "to": email.to,
+        "subject": email.subject,
+        "received": email.received_at.isoformat(timespec="minutes"),
+        "body": email.body[:MAX_BODY],
+        "earlier_in_conversation": email.earlier[-MAX_EARLIER:],
+    }
+    if len(email.body) > MAX_BODY or len(email.earlier) > MAX_EARLIER:
+        content["note"] = "Parts of this were too long and were cut."
+    return f"New email:\n{json.dumps(content, ensure_ascii=False, indent=1)}"
+
+
+class EmailWatcher:
+    def __init__(self, queue: RunQueue, mailbox: Mailbox) -> None:
+        self.queue = queue
+        self.mailbox = mailbox
+
+    async def serve(self, stop: asyncio.Event, check_seconds: float, poll_seconds: float) -> None:
+        """Check the inbox every check_seconds, and save finished drafts as they come."""
+
+        async def repeat(work, seconds: float) -> None:
+            while not stop.is_set():
+                pause = seconds
+                try:
+                    while await work():
+                        pass
+                except Exception:
+                    log.exception("could not reach the mailbox or database; trying again")
+                    pause = max(seconds, 5)
+                try:
+                    async with asyncio.timeout(pause):
+                        await stop.wait()
+                except TimeoutError:
+                    pass
+
+        await asyncio.gather(
+            repeat(self.take_new, check_seconds), repeat(self.file_draft, poll_seconds)
+        )
+
+    async def take_new(self) -> bool:
+        """Queue a run for each new email that may need a reply. Says whether there was any."""
+        address = self.mailbox.address
+        async with self.queue.pool.connection() as conn:
+            cur = await conn.execute(
+                "select bookmark from mailboxes where address = %s", (address,)
+            )
+            row = await cur.fetchone()
+        old = row["bookmark"] if row else None
+        emails, new = await self.mailbox.new_emails(old)
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            # Moving the bookmark and queueing the work happen together or not at all. If
+            # another watcher moved it first, that one has these emails.
+            if old is None:
+                cur = await conn.execute(
+                    "insert into mailboxes values (%s, %s) on conflict do nothing", (address, new)
+                )
+            else:
+                cur = await conn.execute(
+                    "update mailboxes set bookmark = %s where address = %s and bookmark = %s",
+                    (new, address, old),
+                )
+            if cur.rowcount == 0:
+                return False
+            for email in emails:
+                await self._take(conn, email)
+        return bool(emails)
+
+    async def _take(self, conn, email: Email) -> None:
+        reason = why_automatic(email, self.mailbox.address)
+        cur = await conn.execute(
+            """
+            insert into emails (id, mailbox, message_id, conversation, sender, subject,
+                                received_at, skip_reason)
+            values (%s, %s, %s, %s, %s, %s, %s, %s)
+            on conflict (mailbox, message_id) do nothing returning id
+            """,
+            (
+                uuid4(),
+                self.mailbox.address,
+                email.message_id,
+                email.conversation,
+                clean(email.sender),
+                clean(email.subject),
+                email.received_at,
+                reason,
+            ),
+        )
+        row = await cur.fetchone()
+        if row is None or reason:
+            return
+        # A thread of its own, so that nothing from one email reaches the reply to another.
+        run = await insert_run(conn, uuid4(), prompt(email), f"email:{row['id']}", agent=AGENT)
+        await conn.execute("update emails set run_id = %s where id = %s", (run.id, row["id"]))
+
+    async def file_draft(self) -> bool:
+        """Put one finished draft in the mailbox. Says whether there was one."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = conn.cursor(row_factory=dict_row)
+            await cur.execute(
+                """
+                select e.id, e.message_id, e.draft,
+                       exists (select 1 from emails newer
+                               where newer.mailbox = e.mailbox and newer.seq > e.seq
+                                 and newer.conversation = e.conversation) as outdated
+                from emails e join runs r on r.id = e.run_id
+                where e.mailbox = %s and r.status = 'succeeded' and e.draft is not null
+                  and e.skip_reason is null and e.filed_at is null
+                order by e.seq limit 1 for update of e skip locked
+                """,
+                (self.mailbox.address,),
+            )
+            email = await cur.fetchone()
+            if email is None:
+                return False
+            if email["outdated"]:
+                # The newer email gets a draft that takes both into account.
+                await conn.execute(
+                    "update emails set skip_reason = 'a newer email followed' where id = %s",
+                    (email["id"],),
+                )
+                return True
+            await self.mailbox.save_draft(str(email["id"]), email["message_id"], email["draft"])
+            await conn.execute("update emails set filed_at = now() where id = %s", (email["id"],))
+            return True
+
+
+def email_tools(queue: RunQueue) -> list[BaseTool]:
+    async def record(run_id: UUID, draft: str | None, reason: str | None) -> str:
+        async with queue.pool.connection() as conn:
+            cur = await conn.execute(
+                "update emails set draft = %s, skip_reason = %s "
+                "where run_id = %s and filed_at is null",
+                (draft, reason, run_id),
+            )
+        return "Saved." if cur.rowcount else "There is no email to answer here."
+
+    @tool
+    async def write_draft(body: str, runtime: ToolRuntime) -> str:
+        """Save the reply to this email as a draft for the owner to review. Sends nothing.
+
+        Args:
+            body: The body of the reply, in plain text. The address and subject are added.
+        """
+        if not body.strip():
+            return "Not saved: the draft is empty."
+        return await record(current_run_id(runtime), clean(body).strip(), None)
+
+    @tool
+    async def skip_email(reason: str, runtime: ToolRuntime) -> str:
+        """Leave this email without a draft, because it needs no reply.
+
+        Args:
+            reason: Why, in a few words.
+        """
+        return await record(current_run_id(runtime), None, clean(reason).strip() or "no reason")
+
+    return [write_draft, skip_email]

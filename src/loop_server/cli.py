@@ -8,6 +8,7 @@ import signal
 import uvicorn
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from loop_server import email
 from loop_server.agent import build_agent, make_model, make_tools
 from loop_server.api import create_app
 from loop_server.config import ApiSettings, Settings, SlackSettings
@@ -29,8 +30,12 @@ async def run_worker(settings: Settings) -> None:
     async with open_pool(settings.database_url, settings.concurrency + 4) as pool:
         queue = RunQueue(pool)
         tools = make_tools(Schedules(pool))
-        agent = build_agent(make_model(settings), AsyncPostgresSaver(pool), queue, tools)
-        await Worker(queue, agent, settings).serve(stop)
+        model, saver = make_model(settings), AsyncPostgresSaver(pool)
+        agent = build_agent(model, saver, queue, tools)
+        email_agent = build_agent(
+            model, saver, queue, email.email_tools(queue), email.ACCESS, email.INSTRUCTIONS
+        )
+        await Worker(queue, agent, settings, email_agent).serve(stop)
 
 
 async def serve_slack(settings: SlackSettings) -> None:

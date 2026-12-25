@@ -80,6 +80,22 @@ Rules for a team:
 A turn of repeating work is skipped while the one before is unfinished. Turns missed while the
 server was down run once. A crash at the wrong moment can post an answer twice, but not lose it.
 
+## Email drafts
+
+[`email.py`](src/loop_server/email.py) watches an inbox and leaves a reply draft for each email
+that needs one. **It is not connected to an email service yet**, so there is no command for it.
+A service needs the two methods of `Mailbox`: read new emails, and save a draft.
+
+- **It cannot send.** The agent that reads email has two tools: write a draft, or skip the
+  email. Code, not the agent, picks the email a draft answers, so an email that tricks the
+  agent can at worst cause a bad draft.
+- **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
+  are skipped without a model call.
+- **If a newer email arrives in a conversation**, only the newest one gets a draft.
+- **How it writes** is in [`email_instructions.md`](src/loop_server/email_instructions.md). It
+  leaves a gap in square brackets for anything it does not know.
+- **Emails it reads are kept in the database** and sent to the model provider.
+
 ## Deploy it
 
 The [`Dockerfile`](Dockerfile) builds one image for every part. The same image that runs
