@@ -3,6 +3,7 @@
 import re
 from decimal import Decimal
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
@@ -10,6 +11,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # "owner/name" on GitHub. Not only dots, which would mean another place in its API.
 REPOSITORY = r"(?!\.+/)[\w.-]+/(?!\.+$)[\w.-]+"
+# The only ones that Google sends people back to without https.
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 
 class Price(BaseModel):
@@ -84,6 +87,24 @@ class Settings(BaseSettings):
     encryption_key: SecretStr = SecretStr("")
     # From the GitHub App that people sign in to.
     github_client_id: str = ""
+    # From the OAuth client in Google Cloud.
+    gmail_client_id: str = ""
+    gmail_client_secret: SecretStr = SecretStr("")
+    # Where browsers reach "loop-server api". People come back to it from Google's sign-in.
+    public_url: str = "http://127.0.0.1:8000"
+
+    @property
+    def is_local(self) -> bool:
+        return urlsplit(self.public_url).hostname in LOCAL_HOSTS
+
+    @field_validator("public_url")
+    @classmethod
+    def check_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        local = parts.scheme == "http" and parts.hostname in LOCAL_HOSTS
+        if not parts.hostname or not (local or parts.scheme == "https"):
+            raise ValueError("Use an https:// address, or http://127.0.0.1 with a port.")
+        return value.rstrip("/")
 
     @field_validator("encryption_key")
     @classmethod
@@ -164,7 +185,6 @@ class GitHubSettings(Settings):
 class GmailClientSettings(BaseSettings):
     model_config = Settings.model_config
 
-    # From the OAuth client in Google Cloud, of the type "Desktop app".
     gmail_client_id: str = Field(min_length=1)
     gmail_client_secret: SecretStr = Field(min_length=1)
 

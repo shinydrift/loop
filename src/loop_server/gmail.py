@@ -1,8 +1,10 @@
-"""Gmail: reads new mail, saves drafts, and sees what was sent. It has no code that sends."""
+"""Gmail: reads new mail, saves drafts, and sees what was sent.
+
+The sign-in would also allow sending. This has no code for it, and must stay that way.
+"""
 
 import asyncio
 import base64
-import hashlib
 import html
 import logging
 import re
@@ -15,7 +17,6 @@ from email.policy import SMTP
 from email.utils import parseaddr
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urlencode
 
 import aiohttp
 from aiohttp import web
@@ -23,20 +24,12 @@ from aiohttp import web
 from loop_server.config import GmailClientSettings
 from loop_server.db import RunQueue
 from loop_server.email import Email, EmailWatcher, OwnerIsAnswering
+from loop_server.google import TOKEN_URL, GoogleSignIn
 from loop_server.signin import SignIns
 
 log = logging.getLogger(__name__)
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
-TOKEN_URL = "https://oauth2.googleapis.com/token"
-LOGIN_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-
-# Google has no permission for drafts alone: "compose" would also allow sending. This file
-# is the only one that holds the access token, so keep it free of any send call.
-SCOPES = (
-    "https://www.googleapis.com/auth/gmail.readonly",
-    "https://www.googleapis.com/auth/gmail.compose",
-)
 
 # After a long pause, read this many emails at a time, so that the bookmark moves in between.
 BATCH = 20
@@ -223,7 +216,10 @@ class Gmail:
                 async with self.session.post(self.token_url, data=form) as response:
                     answer = await response.json()
                     if answer.get("error") == "invalid_grant":
-                        raise SignInExpired("Google ended this sign-in. Run gmail-login again.")
+                        raise SignInExpired(
+                            "Google ended this sign-in. Connect Gmail again in Slack, or run "
+                            "gmail-login."
+                        )
                     if response.status >= 400:
                         raise GmailError(response.status, str(answer.get("error")))
                 self._token = answer["access_token"]
@@ -388,8 +384,7 @@ async def login(
 ) -> str:
     """Have the owner sign in to Google in a browser. Returns a refresh token."""
     verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(24)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-    redirect = f"http://127.0.0.1:{port}"
+    google = GoogleSignIn(settings, f"http://127.0.0.1:{port}", token_url)
     result: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
     async def callback(request: web.Request) -> web.Response:
@@ -406,42 +401,15 @@ async def login(
     async def redeem(query: Any) -> str:
         if "code" not in query:
             raise RuntimeError(html.escape(query.get("error", "no code")))
-        form = {
-            "client_id": settings.gmail_client_id,
-            "client_secret": settings.gmail_client_secret.get_secret_value(),
-            "code": query["code"],
-            "code_verifier": verifier,
-            "grant_type": "authorization_code",
-            "redirect_uri": redirect,
-        }
-        async with (
-            aiohttp.ClientSession(trust_env=True) as session,
-            session.post(token_url, data=form) as response,
-        ):
-            answer = await response.json()
-        if "refresh_token" not in answer:
-            raise RuntimeError(f"Google gave no token: {answer.get('error', 'no reason')}")
-        if missing := set(SCOPES) - set(answer.get("scope", "").split()):
-            raise RuntimeError(f"Please tick every permission. Missing: {', '.join(missing)}")
-        return answer["refresh_token"]
+        return await google.redeem(query["code"], verifier)
 
     app = web.Application()
     app.router.add_get("/", callback)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
-    query = {
-        "client_id": settings.gmail_client_id,
-        "redirect_uri": redirect,
-        "response_type": "code",
-        "scope": " ".join(SCOPES),
-        "code_challenge": challenge.decode().rstrip("="),
-        "code_challenge_method": "S256",
-        "state": state,
-        "access_type": "offline",
-        "prompt": "consent",
-    }
-    print(f"Open this address in a browser on this computer:\n\n{LOGIN_URL}?{urlencode(query)}\n")
+    link = google.link(state, verifier)
+    print(f"Open this address in a browser on this computer:\n\n{link}\n")
     try:
         return await result
     finally:

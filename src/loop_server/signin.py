@@ -1,10 +1,13 @@
 """People's own accounts: signing in, and keeping the sign-ins encrypted.
 
-GitHub signs people in with a short code, so this server needs no public address.
+GitHub signs people in with a short code. Google does not offer that for Gmail, so there people
+open a link and come back to a page of this server (see connect.py).
 """
 
 import asyncio
+import hashlib
 import json
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -14,8 +17,12 @@ from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
+from loop_server.google import GoogleSignIn
 
 GITHUB, GMAIL = "github", "gmail"
+# Where Google sends people back to, on this server.
+GMAIL_PATH = "/connect/gmail"
+LINK_MINUTES = 10
 # Get a new token this long before the old one ends.
 EARLY_SECONDS = 300
 
@@ -125,8 +132,16 @@ class GitHubSignIn:
 class SignIns:
     """The sign-ins in the database."""
 
-    def __init__(self, pool: AsyncConnectionPool, key: str, github: GitHubSignIn | None) -> None:
+    def __init__(
+        self,
+        pool: AsyncConnectionPool,
+        key: str,
+        github: GitHubSignIn | None,
+        gmail: GoogleSignIn | None = None,
+    ) -> None:
         self.pool = pool
+        # None if this server has no Google client.
+        self.gmail = gmail
         # None if this server has no GitHub App.
         self.github = github
         # The first key encrypts. The others only read what was encrypted before a change of key.
@@ -151,6 +166,47 @@ class SignIns:
                 (person, service),
             )
             return cur.rowcount > 0
+
+    async def start_link(self, person: str) -> str:
+        """The address at Google where this person can connect their Gmail."""
+        state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "insert into sign_in_links values "
+                "(%s, %s, %s, %s, now() + make_interval(mins => %s)) "
+                "on conflict (person, service) do update set state_hash = excluded.state_hash, "
+                "secret = excluded.secret, expires_at = excluded.expires_at",
+                (
+                    person,
+                    GMAIL,
+                    _hash(state),
+                    self.box.encrypt(verifier.encode()),
+                    LINK_MINUTES,
+                ),
+            )
+        return self.gmail.link(state, verifier)
+
+    async def take_link(self, state: str, service: str) -> tuple[str, str] | None:
+        """Whose link this is, and its verifier. Only once, and only while it works."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "delete from sign_in_links where state_hash = %s and service = %s "
+                "returning person, secret, expires_at > now() as works",
+                (_hash(state), service),
+            )
+            row = await cur.fetchone()
+        if row is None or not row["works"]:
+            return None
+        try:
+            return row["person"], self.box.decrypt(bytes(row["secret"])).decode()
+        except InvalidToken:
+            return None
+
+    async def drop_link(self, person: str, service: str) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "delete from sign_in_links where person = %s and service = %s", (person, service)
+            )
 
     async def people(self) -> list[str]:
         async with self.pool.connection() as conn:
@@ -217,8 +273,17 @@ class SignIns:
 def make_sign_ins(pool: AsyncConnectionPool, settings: Settings) -> SignIns | None:
     """None if this server has no key to encrypt sign-ins with."""
     key = settings.encryption_key.get_secret_value()
+    if not key:
+        return None
     client_id = settings.github_client_id
-    return SignIns(pool, key, GitHubSignIn(client_id) if client_id else None) if key else None
+    github = GitHubSignIn(client_id) if client_id else None
+    has_google = settings.gmail_client_id and settings.gmail_client_secret
+    google = GoogleSignIn(settings, settings.public_url + GMAIL_PATH) if has_google else None
+    return SignIns(pool, key, github, google)
+
+
+def _hash(state: str) -> bytes:
+    return hashlib.sha256(state.encode()).digest()
 
 
 def _session() -> aiohttp.ClientSession:

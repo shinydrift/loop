@@ -198,35 +198,58 @@ To set it up, once per server:
 
 ## Email drafts
 
-[`email.py`](src/loop_server/email.py) watches an inbox and leaves a reply draft in Gmail for
-each email that needs one. To connect your own inbox:
+[`email.py`](src/loop_server/email.py) watches inboxes and leaves a reply draft in Gmail for each
+email that needs one. People connect their own: say **connect gmail** to loop in Slack, open the
+link it sends you in a direct message, and allow both permissions. Drafts start with the next new
+email. **disconnect gmail** ends it.
 
-1. Open Google Cloud's [setup for personal
-   use](https://console.cloud.google.com/auth/overview/personal), signed in to the account whose
-   mail it should read. Create a project and an OAuth client of the type "Desktop app". Personal
-   use has no app review, and its sign-in does not run out after seven days.
-2. Turn on the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com)
-   in that project.
-3. Put the client's id and secret in `.env` as `LOOP_GMAIL_CLIENT_ID` and
-   `LOOP_GMAIL_CLIENT_SECRET`.
-4. To keep sign-ins encrypted in the database, set `LOOP_ENCRYPTION_KEY` as under [Your own GitHub
-   access](#your-own-github-access). Then sign in:
+To set it up, once per server:
 
-   ```bash
-   docker compose build
-   docker compose run --rm -p 127.0.0.1:8765:8765 email loop-server gmail-login --host 0.0.0.0
+1. In Google Cloud, create a project and turn on the [Gmail
+   API](https://console.cloud.google.com/apis/library/gmail.googleapis.com). Who can sign in depends
+   on its [audience](https://console.cloud.google.com/auth/audience). For a company, choose
+   "Internal", so that everyone in its Google Workspace can. For your own inbox, Google has a [setup
+   for personal use](https://console.cloud.google.com/auth/overview/personal). For anyone else,
+   Google has to review the app first.
+2. Create an [OAuth client](https://console.cloud.google.com/auth/clients) of the type "Web
+   application". Add this address to its authorized redirect URIs, and later also the one of your
+   public server:
+
+   ```
+   http://127.0.0.1:8000/connect/gmail
    ```
 
-   Without that key, it prints a line to put in `.env` instead.
-5. Run `docker compose --profile email up --build`. Add `--profile slack` for Slack too.
+   A client of the type "Desktop app" has no such list. It works too, but only on the computer that
+   loop runs on.
+3. Set these in `.env`:
 
-**More people can connect their inbox** once there is a key: repeat step 4 for each of them, on the
-computer that loop runs on, with their own Google sign-in. It starts watching within a minute. Each
-person's drafts follow their own notes. Their address in Slack should be that of the inbox. If it is
-not, add `--person` with the one in Slack, because when Slack is connected, sign-ins of people who
-are not in the workspace are deleted. A person can say **disconnect gmail** to loop to end it. The
-Google project has to allow each account: one for personal use covers only people you know, and an
-"Internal" one covers your Google Workspace.
+   ```bash
+   LOOP_GMAIL_CLIENT_ID=<the client's id>
+   LOOP_GMAIL_CLIENT_SECRET=<the client's secret>
+   LOOP_ENCRYPTION_KEY=<as under "Your own GitHub access">
+   ```
+4. Run `docker compose --profile slack --profile email up --build`.
+
+**`LOOP_PUBLIC_URL` is where browsers reach loop**, by default `http://127.0.0.1:8000`. With that,
+the link works only in a browser on the computer that loop runs on. For everyone else, give the API
+a public https address and set it here. Nothing else changes.
+
+- **The inbox has to have the address that the person has in Slack.** Otherwise someone could pass
+  their link on and get another person's inbox.
+- **A new OAuth client ends the sign-ins made with the old one**, so people connect again.
+
+Without Slack, or for an inbox with another address, sign in on the computer that loop runs on. This
+needs a "Desktop app" client:
+
+```bash
+docker compose build
+docker compose run --rm -p 127.0.0.1:8765:8765 email loop-server gmail-login --host 0.0.0.0
+```
+
+Add `--person` with their address in Slack if it is not that of the inbox, because sign-ins of people
+who are not in the Slack workspace are deleted. Without `LOOP_ENCRYPTION_KEY`, this prints
+a line with `LOOP_GMAIL_REFRESH_TOKEN` to put in `.env` instead. That inbox is watched as long as the
+line is there, also after "disconnect gmail".
 
 To see how it does, run `docker compose run --rm email loop-server email-report`. It shows the
 share of drafts you sent with little or no editing, meaning at least 90% the same words.
@@ -236,7 +259,8 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
   agent can at worst cause a bad draft. Google has no permission for drafts alone, though: the
   sign-in could be used to send, so guard `.env` like a password.
 - **It replies to the sender only**, and leaves the email alone if you began a reply first.
-- **Changing your Google password ends the sign-in.** Then repeat step 4.
+- **Changing your Google password ends the sign-in.** Then connect again. The log of the email part
+  says so, but loop does not tell you in Slack yet.
 - **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
   are skipped without a model call.
 - **If a newer email arrives in a conversation**, only the newest one gets a draft.

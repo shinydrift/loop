@@ -26,7 +26,15 @@ from loop_server.config import SlackSettings
 from loop_server.custom import CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
-from loop_server.signin import GITHUB, GMAIL, Code, SignInFailed, SignIns, make_sign_ins
+from loop_server.signin import (
+    GITHUB,
+    GMAIL,
+    LINK_MINUTES,
+    Code,
+    SignInFailed,
+    SignIns,
+    make_sign_ins,
+)
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +76,7 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     me = await client.auth_test()
     sign_ins = make_sign_ins(queue.pool, settings)
     await use_emails(queue, client)
-    app = make_app(queue, client, me["team_id"], sign_ins)
+    app = make_app(queue, client, me["team_id"], sign_ins, settings.is_local)
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
     leavers = asyncio.create_task(
@@ -165,10 +173,13 @@ async def forget_leavers(members: Members, sign_ins: SignIns) -> None:
 
 
 class Connecting:
-    """Connects people's own GitHub accounts, without a model in between."""
+    """Connects people's own accounts, without a model in between."""
 
-    def __init__(self, client: AsyncWebClient, sign_ins: SignIns | None) -> None:
+    def __init__(
+        self, client: AsyncWebClient, sign_ins: SignIns | None, is_local: bool = False
+    ) -> None:
         self.client = client
+        self.is_local = is_local
         self.sign_ins = sign_ins
         self.waiting: dict[str, asyncio.Task] = {}
 
@@ -176,7 +187,7 @@ class Connecting:
         self, change: str, service: str, person: str, user_id: str, place: dict[str, str]
     ) -> None:
         if service == GMAIL:
-            await self._gmail(change, person, place)
+            await self._gmail(change, person, user_id, place)
             return
         if self.sign_ins is None or self.sign_ins.github is None:
             await self._say(place, "GitHub sign-in is not set up on this server yet.")
@@ -202,20 +213,36 @@ class Connecting:
         task = asyncio.create_task(self._finish(person, code, private))
         self.waiting[person] = task
 
-    async def _gmail(self, change: str, person: str, place: dict[str, str]) -> None:
-        if change == "connect":
-            text = (
-                "Gmail can only be connected on the computer that I run on. Ask whoever runs me: "
-                'the steps are under "Email drafts" in my README.'
-            )
-        elif self.sign_ins and await self.sign_ins.forget(person, GMAIL):
-            text = (
-                "Your Gmail is disconnected, and I deleted the sign-in. To withdraw it at Google "
-                "too, go to https://myaccount.google.com/connections."
-            )
-        else:
-            text = "Your Gmail is not connected, or only in the settings of the server."
-        await self._say(place, text)
+    async def _gmail(self, change: str, person: str, user_id: str, place: dict[str, str]) -> None:
+        if change == "disconnect":
+            if self.sign_ins:
+                await self.sign_ins.drop_link(person, GMAIL)
+            if self.sign_ins and await self.sign_ins.forget(person, GMAIL):
+                text = (
+                    "Your Gmail is disconnected, and I deleted the sign-in. To withdraw it at "
+                    "Google too, go to https://myaccount.google.com/connections."
+                )
+            else:
+                text = "Your Gmail is not connected, or only in the settings of the server."
+            await self._say(place, text)
+            return
+        if self.sign_ins is None or self.sign_ins.gmail is None:
+            await self._say(place, "Gmail sign-in is not set up on this server yet.")
+            return
+        link = await self.sign_ins.start_link(person)
+        where = (
+            " It only works in a browser on the computer that I run on." if self.is_local else ""
+        )
+        # Slack would show the address in full, and it is long.
+        private = place if place["channel"].startswith("D") else {"channel": user_id}
+        await self._say(
+            private,
+            f"To connect your Gmail, <{link}|sign in to Google as {person}> and allow both "
+            f"permissions. The link works once, for {LINK_MINUTES} minutes.{where} I will save "
+            "reply drafts for new emails, and never send them.",
+        )
+        if private is not place:
+            await self._say(place, "I sent you a direct message to connect your Gmail.")
 
     async def _finish(self, person: str, code: Code, private: dict[str, str]) -> None:
         try:
@@ -240,12 +267,16 @@ class Connecting:
 
 
 def make_app(
-    queue: RunQueue, client: AsyncWebClient, team_id: str, sign_ins: SignIns | None = None
+    queue: RunQueue,
+    client: AsyncWebClient,
+    team_id: str,
+    sign_ins: SignIns | None = None,
+    is_local: bool = False,
 ) -> AsyncApp:
     app = AsyncApp(client=client, request_verification_enabled=False)
     members = Members(client, team_id)
     custom = CustomAgents(queue.pool)
-    connecting = Connecting(client, sign_ins)
+    connecting = Connecting(client, sign_ins, is_local)
 
     async def receive(event: dict[str, Any], thread_ts: str) -> None:
         channel, ts = event["channel"], event["ts"]

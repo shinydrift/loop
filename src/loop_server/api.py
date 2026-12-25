@@ -12,7 +12,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from loop_server.config import ApiSettings
+from loop_server.connect import gmail_router
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, open_pool
+from loop_server.signin import make_sign_ins
 
 
 class NewRun(BaseModel):
@@ -85,6 +87,10 @@ def create_app(settings: ApiSettings) -> FastAPI:
             raise HTTPException(401, "Missing or wrong API key")
 
     app = FastAPI(title="loop", lifespan=lifespan)
+
+    sign_ins = make_sign_ins(pool, settings)
+    if sign_ins and sign_ins.gmail:
+        app.include_router(gmail_router(settings, sign_ins))
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:
