@@ -18,6 +18,9 @@ from loop_server.db import Action, RunQueue
 
 # Saved with each checkpoint, to tell which run it came from.
 RUN_KEY = "loop_run_id"
+# Saved the same way, for a run that writes a handover. It gets no tools.
+PURPOSE_KEY = "loop_purpose"
+HANDOVER = "handover"
 
 LOGGED_CHARACTERS = 2_000
 
@@ -62,6 +65,8 @@ class ToolGuard(AgentMiddleware):
         call = request.tool_call
         run_id = current_run_id(request.runtime)
         access = self.access.get(call["name"])
+        if request.runtime.config["metadata"].get(PURPOSE_KEY) == HANDOVER:
+            return _reply(call, "No tools now. Answer with the handover.", error=True)
         if access is None:
             await self.queue.log(run_id, "tool_blocked", tool=call["name"])
             return _reply(call, "This tool is not allowed.", error=True)
@@ -184,6 +189,7 @@ class SpendMeter(AsyncCallbackHandler):
                 "model_call",
                 cost_of(usage, self.price),
                 input_tokens=usage["input_tokens"],
+                cached_tokens=(usage.get("input_token_details") or {}).get("cache_read") or 0,
                 output_tokens=usage["output_tokens"],
             )
 

@@ -143,6 +143,10 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     @app.get("/threads/{thread_id}/runs", dependencies=[Depends(authorize)])
     async def list_runs(thread_id: UUID) -> list[RunView]:
-        return [RunView.model_validate(run) for run in await queue.list_thread(thread_id)]
+        return [
+            RunView.model_validate(run)
+            for run in await queue.list_thread(thread_id)
+            if run.purpose is None
+        ]
 
     return app

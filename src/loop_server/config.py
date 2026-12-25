@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     poll_seconds: float = Field(default=1, gt=0)
     concurrency: int = Field(default=4, ge=1)
     max_attempts: int = Field(default=5, ge=1)
+    # From this size on, a conversation goes on in a new part, with a short handover. A call that
+    # finds nothing in the provider's cache then costs $0.09 to $0.50, depending on the model.
+    conversation_tokens: int = Field(default=50_000, ge=5_000)
     # Graph steps allowed in one attempt, so a looping agent stops.
     max_steps: int = Field(default=200, ge=1)
 

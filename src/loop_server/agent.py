@@ -12,6 +12,8 @@ from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server import custom
+from loop_server.context import Context
+from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
 from loop_server.guard import Access, Refusal, ToolGuard
 from loop_server.memory import Memory, person_tools
@@ -26,9 +28,12 @@ When someone wants something done later or regularly, book it with schedule_task
 timezone, and tell them when it will run. A message that starts with "Scheduled task" is
 work booked earlier: do it now, and do not book it again.
 
-A message may begin with notes from memory: what this person told you before. Follow them unless
+A message may end with notes from memory: what this person told you before. Follow them unless
 the message says otherwise. When they correct how you do things, or ask you to remember
 something, save it with remember, and use forget on a note it replaces.
+
+You see only this conversation, and of a long one only the latest part. When someone refers to
+something that is not here, look for it with search_conversations before you say you do not know.
 
 People can have agents of their own, each with one job. When someone wants one, find out what it
 should do and when, then call save_agent. They see exactly what you wrote and approve it, so do
@@ -53,6 +58,7 @@ def make_tools(pool: AsyncConnectionPool) -> list[BaseTool]:
         current_time,
         *schedule_tools(Schedules(pool)),
         *person_tools(Memory(pool)),
+        *conversation_tools(Conversations(pool)),
         *custom.custom_agent_tools(custom.CustomAgents(pool)),
     ]
 
@@ -75,6 +81,8 @@ ACCESS: dict[str, Access] = {
     "cancel_schedule": Access.ALLOW,
     "remember": Access.ALLOW,
     "forget": Access.ALLOW,
+    "search_conversations": Access.ALLOW,
+    "read_conversation": Access.ALLOW,
     **custom.ACCESS,
     **FILE_ACCESS,
 }
@@ -97,6 +105,6 @@ def build_agent(
         model=model,
         tools=tools,
         system_prompt=instructions,
-        middleware=[ToolGuard(queue, access, refusal)],
+        middleware=[ToolGuard(queue, access, refusal), Context(queue.pool)],
         checkpointer=checkpointer,
     )

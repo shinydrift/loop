@@ -8,6 +8,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from scripted import ScriptedModel
 
 from loop_server.agent import build_agent
+from loop_server.conversations import Conversations
 from loop_server.guard import Access, SpendMeter
 from loop_server.worker import Worker, execute
 
@@ -98,9 +99,9 @@ async def test_result_saved_before_a_crash_is_not_recomputed(queue, settings):
     run = await queue.enqueue("once")
     agent = make_agent(queue)
     meter = SpendMeter(queue, settings, settings.price(), run.id)
-    first = await execute(agent, run, settings.max_steps, meter)
+    first = await execute(agent, run, settings.max_steps, meter, Conversations(queue.pool))
     agent.ainvoke = None  # calling the agent again would raise
-    assert await execute(agent, run, settings.max_steps, meter) == first
+    assert await execute(agent, run, settings.max_steps, meter, Conversations(queue.pool)) == first
 
 
 @pytest.fixture

@@ -23,6 +23,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from loop_server import pulls
 from loop_server.config import SlackSettings
+from loop_server.conversations import Conversations
 from loop_server.custom import CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
@@ -42,6 +43,11 @@ log = logging.getLogger(__name__)
 MESSAGE_CHARACTERS = 11_000
 BLOCK_CHARACTERS = 2_900
 MAX_ARGUMENT_BLOCKS = 10
+FRESH = (
+    "This is a new conversation. I keep my notes about you, and I can look up "
+    "earlier conversations when you refer to them."
+)
+STILL_BUSY = 'I am still working on something here. Wait for it or say "stop", then ask again.'
 
 LEAVERS_SECONDS = 3600
 MAX_NAMED = 10
@@ -307,6 +313,10 @@ def make_app(
                     chosen, text, thread_ts = found.key, parts[1], ts
                     place["thread_ts"] = ts
             thread_id, agent = await conversation(queue, channel, thread_ts, chosen)
+            if re.fullmatch(r"(start (a )?)?new (conversation|chat)[ .!]*", text, re.I):
+                fresh = await Conversations(queue.pool).start_new(thread_id)
+                await client.chat_postMessage(**place, text=FRESH if fresh else STILL_BUSY)
+                return
             if text.lower().strip(" .!") == "stop":
                 if not await queue.stop_thread(thread_id):
                     await client.chat_postMessage(**place, text="Nothing is running here.")
@@ -504,7 +514,7 @@ class Delivery:
                    exists (select 1 from pull_requests p join runs f on f.id = p.run_id
                            where f.thread_id = r.thread_id) as about_pull_request
             from runs r join slack_conversations c on c.thread_id = r.thread_id
-            where r.finished_at is not null and r.delivered_at is null
+            where r.finished_at is not null and r.delivered_at is null and r.purpose is null
             order by r.finished_at limit 1 for update of r skip locked
             """,
             "update runs set delivered_at = now() where id = %s",

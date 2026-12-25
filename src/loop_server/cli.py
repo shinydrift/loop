@@ -13,7 +13,7 @@ from pathlib import Path
 import aiohttp
 import uvicorn
 
-from loop_server import email, evals, pulls
+from loop_server import conversations, email, evals, pulls
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.api import create_app
 from loop_server.check import problem_with
@@ -97,6 +97,11 @@ async def watch_email(settings: GmailSettings) -> None:
 async def report_email(settings: Settings, days: int) -> None:
     async with open_pool(settings.database_url) as pool:
         print(await email.report(RunQueue(pool), days))
+
+
+async def report_usage(settings: Settings, days: int) -> None:
+    async with open_pool(settings.database_url) as pool:
+        print(await conversations.usage(pool, days))
 
 
 async def login_gmail(host: str, port: int, person: str | None) -> None:
@@ -224,6 +229,8 @@ def main() -> None:
     commands.add_parser("github", help="watch GitHub for new pull requests")
     report = commands.add_parser("email-report", help="show how many drafts were sent as written")
     report.add_argument("--days", type=int, default=7)
+    usage = commands.add_parser("usage", help="show what the model cost and how much was cached")
+    usage.add_argument("--days", type=int, default=7)
     signin = commands.add_parser("gmail-login", help="sign in to Gmail and get its token")
     signin.add_argument("--host", default="127.0.0.1")
     signin.add_argument("--port", type=int, default=8765)
@@ -268,6 +275,8 @@ def main() -> None:
         asyncio.run(watch_github(GitHubSettings()))
     elif args.command == "email-report":
         asyncio.run(report_email(Settings(), args.days))
+    elif args.command == "usage":
+        asyncio.run(report_usage(Settings(), args.days))
     elif args.command == "gmail-login":
         asyncio.run(login_gmail(args.host, args.port, args.person))
     elif args.command == "roles":

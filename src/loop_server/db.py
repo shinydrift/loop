@@ -48,6 +48,9 @@ class Run:
     delivered_at: datetime | None
     agent: str
     post_to: str | None
+    part: int | None
+    purpose: str | None
+    notes: str | None
 
 
 @dataclass(frozen=True)
@@ -365,12 +368,12 @@ class RunQueue:
             return await cur.fetchone()
 
     async def stop_thread(self, thread_id: UUID) -> int:
-        """Stop everything unfinished in a thread. Returns how many runs that was."""
+        """Stop everything unfinished in a thread. Returns how many runs people see of that."""
         unfinished = [run for run in await self.list_thread(thread_id) if not run.finished_at]
         # Newest first, so that stopping one run does not let the next one start.
         for run in reversed(unfinished):
             await self.stop(run.id)
-        return len(unfinished)
+        return sum(run.purpose is None for run in unfinished)
 
     async def _cancel_actions(self, conn: AsyncConnection, run_id: UUID) -> None:
         await conn.execute(

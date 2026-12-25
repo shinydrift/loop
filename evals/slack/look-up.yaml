@@ -1,0 +1,8 @@
+why: Someone who refers to an earlier conversation should not have to repeat it.
+message: |
+  From Sam Lee (sam@acme.example, timezone Asia/Kolkata):
+  Which printing vendor did we settle on when we talked about it last month?
+expect:
+  tools: [search_conversations]
+  must:
+    - Says that it could not find this, and names no vendor.

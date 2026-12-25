@@ -19,7 +19,12 @@ from loop_server.worker import Worker
 
 # One dollar per call, as each reply below reports a million output tokens.
 PRICE = Price(input=0, output=1, cache_read=0, cache_write=0)
-SCRIPTED = {"model": "scripted", "prices": {"scripted": PRICE}, "max_run_usd": 50}
+SCRIPTED = {
+    "model": "scripted",
+    "prices": {"scripted": PRICE},
+    "max_run_usd": 50,
+    "conversation_tokens": 5_000_000,
+}
 
 
 class ScriptedModel(BaseChatModel):

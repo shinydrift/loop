@@ -64,9 +64,9 @@ class Memory:
             return await cur.fetchall()
 
     async def as_text(self, owner: str) -> str:
-        """The notes as they are put before a message, or nothing."""
+        """The notes as they are put after a message, or nothing."""
         lines = [f"[{note.id}, {note.source}] {note.text}" for note in await self.notes(owner)]
-        return "Notes from memory:\n" + "\n".join(lines) + "\n\n" if lines else ""
+        return "\n\nNotes from memory:\n" + "\n".join(lines) if lines else ""
 
     async def add(
         self, owner: str, text: str, source: str = "told", written_by: str | None = None

@@ -121,7 +121,7 @@ async def test_a_correction_given_once_holds_a_week_later(
         [_, later] = await finish(queue, *await runs_of(queue, "email"))
     # The scripted model repeats the message it was given.
     assert "Sign off with 'Best, Sam'." in later.output
-    assert later.output.index("Sign off") < later.output.index("New email:")
+    assert later.output.index("Sign off") > later.output.index("New email:")
 
 
 async def test_nothing_to_learn_from_a_draft_sent_as_written(queue, mailbox, watcher):

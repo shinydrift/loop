@@ -104,6 +104,7 @@ It connects out to Slack, so it needs no public address. Then:
 
 - **Send it a direct message, or mention it in a channel** it was invited to. A DM is one long
   conversation. In a channel each Slack thread is its own, and every message needs a mention.
+- **Say "new conversation"** to start afresh. See [Long conversations](#long-conversations).
 - **Ask for something later or regularly**, such as "every weekday at 9, summarise this". The
   answer arrives in the same place. Repeating work runs at most once an hour.
 - **Say "stop"** to end whatever is running in that conversation.
@@ -312,9 +313,44 @@ Both can be used at once. A repository that is watched twice gets two summaries.
 - If Slack refuses the summary, for example because the app is not in the channel, it is kept and
   tried again every five minutes.
 
+## Long conversations
+
+The model sees all of a conversation with each call, so a long one costs more. This keeps it short:
+
+- **A long conversation goes on in a new part.** Once it has grown to 50,000 tokens
+  (`LOOP_CONVERSATION_TOKENS`), the agent writes a handover of at most 400 words right after an
+  answer. The next message starts from that. Its files go along. In Slack, nothing looks different.
+- **"new conversation" starts afresh**, without a handover. Your notes stay.
+- **It can look up earlier conversations** when you refer to them. In a direct message, it finds
+  your own direct messages and the channel threads that you took part in. In a channel, it finds only
+  threads of that channel that you took part in, and nothing that came from someone's own GitHub
+  access. It never finds conversations about emails and pull requests, which hold text from
+  strangers. Only loop itself can do this, not the agents that people make.
+- **Your notes are never saved in a conversation.** The model gets them at the end of each call, for
+  your message alone, so the next person in a thread cannot get at them. Conversations from before
+  this was so are cleaned when they go on.
+
+Providers charge much less for the beginning of a call if it is the same as in a recent one. So
+nothing earlier in a conversation changes, and only the notes and the steps of the last message are
+paid in full again. To see how much came from the cache:
+
+```bash
+docker compose run --rm worker loop-server usage --days 7
+```
+
+| | Starts at | Kept for | Price of cached input |
+|---|---|---|---|
+| Claude Opus and Sonnet 5.6 | 512 tokens | 5 minutes, longer while in use | 5%, and 125% to store it |
+| GPT-6.2 and 6.3 | 1,024 tokens | 30 minutes | 5%, and 125% to store it |
+| Gemini 4 | 4,096 tokens | up to 12 hours, not guaranteed | 5% |
+
+Why 50,000: after a pause the cache is often gone, and the whole conversation is paid in full once.
+At this size that is $0.09 with Gemini 4 Hydrogen, $0.25 with Claude Opus 5.6 and $0.50 with GPT-6.3
+Astra, all below the limit of $1 per run.
+
 ## Memory
 
-The agent keeps short notes about how you want things done, and sees them before every message.
+The agent keeps short notes about how you want things done, and sees them with every message.
 
 - **It learns from your edits.** When you send a draft with changes, it compares the two and may
   save a note, such as how you sign off. It looks about every 15 minutes.

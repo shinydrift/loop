@@ -2,18 +2,21 @@
 
 import asyncio
 import logging
+import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 
 from loop_server import pulls
 from loop_server.config import Settings
+from loop_server.conversations import Conversations, Part
 from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
 from loop_server.db import Run, RunQueue
-from loop_server.guard import RUN_KEY, SpendCapReached, SpendMeter
+from loop_server.guard import HANDOVER, PURPOSE_KEY, RUN_KEY, SpendCapReached, SpendMeter
 from loop_server.memory import Memory, owner_of
 from loop_server.schedules import Schedules
 from loop_server.services import OthersAccess, check_private
@@ -21,6 +24,11 @@ from loop_server.services import OthersAccess, check_private
 log = logging.getLogger(__name__)
 
 TIDY_CHECK_SECONDS = 600
+
+HARNESS_FILES = ("/large_tool_results/", "/conversation_history/")
+
+# How notes were once put before a message: a line for each, then an empty one.
+OLD_NOTES = re.compile(r"\ANotes from memory:\n(?:\[\d+, \w+\] .*\n)+\n")
 
 # Trying again would only hit the same limit, or hand out more steps.
 NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved, OthersAccess)
@@ -31,15 +39,20 @@ async def execute(
     run: Run,
     max_steps: int,
     meter: SpendMeter,
+    conversations: Conversations,
     memory: Memory | None = None,
 ) -> str | None:
     """Start the run, or continue it from its last saved step.
 
     Returns the agent's answer, or None if the run now waits for an approval.
     """
+    # The notes are for this run alone. They are never saved in the conversation, because others
+    # may go on with it. See context.py.
+    notes = await memory.as_text(owner_of(run)) if memory and not run.purpose else ""
+    part = await conversations.enter(run, notes)
     config = {
-        "configurable": {"thread_id": str(run.thread_id)},
-        "metadata": {RUN_KEY: str(run.id)},
+        "configurable": {"thread_id": part.saved_as(run.thread_id)},
+        "metadata": {RUN_KEY: str(run.id), PURPOSE_KEY: run.purpose},
         "recursion_limit": max_steps,
         "callbacks": [meter],
     }
@@ -49,10 +62,14 @@ async def execute(
         # None means "carry on"; sending the message again would repeat it.
         new_input = None
         if not started:
-            # The notes go into the message, not the system prompt, because some models refuse
-            # a conversation whose beginning has changed.
-            notes = await memory.as_text(owner_of(run)) if memory else ""
-            new_input = {"messages": [HumanMessage(notes + run.message, id=str(run.id))]}
+            earlier = state.values.get("messages", [])
+            text = run.message
+            if part.handover and not earlier:
+                text = f"Earlier in this conversation:\n{part.handover}\n\nNow:\n{text}"
+            message = HumanMessage(text, id=str(run.id))
+            new_input = {"messages": [*without_old_notes(earlier), message]}
+            if part.handover and not earlier:
+                new_input["files"] = await _files_before(agent, run, part)
         # "sync" saves each step before the next one begins.
         await agent.ainvoke(new_input, config, durability="sync")
         state = await agent.aget_state(config)
@@ -60,6 +77,25 @@ async def execute(
         return None
     last = state.values["messages"][-1]
     return last.text if isinstance(last, AIMessage) else ""
+
+
+async def _files_before(agent: CompiledStateGraph, run: Run, part: Part) -> dict[str, Any]:
+    """What the agent wrote down in the part before. Not what the harness moved out of its way."""
+    before = Part(part.number - 1, None).saved_as(run.thread_id)
+    state = await agent.aget_state({"configurable": {"thread_id": before}})
+    files = state.values.get("files") or {}
+    return {path: file for path, file in files.items() if not path.startswith(HARNESS_FILES)}
+
+
+def without_old_notes(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
+    """What replaces messages from when notes were still saved with them, by the same id."""
+    cleaned = []
+    for message in messages:
+        if isinstance(message, HumanMessage) and isinstance(message.content, str):
+            text = OLD_NOTES.sub("", message.content)
+            if text != message.content:
+                cleaned.append(HumanMessage(text, id=message.id))
+    return cleaned
 
 
 class Worker:
@@ -79,6 +115,7 @@ class Worker:
         self.schedules = Schedules(queue.pool)
         self.custom = CustomAgents(queue.pool)
         self.memory = Memory(queue.pool)
+        self.conversations = Conversations(queue.pool)
         self._tidied_at = float("-inf")
 
     async def serve(self, stop: asyncio.Event) -> None:
@@ -160,7 +197,7 @@ class Worker:
         # Notes are private to a person. A pull request could talk its agent into repeating them.
         strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)
         memory = None if strangers or run.agent == pulls.AGENT else self.memory
-        return await execute(agent, run, self.settings.max_steps, meter, memory)
+        return await execute(agent, run, self.settings.max_steps, meter, self.conversations, memory)
 
     async def _record(self, run: Run, work: asyncio.Task) -> None:
         error = work.exception()
@@ -169,16 +206,34 @@ class Worker:
             if answer is None:
                 await self.queue.wait(run)
                 log.info("run %s: waiting for approval", run.id)
-            else:
+            elif run.purpose == HANDOVER:
+                if answer.strip():
+                    await self.conversations.hand_over(run, answer)
                 await self.queue.succeed(run, answer)
+                log.info("run %s: the conversation goes on in a new part", run.id)
+            else:
+                if await self.queue.succeed(run, answer):
+                    await self._keep_short(run)
                 log.info("run %s: succeeded", run.id)
             return
         log.error("run %s: attempt %s failed", run.id, run.attempt, exc_info=error)
         text = f"{type(error).__name__}: {error}"
-        if isinstance(error, NOT_RETRIED) or run.attempt >= self.settings.max_attempts:
+        # The next message would have to wait for a handover. It can go without.
+        if (
+            run.purpose
+            or isinstance(error, NOT_RETRIED)
+            or run.attempt >= self.settings.max_attempts
+        ):
             await self.queue.fail(run, text)
         else:
             await self.queue.retry(run, text, delay_seconds=min(2**run.attempt, 60))
+
+    async def _keep_short(self, run: Run) -> None:
+        try:
+            await self.conversations.ask_for_handover(run, self.settings.conversation_tokens)
+        except Exception:
+            # The answer is saved. The next one tries again.
+            log.exception("run %s: could not ask for a handover", run.id)
 
     async def _hold_lease(self, run: Run) -> str:
         """Renew the lease until the run must end. Returns "stop" or "lost"."""
