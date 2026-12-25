@@ -1,0 +1,36 @@
+import os
+
+import psycopg
+import pytest
+import pytest_asyncio
+
+from loop_server.config import Settings
+from loop_server.db import RunQueue, migrate, open_pool
+
+# Tests empty this database, so it has its own variable and must be named *_test.
+DATABASE_URL = os.environ.get(
+    "LOOP_TEST_DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/loop_test"
+)
+
+
+@pytest.fixture
+def database_url() -> str:
+    name = psycopg.conninfo.conninfo_to_dict(DATABASE_URL)["dbname"]
+    assert name.endswith("_test"), f"refusing to empty database {name!r}"
+    return DATABASE_URL
+
+
+@pytest_asyncio.fixture
+async def queue(database_url):
+    await migrate(database_url)
+    async with open_pool(database_url) as pool:
+        async with pool.connection() as conn:
+            await conn.execute(
+                "truncate runs, threads, checkpoints, checkpoint_blobs, checkpoint_writes"
+            )
+        yield RunQueue(pool)
+
+
+@pytest.fixture
+def settings(database_url) -> Settings:
+    return Settings(database_url=database_url, lease_seconds=2, poll_seconds=0.05)
