@@ -97,6 +97,9 @@ Set `LOOP_MODEL` in `.env`, and the key of its provider. The server switches by 
 4. Run `docker compose --profile slack up --build`, or `uv run loop-server slack` next to the
    worker.
 
+If you made the app before December 26, 2026, add the permission `users:read.email` under **OAuth &
+Permissions**, and install the app again. Without it, loop cannot tell who is asking.
+
 It connects out to Slack, so it needs no public address. Then:
 
 - **Send it a direct message, or mention it in a channel** it was invited to. A DM is one long
@@ -107,6 +110,9 @@ It connects out to Slack, so it needs no public address. Then:
 
 Rules for a team:
 
+- **People are known by their email address**, here the one in their Slack profile. So notes, roles
+  and connected accounts stay with the same person in every system that is added. Someone whose
+  address changes has to be given their role again, and to connect again.
 - Only full members of the workspace can use it. Guests, other workspaces and bots cannot.
 - Only the person who asked can approve or decline an action. For scheduled work, that is the
   person who booked it.
@@ -139,11 +145,11 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 | builder | Adds agents, and changes or removes their own |
 | admin | Changes or removes any agent, and gives roles |
 
-Name the first admin on the server. The id is in Slack, under the person's profile, "Copy member
-ID". After that, admins can ask loop: "Make @Ann a builder".
+Name the first admin on the server, by the email address in their Slack profile. After that,
+admins can ask loop: "Make @Ann a builder".
 
 ```bash
-docker compose run --rm worker loop-server roles U0123456789 admin
+docker compose run --rm worker loop-server roles ann@example.com admin
 docker compose run --rm worker loop-server roles                    # show them all
 ```
 
@@ -273,7 +279,9 @@ The agent keeps short notes about how you want things done, and sees them before
   docker compose run --rm worker loop-server memory remove 12                # or restore 12
   ```
 
-  In Slack, just tell it. Slack notes and email notes are separate, and belong to one person each.
+  In Slack, just tell it. Notes belong to one person, by their email address. If your Slack profile
+  and the inbox have the same address, both use the same notes, so one you leave in Slack also
+  shapes email drafts.
 - **It tidies up once a day**, after 03:00 UTC, by merging notes that say the same thing. It can
   only touch notes it learned by itself. Yours, marked "told", change only when you say so.
   Removed notes are kept, and `--all` shows them.

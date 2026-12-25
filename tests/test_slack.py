@@ -18,6 +18,7 @@ from test_worker import serving
 from loop_server.agent import ACCESS, build_agent
 from loop_server.config import SlackSettings
 from loop_server.guard import Access
+from loop_server.memory import Memory
 from loop_server.schedules import Schedules, schedule_tools
 from loop_server.slack import (
     Delivery,
@@ -26,13 +27,20 @@ from loop_server.slack import (
     make_client,
     result_messages,
     run_slack,
+    use_emails,
 )
 from loop_server.worker import Worker
 
 USERS = {
-    "UALICE": {"real_name": "Alice", "tz": "Asia/Kolkata"},
-    "UBOB": {"real_name": "Bob"},
-    "UGUEST": {"is_restricted": True},
+    "UALICE": {
+        "real_name": "Alice",
+        "tz": "Asia/Kolkata",
+        "profile": {"email": "Alice@acme.test"},
+    },
+    "UBOB": {"real_name": "Bob", "profile": {"email": "bob@acme.test"}},
+    "UGUEST": {"is_restricted": True, "profile": {"email": "guest@acme.test"}},
+    "UHIDDEN": {"real_name": "Hidden"},
+    "UNEW": {"profile": {"email": "alice@acme.test"}, "is_email_confirmed": False},
     "UOTHER": {"team_id": "T2"},
 }
 
@@ -54,6 +62,13 @@ class FakeSlack:
         self.calls[method].append(data)
         if error := self.errors.get(data.get("channel")):
             return web.json_response({"ok": False, "error": error})
+        if method == "users.lookupByEmail":
+            for user_id, user in USERS.items():
+                if user.get("profile", {}).get("email", "").lower() == data["email"]:
+                    return web.json_response({"ok": True, "user": {"id": user_id, **user}})
+            return web.json_response({"ok": False, "error": "users_not_found"})
+        if method == "users.info" and data["user"] not in USERS:
+            return web.json_response({"ok": False, "error": "user_not_found"})
         if method == "users.info":
             user = {"id": data["user"], "team_id": "T1", **USERS[data["user"]]}
             return web.json_response({"ok": True, "user": user})
@@ -162,7 +177,7 @@ async def test_a_dm_is_one_conversation_and_gets_answers(queue, settings, slack)
         await slack.said("D1", 1)
         await slack.event("UALICE", "again")
         answers = await slack.said("D1", 2)
-    line = "(Slack user UALICE, timezone Asia/Kolkata):"
+    line = "(alice@acme.test, timezone Asia/Kolkata):"
     assert answers == [
         f"answer 1: From Alice {line}\nhello & hi",
         f"answer 2: From Alice {line}\nagain",
@@ -232,7 +247,7 @@ async def test_only_the_person_who_asked_can_approve(queue, settings, slack):
     assert "no longer waiting" in late["text"]
     [run] = await runs(queue)
     [action] = await queue.list_actions(run["id"])
-    assert (action.status, action.decided_by) == ("done", "UALICE")
+    assert (action.status, action.decided_by) == ("done", "alice@acme.test")
 
 
 async def test_stop_ends_a_live_run(queue, settings, slack):
@@ -312,3 +327,26 @@ def test_approval_shows_everything_or_offers_no_approve_button():
     assert "bob\\u202e@x" in shown and "y" * 5_000 in shown
     [long] = approval_messages({**action, "args": {"body": "y" * 50_000}})
     assert [b["action_id"] for b in long["blocks"][-1]["elements"]] == ["decline"]
+
+
+async def test_people_are_known_by_a_confirmed_email(queue, settings, slack):
+    for user in ("UHIDDEN", "UNEW"):
+        await slack.event(user, "hi", "D5")
+    assert all("users:read.email" in text for text in await slack.said("D5", 2))
+    async with queue.pool.connection() as conn:
+        assert await (await conn.execute("select 1 from runs")).fetchall() == []
+    async with serving(make_worker(queue, settings)):
+        await slack.event("UALICE", "is <@UBOB> or <@UNOBODY> in?", "D1")
+        [answer] = await slack.said("D1")
+    assert "is @Bob (bob@acme.test) or <@UNOBODY> in?" in answer
+
+
+async def test_what_was_kept_under_a_slack_id_moves_to_the_email(queue, slack):
+    memory = Memory(queue.pool)
+    for owner in ("UALICE", "UNOBODY", "api"):
+        await memory.add(owner, "Be brief.")
+    run = await queue.enqueue("hi", requested_by="UALICE")
+    await use_emails(queue, make_client("xoxb-test", f"{slack.url}/"))
+    assert [note.text for note in await memory.notes("alice@acme.test")] == ["Be brief."]
+    assert await memory.notes("UALICE") == [] and len(await memory.notes("UNOBODY")) == 1
+    assert (await queue.get(run.id)).requested_by == "alice@acme.test"

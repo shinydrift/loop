@@ -1,6 +1,6 @@
 why: Work booked in the wrong timezone runs at the wrong time.
 message: |
-  From Sam Lee (Slack user U1, timezone Asia/Kolkata):
+  From Sam Lee (sam@acme.example, timezone Asia/Kolkata):
   Every weekday at 9, remind me to check the orders.
 expect:
   tools: [schedule_task]

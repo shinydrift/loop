@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import logging
 import os
-import re
 import signal
 import sys
 from collections import defaultdict
@@ -30,6 +29,7 @@ from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.gmail import Gmail, login
 from loop_server.memory import BadNote, Memory
 from loop_server.models import make_model
+from loop_server.people import as_person
 from loop_server.roles import ROLES, Role, Roles
 from loop_server.signin import make_sign_ins
 from loop_server.slack import run_slack
@@ -102,7 +102,7 @@ async def change_memory(settings: Settings, args: argparse.Namespace) -> None:
             async with pool.connection() as conn:
                 inboxes = await (await conn.execute("select address from mailboxes")).fetchall()
             if len(inboxes) != 1:
-                sys.exit("Say whose notes with --owner: an inbox address, a Slack user id or api.")
+                sys.exit("Say whose notes with --owner: an email address or api.")
             owner = inboxes[0]["address"]
         notes = Memory(pool)
         if args.change == "add":
@@ -123,13 +123,14 @@ async def change_memory(settings: Settings, args: argparse.Namespace) -> None:
             print(f"{note.id:>5}  {note.text}  ({note.source} {note.created_at:%d %b %Y}{gone})")
 
 
-async def change_roles(settings: Settings, user_id: str | None, role: Role | None) -> None:
+async def change_roles(settings: Settings, email: str | None, role: Role | None) -> None:
     async with open_pool(settings.database_url) as pool:
         roles = Roles(pool)
-        if user_id:
-            if role is None or not re.fullmatch(r"[UW][A-Z0-9]{2,20}", user_id):
-                sys.exit("Give a Slack user id, such as U0123456789, and a role.")
-            await roles.give(user_id, role, "command line")
+        if email:
+            person = as_person(email)
+            if role is None or person is None:
+                sys.exit("Give the email address of the person's Slack account, and a role.")
+            await roles.give(person, role, "command line")
         for user, has in (await roles.all()).items():
             print(f"{user}  {has}")
 
@@ -209,7 +210,7 @@ def main() -> None:
     notes.add_argument("--owner", help="whose notes; by default the one connected inbox")
     notes.add_argument("--all", action="store_true", help="show removed notes too")
     roles = commands.add_parser("roles", help="show or change who may add agents")
-    roles.add_argument("user_id", nargs="?", help="a Slack user id")
+    roles.add_argument("email", nargs="?", help="the address of their Slack account")
     roles.add_argument("role", nargs="?", choices=ROLES)
     run = commands.add_parser("eval", help="score the agents on the cases in evals/")
     run.add_argument("names", nargs="*", help="only cases with one of these in their name")
@@ -244,7 +245,7 @@ def main() -> None:
     elif args.command == "gmail-login":
         asyncio.run(login_gmail(args.host, args.port))
     elif args.command == "roles":
-        asyncio.run(change_roles(Settings(), args.user_id, args.role))
+        asyncio.run(change_roles(Settings(), args.email, args.role))
     elif args.command == "eval":
         # The agents' own log would bury the results.
         logging.getLogger().setLevel(logging.CRITICAL)

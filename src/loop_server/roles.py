@@ -14,27 +14,27 @@ class Roles:
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self.pool = pool
 
-    async def of(self, user_id: str | None) -> Role:
+    async def of(self, person: str | None) -> Role:
         async with self.pool.connection() as conn:
-            cur = await conn.execute("select role from roles where user_id = %s", (user_id,))
+            cur = await conn.execute("select role from roles where person = %s", (person,))
             row = await cur.fetchone()
             return row["role"] if row else "member"
 
     async def all(self) -> dict[str, Role]:
         async with self.pool.connection() as conn:
-            cur = await conn.execute("select user_id, role from roles order by role, user_id")
-            return {row["user_id"]: row["role"] for row in await cur.fetchall()}
+            cur = await conn.execute("select person, role from roles order by role, person")
+            return {row["person"]: row["role"] for row in await cur.fetchall()}
 
-    async def give(self, user_id: str, role: Role, given_by: str) -> None:
+    async def give(self, person: str, role: Role, given_by: str) -> None:
         async with self.pool.connection() as conn:
             if role == "member":
-                await conn.execute("delete from roles where user_id = %s", (user_id,))
+                await conn.execute("delete from roles where person = %s", (person,))
                 return
             await conn.execute(
                 """
-                insert into roles (user_id, role, given_by) values (%s, %s, %s)
-                on conflict (user_id) do update
+                insert into roles (person, role, given_by) values (%s, %s, %s)
+                on conflict (person) do update
                 set role = excluded.role, given_by = excluded.given_by, created_at = now()
                 """,
-                (user_id, role, given_by),
+                (person, role, given_by),
             )

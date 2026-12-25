@@ -25,6 +25,7 @@ from loop_server import pulls
 from loop_server.config import SlackSettings
 from loop_server.custom import CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
+from loop_server.people import as_person
 from loop_server.signin import Code, SignInFailed, SignIns, make_sign_ins
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,11 @@ BLOCK_CHARACTERS = 2_900
 MAX_ARGUMENT_BLOCKS = 10
 
 LEAVERS_SECONDS = 3600
+MAX_NAMED = 10
+NO_EMAIL = (
+    "I know people by their email address, and Slack does not show me yours. Whoever set me up can "
+    "add the permission users:read.email to the Slack app, and install it again."
+)
 DISCONNECTED = (
     "Your GitHub is disconnected, and I deleted the sign-in. To withdraw it at GitHub too, go to "
     "https://github.com/settings/apps/authorizations."
@@ -61,6 +67,7 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     client = make_client(settings.slack_bot_token.get_secret_value())
     me = await client.auth_test()
     sign_ins = make_sign_ins(queue.pool, settings)
+    await use_emails(queue, client)
     app = make_app(queue, client, me["team_id"], sign_ins)
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
@@ -93,15 +100,65 @@ class Members:
         )
         return None if outsider else user
 
+    async def with_email(self, email: str) -> dict[str, Any] | None:
+        """The member with this address, or None if there is none now."""
+        user = await with_address(self.client, email)
+        return await self.find(user["id"]) if user else None
+
+
+async def with_address(client: AsyncWebClient, email: str) -> dict[str, Any] | None:
+    try:
+        return (await client.users_lookupByEmail(email=email))["user"]
+    except SlackApiError as error:
+        if error.response["error"] == "users_not_found":
+            return None
+        raise
+
+
+def person_of(user: dict[str, Any]) -> str | None:
+    """Who this is in every system. None if Slack does not tell, or has not confirmed it."""
+    if user.get("is_email_confirmed") is False:
+        return None
+    return as_person(user.get("profile", {}).get("email") or "")
+
+
+async def use_emails(queue: RunQueue, client: AsyncWebClient) -> None:
+    """Replace the Slack user ids, by which people were known before, with their addresses."""
+    places = [("notes", "owner"), ("runs", "requested_by"), ("schedules", "requested_by")]
+    try:
+        async with queue.pool.connection() as conn:
+            query = " union ".join(
+                f"select {column} as id from {table} where {column} ~ '^[UW][A-Z0-9]{{2,20}}$'"
+                for table, column in places
+            )
+            for row in await (await conn.execute(query)).fetchall():
+                try:
+                    person = person_of((await client.users_info(user=row["id"]))["user"])
+                except SlackApiError as error:
+                    if error.response["error"] in PASSING_ERRORS:
+                        raise
+                    person = None
+                if person is None:
+                    log.warning("no email address for %s, so their notes stay unused", row["id"])
+                    continue
+                async with conn.transaction():
+                    for table, column in places:
+                        await conn.execute(
+                            f"update {table} set {column} = %s where {column} = %s",
+                            (person, row["id"]),
+                        )
+    except Exception:
+        log.exception("could not replace the Slack user ids; trying again at the next start")
+
 
 async def forget_leavers(members: Members, sign_ins: SignIns) -> None:
     """Drop the sign-ins of people who left, as their agents may still run on a schedule."""
     while True:
         try:
-            for user_id in await sign_ins.people():
-                if await members.find(user_id) is None:
-                    await sign_ins.forget(user_id)
-                    log.info("forgot the sign-in of %s, who may no longer use this", user_id)
+            for person in await sign_ins.people():
+                if await members.with_email(person) is None:
+                    await sign_ins.forget(person)
+                    log.info("forgot the sign-in of %s, who may no longer use this", person)
         except Exception:
             log.exception("could not check who left; trying again")
         await asyncio.sleep(LEAVERS_SECONDS)
@@ -115,15 +172,15 @@ class Connecting:
         self.sign_ins = sign_ins
         self.waiting: dict[str, asyncio.Task] = {}
 
-    async def handle(self, change: str, user_id: str, place: dict[str, str]) -> None:
+    async def handle(self, change: str, person: str, user_id: str, place: dict[str, str]) -> None:
         if self.sign_ins is None:
             await self._say(place, "GitHub sign-in is not set up on this server yet.")
             return
         # A code asked for earlier must not connect anything after this.
-        if earlier := self.waiting.pop(user_id, None):
+        if earlier := self.waiting.pop(person, None):
             earlier.cancel()
         if change == "disconnect":
-            had_one = await self.sign_ins.forget(user_id)
+            had_one = await self.sign_ins.forget(person)
             await self._say(place, DISCONNECTED if had_one else "Your GitHub is not connected.")
             return
         code = await self.sign_ins.github.begin()
@@ -137,14 +194,14 @@ class Connecting:
         )
         if private is not place:
             await self._say(place, "I sent you a direct message to connect your GitHub.")
-        task = asyncio.create_task(self._finish(user_id, code, private))
-        self.waiting[user_id] = task
+        task = asyncio.create_task(self._finish(person, code, private))
+        self.waiting[person] = task
 
-    async def _finish(self, user_id: str, code: Code, private: dict[str, str]) -> None:
+    async def _finish(self, person: str, code: Code, private: dict[str, str]) -> None:
         try:
             tokens = await self.sign_ins.github.wait(code)
             account = await self.sign_ins.github.account(tokens["access_token"])
-            await self.sign_ins.save(user_id, account, tokens)
+            await self.sign_ins.save(person, account, tokens)
             text = (
                 f"Your GitHub account {account} is connected. Agents use it only when they work "
                 'for you, and only to read. To undo this, say "disconnect github".'
@@ -181,11 +238,15 @@ def make_app(
                     **place, text="Sorry, only full members of this workspace can use me."
                 )
                 return
-            text = read_text(event)
+            person = person_of(user)
+            if person is None:
+                await client.chat_postMessage(**place, text=NO_EMAIL)
+                return
+            text = await name_mentions(members, read_text(event))
             if not text:
                 return
             if asked := re.fullmatch(r"(connect|disconnect) github[ .!]*", text, re.I):
-                await connecting.handle(asked[1].lower(), user["id"], place)
+                await connecting.handle(asked[1].lower(), person, user["id"], place)
                 return
             chosen = "assistant"
             # "name: message" starts a conversation with an agent that someone made.
@@ -200,10 +261,10 @@ def make_app(
                 return
             # Slack can deliver an event twice. The key makes the second one do nothing.
             await queue.enqueue(
-                f"{sender_line(user)}\n{text}",
+                f"{sender_line(user, person)}\n{text}",
                 thread_id,
                 f"slack:{channel}:{ts}",
-                user["id"],
+                person,
                 agent,
             )
         except IdempotencyConflict:
@@ -241,7 +302,9 @@ def make_app(
         run_id, action_id = (UUID(part) for part in action["value"].split(":"))
         try:
             run = await queue.get(run_id)
-            if run is None or run.requested_by != user_id or not await members.find(user_id):
+            user = await members.find(user_id)
+            person = person_of(user) if user else None
+            if run is None or person is None or run.requested_by != person:
                 await respond(
                     "Only the person who asked for this can decide.",
                     response_type="ephemeral",
@@ -249,7 +312,7 @@ def make_app(
                 )
                 return
             approve = action["action_id"] == "approve"
-            await queue.decide(run_id, action_id, approve, decided_by=user_id)
+            await queue.decide(run_id, action_id, approve, decided_by=person)
             outcome = f"{'Approved' if approve else 'Declined'} by <@{user_id}>."
         except NotPending:
             outcome = "This is no longer waiting for a decision."
@@ -275,10 +338,25 @@ def read_text(event: dict[str, Any]) -> str:
     return text.strip()
 
 
-def sender_line(user: dict[str, Any]) -> str:
+async def name_mentions(members: Members, text: str) -> str:
+    """Put names and addresses in place of mentions, whose ids mean nothing to the agent."""
+    for user_id in list(dict.fromkeys(re.findall(r"<@([A-Z0-9]+)(?:\|[^>]*)?>", text)))[:MAX_NAMED]:
+        try:
+            user = await members.find(user_id)
+        except SlackApiError:
+            continue
+        if user and (person := person_of(user)):
+            text = re.sub(rf"<@{user_id}(?:\|[^>]*)?>", f"@{shown_name(user)} ({person})", text)
+    return text
+
+
+def shown_name(user: dict[str, Any]) -> str:
     # People choose their own names, so keep one from passing for more than a name.
-    name = re.sub(r"[^\w .'-]", "", user.get("real_name") or user.get("name") or "")[:60]
-    return f"From {name} (Slack user {user['id']}, timezone {user.get('tz') or 'UTC'}):"
+    return re.sub(r"[^\w .'-]", "", user.get("real_name") or user.get("name") or "")[:60]
+
+
+def sender_line(user: dict[str, Any], person: str) -> str:
+    return f"From {shown_name(user)} ({person}, timezone {user.get('tz') or 'UTC'}):"
 
 
 async def acknowledge(client: AsyncWebClient, channel: str, ts: str) -> None:
@@ -352,8 +430,18 @@ class Delivery:
             order by a.created_at limit 1 for update of a skip locked
             """,
             "update actions set announced_at = now() where id = %s",
-            approval_messages,
+            self._approval,
         )
+
+    async def _approval(self, action: dict[str, Any]) -> list[dict[str, Any]]:
+        person = action["requested_by"]
+        try:
+            user = await with_address(self.client, person) if person else None
+        except SlackApiError:
+            # The question matters more than mentioning the person in it.
+            log.warning("could not look up who to ask", exc_info=True)
+            user = None
+        return approval_messages({**action, "user_id": user and user["id"]})
 
     async def deliver_run(self) -> bool:
         return await self._post_next(
@@ -365,8 +453,11 @@ class Delivery:
             order by r.finished_at limit 1 for update of r skip locked
             """,
             "update runs set delivered_at = now() where id = %s",
-            result_messages,
+            self._answer,
         )
+
+    async def _answer(self, run: dict[str, Any]) -> list[dict[str, Any]]:
+        return result_messages(run)
 
     async def post_scheduled(self) -> bool:
         """Post what an agent did by itself, as the start of a conversation with it."""
@@ -462,7 +553,10 @@ class Delivery:
             return True
 
     async def _post_next(
-        self, find: str, mark: str, compose: Callable[[dict[str, Any]], list[dict[str, Any]]]
+        self,
+        find: str,
+        mark: str,
+        compose: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
     ) -> bool:
         async with self.queue.pool.connection() as conn, conn.transaction():
             row = await (await conn.cursor(row_factory=dict_row).execute(find)).fetchone()
@@ -472,7 +566,7 @@ class Delivery:
             if row["thread_ts"]:
                 place["thread_ts"] = row["thread_ts"]
             try:
-                for message in compose(row):
+                for message in await compose(row):
                     # Fetching a preview would tell the linked site about the message.
                     await self.client.chat_postMessage(
                         **place, **message, unfurl_links=False, unfurl_media=False
@@ -512,7 +606,7 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
 def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
     args = show_hidden(json.dumps(action["args"], indent=2, ensure_ascii=False))
     parts = [args[i : i + BLOCK_CHARACTERS] for i in range(0, len(args), BLOCK_CHARACTERS)]
-    who = f"<@{action['requested_by']}>, may" if action["requested_by"] else "May"
+    who = f"<@{action['user_id']}>, may" if action.get("user_id") else "May"
     question = f"{who} I use `{action['tool']}` with this?"
     blocks = [mrkdwn(question)]
     if len(parts) > MAX_ARGUMENT_BLOCKS:

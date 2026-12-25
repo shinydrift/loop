@@ -17,10 +17,11 @@ from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from loop_server.db import clean, insert_run
 from loop_server.guard import Access, current_run_id
+from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
 
@@ -75,8 +76,15 @@ class Definition(BaseModel):
 
 
 class RoleChange(BaseModel):
-    user_id: str = Field(pattern=r"^[UW][A-Z0-9]{2,20}$")
+    person: str
     role: Role
+
+    @field_validator("person")
+    @classmethod
+    def is_email(cls, value: str) -> str:
+        if person := as_person(value):
+            return person
+        raise ValueError("Give the person's email address.")
 
 
 @dataclass(frozen=True)
@@ -101,7 +109,7 @@ class CustomAgent:
         return f"{PREFIX}{self.version}"
 
     def describe(self) -> str:
-        lines = [f"{self.name}, made by <@{self.owner}>"]
+        lines = [f"{self.name}, made by {self.owner}"]
         if self.cron:
             when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime("%a %d %b %Y %H:%M")
             lines.append(f"Runs on a schedule ({self.cron} {self.timezone}), next {when}")
@@ -159,7 +167,7 @@ class CustomAgents:
             change = _valid(RoleChange, args)
             if role != "admin":
                 raise Refused(await self._who_can("Only an admin can give roles.", "admin"))
-            if change.user_id == person and change.role != "admin":
+            if change.person == person and change.role != "admin":
                 raise Refused("An admin cannot give up their own role. Another admin can do it.")
             return person, change
         if role == "member":
@@ -167,7 +175,7 @@ class CustomAgents:
             raise Refused(await self._who_can(text, "admin"))
         existing = await self.named(str(args.get("name", "")))
         if existing and existing.owner != person and role != "admin":
-            raise Refused(f"{existing.name} belongs to <@{existing.owner}>. They or an admin can.")
+            raise Refused(f"{existing.name} belongs to {existing.owner}. They or an admin can.")
         if tool_name == "remove_agent":
             if existing is None:
                 raise Refused("There is no agent with that name.")
@@ -205,7 +213,7 @@ class CustomAgents:
         return row["requested_by"], row["channel"]
 
     async def _who_can(self, text: str, role: Role) -> str:
-        people = [f"<@{user}>" for user, has in (await self.roles.all()).items() if has == role]
+        people = [user for user, has in (await self.roles.all()).items() if has == role]
         return f"{text} Admins who can give that role: {', '.join(people) or 'none yet'}."
 
     async def _count(self, owner: str) -> int:
@@ -260,7 +268,7 @@ class CustomAgents:
 
     async def give_role(self, run_id: UUID, args: dict[str, Any]) -> None:
         person, change = await self._check(run_id, "set_role", args)
-        await self.roles.give(change.user_id, change.role, person)
+        await self.roles.give(change.person, change.role, person)
 
     async def fire_due(self) -> bool:
         """Start one agent whose time has come. Says whether there was one."""
@@ -378,21 +386,21 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
     async def list_roles() -> str:
         """List who is an admin or a builder. Everyone else is a member."""
         given = await agents.roles.all()
-        return "\n".join(f"<@{user}>: {role}" for user, role in given.items()) or "Nobody yet."
+        return "\n".join(f"{user}: {role}" for user, role in given.items()) or "Nobody yet."
 
     @tool
-    async def set_role(user_id: str, role: Role, runtime: ToolRuntime) -> str:
+    async def set_role(person: str, role: Role, runtime: ToolRuntime) -> str:
         """Give someone a role. Only admins can. The person approves it first.
 
         Args:
-            user_id: Their Slack user id, such as U0123456789, as it stands in a mention.
+            person: Their email address. It stands behind a mention of them.
             role: "builder" can add agents, "admin" can also give roles, "member" has neither.
         """
         try:
-            args = {"user_id": user_id, "role": role}
+            args = {"person": person, "role": role}
             await agents.give_role(current_run_id(runtime), args)
         except Refused as error:
             return f"Not changed: {error}"
-        return f"<@{user_id}> is now {role}."
+        return f"{person} is now {role}."
 
     return [list_agents, show_agent, save_agent, remove_agent, list_roles, set_role]

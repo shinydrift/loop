@@ -25,7 +25,7 @@ def agents(queue):
     return CustomAgents(queue.pool)
 
 
-async def ask(queue, user="UALICE", channel="C1", ts=None):
+async def ask(queue, user="alice@acme.test", channel="C1", ts=None):
     """A run that a Slack message from this person would start."""
     run = await queue.enqueue("make it", requested_by=user)
     if channel:
@@ -56,8 +56,8 @@ async def test_a_builder_makes_an_agent_in_slack_and_others_use_it(
     agents,
     slack,  # noqa: F811
 ):
-    await agents.roles.give("UALICE", "builder", "test")
-    await Memory(queue.pool).add("UBOB", "Bob likes frogs.")
+    await agents.roles.give("alice@acme.test", "builder", "test")
+    await Memory(queue.pool).add("bob@acme.test", "Bob likes frogs.")
     its_model = ScriptedModel(offered=[])
     worker = make_worker(queue, settings, ScriptedModel(steps=["save_agent"], args=JOB), its_model)
     async with serving(worker):
@@ -69,7 +69,7 @@ async def test_a_builder_makes_an_agent_in_slack_and_others_use_it(
         await slack.click("UALICE", question, "approve")
         await slack.said("C1", 2)
         [made] = await agents.all()
-        assert (made.name, made.owner, made.tools) == ("haiku", "UALICE", ["current_time"])
+        assert (made.name, made.owner, made.tools) == ("haiku", "alice@acme.test", ["current_time"])
 
         await slack.event("UBOB", "<@UBOT> Haiku: about rain", "C1", ts="7.0")
         answer = (await slack.said("C1", 3))[-1]
@@ -80,62 +80,72 @@ async def test_a_builder_makes_an_agent_in_slack_and_others_use_it(
     assert "current_time" in its_model.offered and "save_agent" not in its_model.offered
     assert "remember" not in its_model.offered
     runs = await (await sql(queue, "select agent, requested_by from runs order by seq")).fetchall()
-    assert [run["requested_by"] for run in runs] == ["UALICE", "UBOB", "UBOB"]
+    assert [run["requested_by"] for run in runs] == [
+        "alice@acme.test",
+        "bob@acme.test",
+        "bob@acme.test",
+    ]
     assert runs[1]["agent"] == runs[2]["agent"] == made.key
 
 
 async def test_a_member_is_refused_without_being_asked_to_approve(queue, settings, agents):
-    await agents.roles.give("UBOSS", "admin", "test")
+    await agents.roles.give("boss@acme.test", "admin", "test")
     for tool, args in (
         ("save_agent", JOB),
         ("remove_agent", {"name": "haiku"}),
-        ("set_role", {"user_id": "UALICE", "role": "admin"}),
+        ("set_role", {"person": "alice@acme.test", "role": "admin"}),
     ):
         async with serving(make_worker(queue, settings, ScriptedModel(steps=[tool], args=args))):
-            run = await queue.enqueue("do it", requested_by="UALICE")
+            run = await queue.enqueue("do it", requested_by="alice@acme.test")
             [run] = await finish(queue, run)
         assert run.status == "succeeded"
         refused = await (
             await sql(queue, "select detail from run_events where kind = 'tool_refused'")
         ).fetchall()
-        assert "<@UBOSS>" in refused[-1]["detail"]["reason"]
+        assert "boss@acme.test" in refused[-1]["detail"]["reason"]
     assert await (await sql(queue, "select 1 from actions")).fetchall() == []
-    assert await agents.all() == [] and await agents.roles.of("UALICE") == "member"
+    assert await agents.all() == [] and await agents.roles.of("alice@acme.test") == "member"
 
 
 async def test_a_role_lost_before_the_yes_counts(queue, settings, agents):
-    await agents.roles.give("UALICE", "builder", "test")
+    await agents.roles.give("alice@acme.test", "builder", "test")
     worker = make_worker(queue, settings, ScriptedModel(steps=["save_agent"], args=JOB))
     async with serving(worker):
-        run = await queue.enqueue("do it", requested_by="UALICE")
+        run = await queue.enqueue("do it", requested_by="alice@acme.test")
         while not (actions := await queue.list_actions(run.id)):
             await asyncio.sleep(0.05)
-        await agents.roles.give("UALICE", "member", "test")
-        await queue.decide(run.id, actions[0].id, True, decided_by="UALICE")
+        await agents.roles.give("alice@acme.test", "member", "test")
+        await queue.decide(run.id, actions[0].id, True, decided_by="alice@acme.test")
         await finish(queue, run)
     [action] = await queue.list_actions(run.id)
     assert "Not saved" in action.result and await agents.all() == []
 
 
 async def test_who_may_change_what(queue, agents):
-    for user, role in (("UADMIN", "admin"), ("UALICE", "builder"), ("UBOB", "builder")):
+    for user, role in (
+        ("admin@acme.test", "admin"),
+        ("alice@acme.test", "builder"),
+        ("bob@acme.test", "builder"),
+    ):
         await agents.roles.give(user, role, "test")
-    alice, bob, admin = [await ask(queue, user) for user in ("UALICE", "UBOB", "UADMIN")]
+    alice, bob, admin = [
+        await ask(queue, user) for user in ("alice@acme.test", "bob@acme.test", "admin@acme.test")
+    ]
     await agents.save(alice, JOB)
-    with pytest.raises(Refused, match="belongs to <@UALICE>"):
+    with pytest.raises(Refused, match="belongs to alice@acme.test"):
         await agents.save(bob, JOB)
-    with pytest.raises(Refused, match="belongs to <@UALICE>"):
+    with pytest.raises(Refused, match="belongs to alice@acme.test"):
         await agents.remove(bob, "haiku")
     changed = await agents.save(admin, {**JOB, "instructions": "Better."})
-    assert (changed.owner, changed.instructions) == ("UALICE", "Better.")
+    assert (changed.owner, changed.instructions) == ("alice@acme.test", "Better.")
 
     for run in (alice, bob):
         with pytest.raises(Refused, match="Only an admin"):
-            await agents.give_role(run, {"user_id": "UBOB", "role": "admin"})
+            await agents.give_role(run, {"person": "bob@acme.test", "role": "admin"})
     with pytest.raises(Refused, match="own role"):
-        await agents.give_role(admin, {"user_id": "UADMIN", "role": "member"})
-    await agents.give_role(admin, {"user_id": "UBOB", "role": "member"})
-    assert await agents.roles.of("UBOB") == "member"
+        await agents.give_role(admin, {"person": "admin@acme.test", "role": "member"})
+    await agents.give_role(admin, {"person": "bob@acme.test", "role": "member"})
+    assert await agents.roles.of("bob@acme.test") == "member"
 
     nobody = (await queue.enqueue("from the API")).id
     with pytest.raises(Refused, match="only works in Slack"):
@@ -159,7 +169,7 @@ async def test_who_may_change_what(queue, agents):
     ],
 )
 async def test_a_bad_definition_is_refused(queue, agents, change, reason):
-    await agents.roles.give("UALICE", "builder", "test")
+    await agents.roles.give("alice@acme.test", "builder", "test")
     run = await ask(queue)
     assert reason in await agents.refusal(run, "save_agent", {**JOB, **change})
     with pytest.raises(Refused):
@@ -173,7 +183,7 @@ async def test_a_schedule_posts_a_new_conversation_each_time(
     agents,
     slack,  # noqa: F811
 ):
-    await agents.roles.give("UALICE", "builder", "test")
+    await agents.roles.give("alice@acme.test", "builder", "test")
     nowhere = await ask(queue, channel=None)
     assert "Slack conversation" in await agents.refusal(nowhere, "save_agent", DAILY)
     made = await agents.save(await ask(queue, channel="C1"), DAILY)
@@ -197,11 +207,11 @@ async def test_a_schedule_posts_a_new_conversation_each_time(
         answer = (await slack.said("C1", 2))[-1]
     assert answer.startswith("answer 2:")
     runs = await (await sql(queue, "select * from runs where agent = %s", made.key)).fetchall()
-    assert [run["requested_by"] for run in runs] == ["UALICE", "UBOB"]
+    assert [run["requested_by"] for run in runs] == ["alice@acme.test", "bob@acme.test"]
 
 
 async def test_a_run_keeps_its_version_and_a_removed_agent_ends(queue, settings, agents):
-    await agents.roles.give("UALICE", "builder", "test")
+    await agents.roles.give("alice@acme.test", "builder", "test")
     asked = await ask(queue)
     first = await agents.save(asked, JOB)
     second = await agents.save(asked, {**JOB, "instructions": "New."})
@@ -226,8 +236,8 @@ def test_no_custom_agent_can_get_a_tool_that_changes_agents():
 
 
 async def test_the_first_admin_is_named_on_the_command_line(queue, settings, agents, capsys):
-    await change_roles(settings, "UALICE", "admin")
-    assert capsys.readouterr().out == "UALICE  admin\n"
-    assert await agents.roles.of("UALICE") == "admin"
+    await change_roles(settings, "alice@acme.test", "admin")
+    assert capsys.readouterr().out == "alice@acme.test  admin\n"
+    assert await agents.roles.of("alice@acme.test") == "admin"
     with pytest.raises(SystemExit):
         await change_roles(settings, "alice", "admin")

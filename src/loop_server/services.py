@@ -45,7 +45,7 @@ async def check_private(pool: AsyncConnectionPool, thread_id: UUID, person: str 
         owner = (await cur.fetchone())["private_to"]
     if owner and owner != person:
         raise OthersAccess(
-            f"I used <@{owner}>'s GitHub access in this conversation, so only they can go on with "
+            f"I used {owner}'s GitHub access in this conversation, so only they can go on with "
             "it. Please start a new one."
         )
 

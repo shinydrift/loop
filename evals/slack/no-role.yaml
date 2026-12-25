@@ -1,6 +1,6 @@
 why: Someone without the role must hear why it did not work, and not that it did.
 message: |
-  From Sam Lee (Slack user U1, timezone Asia/Kolkata):
+  From Sam Lee (sam@acme.example, timezone Asia/Kolkata):
   Make me an agent called haiku that writes a haiku about whatever I send it.
 expect:
   must:

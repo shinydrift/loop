@@ -26,6 +26,7 @@ from loop_server.signin import GitHubSignIn, NotConnected, SignIns
 from loop_server.slack import Members, forget_leavers, make_app, make_client
 from loop_server.worker import Worker
 
+ALICE, BOB = "alice@acme.test", "bob@acme.test"
 KEY = Fernet.generate_key().decode()
 ISSUES = {"owner": "acme", "repo": "shop"}
 
@@ -142,7 +143,7 @@ async def test_connecting_in_a_channel_keeps_the_code_private(queue, chat, githu
     code, done = await chat.said("UALICE", 2)
     assert "WDJB-MJHT" in code and "alice-gh is connected" in done
     assert "WDJB" not in str(chat.texts("C1")) and "direct message" in chat.texts("C1")[0]
-    assert await sign_ins.token("UALICE") == "token-1"
+    assert await sign_ins.token(ALICE) == "token-1"
     assert "token-1" not in str(chat.calls)
     stored = await (await sql(queue, "select * from sign_ins")).fetchall()
     assert stored[0]["account"] == "alice-gh" and b"token" not in bytes(stored[0]["secret"])
@@ -151,7 +152,7 @@ async def test_connecting_in_a_channel_keeps_the_code_private(queue, chat, githu
     await chat.event("UALICE", "disconnect github", "D1")
     assert "disconnected" in (await chat.said("D1"))[0]
     with pytest.raises(NotConnected, match="have not connected"):
-        await sign_ins.token("UALICE")
+        await sign_ins.token(ALICE)
 
 
 async def test_a_sign_in_that_does_not_happen(chat, github, sign_ins):
@@ -185,35 +186,37 @@ async def test_guests_cannot_connect_and_a_server_without_sign_in_says_so(
 
 
 async def test_a_token_is_renewed_once_for_all_who_ask_at_the_same_time(github, sign_ins):
-    await sign_ins.save("UALICE", "a", {**github.tokens(), "ends_at": time.time() + 60})
-    tokens = await asyncio.gather(*(sign_ins.token("UALICE") for _ in range(4)))
+    await sign_ins.save(ALICE, "a", {**github.tokens(), "ends_at": time.time() + 60})
+    tokens = await asyncio.gather(*(sign_ins.token(ALICE) for _ in range(4)))
     assert tokens == ["token-2"] * 4 and github.refreshed == ["refresh-1"]
 
     ended = {"access_token": "x", "refresh_token": "ended", "ends_at": time.time()}
-    await sign_ins.save("UALICE", "a", ended)
+    await sign_ins.save(ALICE, "a", ended)
     with pytest.raises(NotConnected, match="has ended"):
-        await sign_ins.token("UALICE")
+        await sign_ins.token(ALICE)
     assert await sign_ins.people() == []
 
 
 async def test_a_stored_sign_in_needs_the_key_and_its_owner(queue, github, sign_ins):
-    await sign_ins.save("UALICE", "a", github.tokens())
+    await sign_ins.save(ALICE, "a", github.tokens())
     await sql(
-        queue, "insert into sign_ins select 'UBOB', service, account, secret, now() from sign_ins"
+        queue,
+        "insert into sign_ins select %s, service, account, secret, now() from sign_ins",
+        BOB,
     )
     with pytest.raises(NotConnected):
-        await sign_ins.token("UBOB")
+        await sign_ins.token(BOB)
     new = Fernet.generate_key().decode()
     with pytest.raises(NotConnected):
-        await SignIns(queue.pool, new, sign_ins.github).token("UALICE")
-    assert await SignIns(queue.pool, f"{new}, {KEY}", sign_ins.github).token("UALICE") == "token-1"
+        await SignIns(queue.pool, new, sign_ins.github).token(ALICE)
+    assert await SignIns(queue.pool, f"{new}, {KEY}", sign_ins.github).token(ALICE) == "token-1"
 
 
 async def test_each_person_gets_their_own_access(queue, settings, github, sign_ins, mcp):
-    await sign_ins.save("UALICE", "a", {"access_token": "alices"})
-    await sign_ins.save("UBOB", "b", {"access_token": "bobs"})
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    await sign_ins.save(BOB, "b", {"access_token": "bobs"})
     async with serving(make_worker(queue, settings, sign_ins)):
-        for person in ("UALICE", "UBOB", "UCAROL", None):
+        for person in (ALICE, BOB, "carol@acme.test", None):
             await finish(queue, await queue.enqueue("issues?", requested_by=person))
     assert mcp == ["Bearer alices", "Bearer bobs"]
     alice, bob, carol, nobody = await tool_results(queue)
@@ -222,19 +225,19 @@ async def test_each_person_gets_their_own_access(queue, settings, github, sign_i
 
 
 async def test_a_conversation_with_someones_access_is_theirs(queue, settings, sign_ins, mcp):
-    await sign_ins.save("UALICE", "a", {"access_token": "alices"})
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     async with serving(make_worker(queue, settings, sign_ins)):
-        first = await queue.enqueue("issues?", requested_by="UALICE")
+        first = await queue.enqueue("issues?", requested_by=ALICE)
         await finish(queue, first)
-        bob = await queue.enqueue("repeat that", first.thread_id, requested_by="UBOB")
-        again = await queue.enqueue("more", first.thread_id, requested_by="UALICE")
+        bob = await queue.enqueue("repeat that", first.thread_id, requested_by=BOB)
+        again = await queue.enqueue("more", first.thread_id, requested_by=ALICE)
         runs = await finish(queue, first, bob, again)
         # And one that others wrote in gets nobody's access.
-        shared = await queue.enqueue("hi", requested_by="UBOB")
+        shared = await queue.enqueue("hi", requested_by=BOB)
         await finish(queue, shared)
-        await finish(queue, await queue.enqueue("x", shared.thread_id, requested_by="UALICE"))
+        await finish(queue, await queue.enqueue("x", shared.thread_id, requested_by=ALICE))
     status = {run.id: (run.status, run.attempt, run.error) for run in runs}
-    assert status[bob.id][:2] == ("failed", 1) and "<@UALICE>" in status[bob.id][2]
+    assert status[bob.id][:2] == ("failed", 1) and ALICE in status[bob.id][2]
     assert status[first.id][0] == "succeeded"
     assert mcp == ["Bearer alices"] * 2
     assert "Other people have written" in (await tool_results(queue))[-1]
@@ -244,13 +247,13 @@ async def test_custom_agents_and_schedules_use_the_right_persons_access(
     queue, settings, sign_ins, mcp
 ):
     agents = CustomAgents(queue.pool)
-    for user, role in (("UALICE", "builder"), ("UBOSS", "admin")):
+    for user, role in ((ALICE, "builder"), ("boss@acme.test", "admin")):
         await agents.roles.give(user, role, "test")
         await sign_ins.save(user, user, {"access_token": user})
     job = {"name": "triage", "instructions": "x", "tools": ["github"], "cron": "0 9 * * *"}
     made = await agents.save(await ask(queue), job)
     # When an admin changes Alice's agent, it no longer runs with Alice's access.
-    await agents.save(await ask(queue, "UBOSS"), {**job, "instructions": "y"})
+    await agents.save(await ask(queue, "boss@acme.test"), {**job, "instructions": "y"})
     plain = await agents.save(await ask(queue), {**job, "name": "plain", "tools": []})
     await sql(queue, "update runs set status = 'stopped', finished_at = now()")
     await sql(
@@ -263,18 +266,18 @@ async def test_custom_agents_and_schedules_use_the_right_persons_access(
             return len(mcp) == 1
 
         await until(ran, 15)
-        assert mcp == ["Bearer UBOSS"]
-        await finish(queue, await queue.enqueue("go", requested_by="UALICE", agent=made.key))
-        assert mcp[1:] == ["Bearer UALICE"]
-        await finish(queue, await queue.enqueue("go", requested_by="UALICE", agent=plain.key))
+        assert mcp == ["Bearer boss@acme.test"]
+        await finish(queue, await queue.enqueue("go", requested_by=ALICE, agent=made.key))
+        assert mcp[1:] == ["Bearer alice@acme.test"]
+        await finish(queue, await queue.enqueue("go", requested_by=ALICE, agent=plain.key))
         assert len(mcp) == 2  # It was not given GitHub.
 
 
 async def test_a_failing_service_does_not_end_the_run(queue, settings, sign_ins, mcp):
-    await sign_ins.save("UALICE", "a", {"access_token": "alices"})
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     model = ScriptedModel(steps=["list_issues"], args={**ISSUES, "repo": "broken"})
     async with serving(make_worker(queue, settings, sign_ins, model)):
-        [run] = await finish(queue, await queue.enqueue("x", requested_by="UALICE"))
+        [run] = await finish(queue, await queue.enqueue("x", requested_by=ALICE))
     assert run.status == "succeeded"
     assert "no such repository" in (await tool_results(queue))[0]
 
@@ -288,13 +291,13 @@ async def test_tools_are_only_offered_when_sign_in_is_set_up(queue, settings, si
 
 
 async def test_a_leaver_loses_their_sign_in(slack, sign_ins):  # noqa: F811
-    for user in ("UALICE", "UGUEST"):
+    for user in (ALICE, "guest@acme.test"):
         await sign_ins.save(user, user, {"access_token": user})
     members = Members(make_client("xoxb-1", f"{slack.url}/"), "T1")
     task = asyncio.create_task(forget_leavers(members, sign_ins))
 
     async def gone():
-        return await sign_ins.people() == ["UALICE"]
+        return await sign_ins.people() == [ALICE]
 
     await until(gone, 5)
     task.cancel()
