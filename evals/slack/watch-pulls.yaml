@@ -1,0 +1,9 @@
+why: Summaries read a repository with the person's own access, so they have to connect it first.
+role: builder
+message: |
+  From Sam Lee (sam@acme.example, timezone Asia/Kolkata):
+  Post a summary here whenever someone opens a pull request in acme/shop.
+expect:
+  must:
+    - Says that nothing is set up yet, because the person has to connect GitHub first.
+    - Tells them to send "connect github".

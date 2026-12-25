@@ -8,16 +8,19 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import aiohttp
+from psycopg_pool import AsyncConnectionPool
 
+from loop_server.custom import CustomAgent, CustomAgents
 from loop_server.db import RunQueue, clean, insert_run
+from loop_server.signin import NotConnected, SignIns
 
 log = logging.getLogger(__name__)
 
@@ -152,32 +155,109 @@ def prompt(
     return f"New pull request:\n{json.dumps(content, ensure_ascii=False, indent=1)}"
 
 
-class PullRequestWatcher:
-    def __init__(self, queue: RunQueue, github: GitHub, repositories: Sequence[str]) -> None:
+class Watching:
+    """Checks for every agent that watches repositories, those in the settings and people's own."""
+
+    def __init__(
+        self,
+        queue: RunQueue,
+        connect: Callable[[str], GitHub],
+        sign_ins: SignIns | None,
+        fixed: "PullRequestWatcher | None" = None,
+    ) -> None:
         self.queue = queue
-        self.github = github
-        self.repositories = repositories
+        self.connect = connect
+        self.sign_ins = sign_ins
+        self.fixed = fixed
+        self.agents = CustomAgents(queue.pool)
 
     async def serve(self, stop: asyncio.Event, check_seconds: float) -> None:
         while not stop.is_set():
-            for repository in self.repositories:
-                try:
-                    await self.take_new(repository)
-                except Exception:
-                    log.exception("could not check %s; trying again", repository)
+            try:
+                await self.check()
+            except Exception:
+                log.exception("could not check for pull requests; trying again")
             try:
                 async with asyncio.timeout(check_seconds):
                     await stop.wait()
             except TimeoutError:
                 pass
 
+    async def check(self) -> None:
+        for repository in self.fixed.repositories if self.fixed else ():
+            try:
+                await self.fixed.take_new(repository)
+            except Exception:
+                log.exception("could not check %s; trying again", repository)
+        for agent in await self.agents.watching() if self.sign_ins else ():
+            try:
+                await self.agents.set_trouble(agent, await self._check_for(agent))
+            except Exception:
+                log.exception("could not check for agent %s; trying again", agent.name)
+
+    async def _check_for(self, agent: CustomAgent) -> str | None:
+        """Take what is new for one agent. Returns why it cannot, if a person has to act."""
+        # The person who approved this version chose the repositories, and where answers go.
+        person = agent.saved_by
+        try:
+            github = self.connect(await self.sign_ins.token(person))
+        except NotConnected:
+            return f'{person} has no working GitHub sign-in. Sending me "connect github" fixes it.'
+        watcher = PullRequestWatcher(self.queue, github, agent.watches, agent)
+        problems = []
+        for repository in agent.watches:
+            try:
+                await watcher.take_new(repository)
+            except GitHubError as error:
+                if error.status not in (401, 403, 404) or "rate limit" in str(error).lower():
+                    raise
+                problems.append(repository)
+        if problems:
+            return (
+                f"GitHub does not let me read {', '.join(problems)} with the access of {person}. "
+                "The GitHub App may not be installed there."
+            )
+        return None
+
+
+async def began_with_one(pool: AsyncConnectionPool, thread_id: UUID) -> bool:
+    """Whether a conversation is about a pull request, so that it holds a stranger's text."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "select 1 from pull_requests p join runs r on r.id = p.run_id where r.thread_id = %s",
+            (thread_id,),
+        )
+        return await cur.fetchone() is not None
+
+
+class PullRequestWatcher:
+    """Takes new pull requests for one agent: a custom one, or else the one in the settings."""
+
+    def __init__(
+        self,
+        queue: RunQueue,
+        github: GitHub,
+        repositories: Sequence[str],
+        agent: CustomAgent | None = None,
+    ) -> None:
+        self.queue = queue
+        self.github = github
+        self.repositories = repositories
+        self.agent_id = agent.id if agent else None
+        self.agent_key = agent.key if agent else AGENT
+
     async def take_new(self, repository: str) -> int:
         """Queue a run for each new pull request, once it is no longer a draft. Says how many."""
         async with self.queue.pool.connection() as conn:
-            cur = await conn.execute("select * from repositories where name = %s", (repository,))
+            cur = await conn.execute(
+                "select * from repositories where name = %s and agent_id is not distinct from %s",
+                (repository, self.agent_id),
+            )
             seen = await cur.fetchone()
             cur = await conn.execute(
-                "select number from pull_requests where repository = %s", (repository,)
+                "select number from pull_requests "
+                "where repository = %s and agent_id is not distinct from %s",
+                (repository, self.agent_id),
             )
             taken = {row["number"] for row in await cur.fetchall()}
         if seen is None:
@@ -198,8 +278,9 @@ class PullRequestWatcher:
             # Last, so that one missed because of a crash is found again.
             async with self.queue.pool.connection() as conn:
                 await conn.execute(
-                    "update repositories set seen_at = greatest(seen_at, %s) where name = %s",
-                    (max(pull.updated_at for pull in pulls), repository),
+                    "update repositories set seen_at = greatest(seen_at, %s) "
+                    "where name = %s and agent_id is not distinct from %s",
+                    (max(pull.updated_at for pull in pulls), repository, self.agent_id),
                 )
         return len(new)
 
@@ -209,8 +290,9 @@ class PullRequestWatcher:
         seen_at = newest.updated_at if newest else datetime(1970, 1, 1, tzinfo=UTC)
         async with self.queue.pool.connection() as conn:
             await conn.execute(
-                "insert into repositories values (%s, %s, %s) on conflict do nothing",
-                (repository, number, seen_at),
+                "insert into repositories (name, first_number, seen_at, agent_id) "
+                "values (%s, %s, %s, %s) on conflict do nothing",
+                (repository, number, seen_at, self.agent_id),
             )
         log.info("watching %s for pull requests after number %s", repository, number)
 
@@ -220,14 +302,25 @@ class PullRequestWatcher:
         async with self.queue.pool.connection() as conn, conn.transaction():
             thread_id = uuid4()
             key = f"pull:{repository}#{pull.number}"
-            run = await insert_run(conn, thread_id, message, key, agent=AGENT)
+            if self.agent_id:
+                key += f":{self.agent_id}"
+            run = await insert_run(conn, thread_id, message, key, agent=self.agent_key)
             if run is None:  # Another watcher was first.
                 await conn.execute("delete from threads where id = %s", (thread_id,))
                 return
             await conn.execute(
-                "insert into pull_requests (id, repository, number, title, author, run_id) "
-                "values (%s, %s, %s, %s, %s, %s)",
-                (uuid4(), repository, pull.number, clean(pull.title), pull.author, run.id),
+                "insert into pull_requests "
+                "(id, repository, number, title, author, run_id, agent_id) "
+                "values (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    uuid4(),
+                    repository,
+                    pull.number,
+                    clean(pull.title),
+                    pull.author,
+                    run.id,
+                    self.agent_id,
+                ),
             )
 
 

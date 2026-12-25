@@ -158,7 +158,8 @@ class Worker:
             # more tools.
             agent = self.agents.get(run.agent)
         # Notes are private to a person. A pull request could talk its agent into repeating them.
-        memory = None if run.agent == pulls.AGENT else self.memory
+        strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)
+        memory = None if strangers or run.agent == pulls.AGENT else self.memory
         return await execute(agent, run, self.settings.max_steps, meter, memory)
 
     async def _record(self, run: Run, work: asyncio.Task) -> None:

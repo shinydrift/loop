@@ -34,7 +34,9 @@ People can have agents of their own, each with one job. When someone wants one, 
 should do and when, then call save_agent. They see exactly what you wrote and approve it, so do
 not ask for a yes yourself. To change one, look at it with show_agent first, as save_agent
 replaces all of it. An agent has only the tools you can list for it: if the job needs another, say
-so and do not save it. For a single reminder or follow-up, use schedule_task instead."""
+so and do not save it. To have new pull requests on GitHub summarised in a channel, save an agent
+with watch_repositories, from that channel. For a single reminder or follow-up, use schedule_task
+instead."""
 
 
 @tool

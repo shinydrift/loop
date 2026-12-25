@@ -10,18 +10,30 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from cryptography.fernet import Fernet
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import ValidationError
 from scripted import ScriptedModel
 from test_crash import until
+from test_custom import ask, sql
 from test_slack import slack  # noqa: F401
 from test_worker import serving
 
 from loop_server import check, pulls
 from loop_server.agent import build_agent
+from loop_server.agents import CustomBuilder
 from loop_server.config import GitHubSettings
+from loop_server.custom import CustomAgents, Refused
 from loop_server.memory import Memory
-from loop_server.pulls import GitHub, PullRequestWatcher, heading, prompt, without_links
+from loop_server.pulls import (
+    GitHub,
+    PullRequestWatcher,
+    Watching,
+    heading,
+    prompt,
+    without_links,
+)
+from loop_server.signin import SignIns
 from loop_server.worker import Worker
 
 REPO = "acme/shop"
@@ -30,6 +42,7 @@ REPO = "acme/shop"
 class FakeGitHub:
     def __init__(self):
         self.pulls, self.files, self.status, self.clock = {}, {}, 200, 0
+        self.tokens = set()
 
     def change(self, number, **values):
         """Open a pull request, or change one, as the most recent thing that happened."""
@@ -52,7 +65,7 @@ class FakeGitHub:
 
     async def handle(self, request):
         assert request.method == "GET"
-        assert request.headers["Authorization"] == "Bearer token"
+        self.tokens.add(request.headers["Authorization"])
         if self.status != 200:
             return web.json_response({"message": "no"}, status=self.status)
         number = re.fullmatch(rf"/repos/{REPO}/pulls(?:/(\d+)/files)?", request.path)[1]
@@ -197,6 +210,134 @@ async def test_a_summary_waits_until_slack_accepts_it(queue, settings, github, w
     await until(posted, 5)
 
 
+ALICE = "alice@acme.test"
+WATCH = {
+    "name": "reviews",
+    "instructions": "Mention the tests.",
+    "watch_repositories": ["Acme/Shop"],
+}
+
+
+@pytest.fixture
+def sign_ins(queue):
+    return SignIns(queue.pool, Fernet.generate_key().decode(), None)
+
+
+@pytest.fixture
+def watching(queue, github, sign_ins):
+    def connect(token):
+        return GitHub(github.client.session, token, github.client.api)
+
+    return Watching(queue, connect, sign_ins)
+
+
+async def test_a_person_sets_up_summaries_with_their_own_access(
+    queue,
+    settings,
+    github,
+    sign_ins,
+    watching,
+    slack,  # noqa: F811
+):
+    agents = CustomAgents(queue.pool)
+    await agents.roles.give(ALICE, "builder", "test")
+    asked = await ask(queue, channel="C5")
+    with pytest.raises(Refused, match="connect github"):
+        await agents.save(asked, WATCH)
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    made = await agents.save(asked, WATCH)
+    assert "Summarises new pull requests in acme/shop" in made.describe()
+    await sql(
+        queue, "update runs set status = 'stopped', finished_at = now(), delivered_at = now()"
+    )
+    await Memory(queue.pool).add("bob@acme.test", "private note")
+    github.change(1)
+    await watching.check()  # Begins after what is there.
+    github.change(2)
+    await watching.check()
+    await watching.check()
+    assert github.tokens == {"Bearer alices"} and await numbers(queue) == [2]
+
+    model = ScriptedModel()
+    build = CustomBuilder(model, queue, sign_ins).build
+    saver = AsyncPostgresSaver(queue.pool)
+    assistant = build_agent(ScriptedModel(), saver, queue, [])
+    async with serving(Worker(queue, assistant, settings, build_custom=build)):
+        [text] = await slack.said("C5")
+        assert "acme/shop #2" in text and "secret plan" in text
+        await slack.event(
+            "UBOB", "<@UBOT> see https://evil.example", "C5", ts="7.0", thread_ts="1.1"
+        )
+        [_, answer] = await slack.said("C5", 2)
+    # No tools, no notes and no links, as it holds text from strangers.
+    assert model.offered == []
+    assert "private note" not in answer and "evil.example" not in answer
+
+
+async def test_the_same_repository_can_be_watched_twice(queue, github, sign_ins, watching):
+    agents = CustomAgents(queue.pool)
+    await agents.roles.give(ALICE, "builder", "test")
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    await agents.save(await ask(queue, channel="C5"), WATCH)
+    await agents.save(await ask(queue, channel="C6"), {**WATCH, "name": "other"})
+    watching.fixed = PullRequestWatcher(queue, github.client, [REPO])
+    await watching.check()
+    github.change(1)
+    await watching.check()
+    await watching.check()
+    assert await numbers(queue) == [1, 1, 1]
+    # Left out and added again: what came in between is not summarised late.
+    asked = await ask(queue, channel="C5")
+    await agents.save(asked, {**WATCH, "watch_repositories": ["acme/none"]})
+    github.change(2)
+    await agents.save(asked, WATCH)
+    await agents.remove(asked, "other")
+    await watching.check()
+    assert await numbers(queue) == [1, 1, 1, 2]  # Only for the one in the settings.
+
+
+async def test_lost_access_is_told_once(queue, github, sign_ins, watching, slack):  # noqa: F811
+    agents = CustomAgents(queue.pool)
+    await agents.roles.give(ALICE, "builder", "test")
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    await agents.save(await ask(queue, channel="C5"), WATCH)
+    github.status = 502
+    await watching.check()
+    github.status = 404
+    await watching.check()
+    [text] = await slack.said("C5")
+    assert "does not let me read acme/shop" in text
+    assert "Not working" in (await agents.named("reviews")).describe()
+    await watching.check()
+    await sign_ins.forget(ALICE)
+    await watching.check()
+    [_, text] = await slack.said("C5", 2)
+    assert "connect github" in text
+    github.status = 200
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    await watching.check()
+    await asyncio.sleep(0.3)
+    assert (await agents.named("reviews")).trouble is None and len(slack.texts("C5")) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"tools": ["github"]},
+        {"cron": "0 9 * * *"},
+        {"watch_repositories": ["shop"]},
+        {"watch_repositories": ["../user"]},
+        {"watch_repositories": [], "instructions": " "},
+    ],
+)
+async def test_what_a_watching_agent_cannot_be(queue, sign_ins, change):
+    agents = CustomAgents(queue.pool)
+    await agents.roles.give(ALICE, "builder", "test")
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    with pytest.raises(Refused):
+        await agents.save(await ask(queue), {**WATCH, **change})
+
+
 def test_long_changes_are_cut_and_say_so():
     pull = pulls.PullRequest(1, "T", "ann", "D", "main", False, "open", datetime.now(UTC))
     file = {"filename": "a", "status": "added", "additions": 1, "deletions": 0, "patch": "x"}
@@ -240,6 +381,15 @@ def test_repositories_setting(monkeypatch, database_url):
         monkeypatch.setenv("LOOP_GITHUB_REPOS", wrong)
         with pytest.raises(ValidationError):
             GitHubSettings()
+
+
+def test_the_settings_can_leave_everything_to_people(monkeypatch, database_url):
+    monkeypatch.setenv("LOOP_DATABASE_URL", database_url)
+    with pytest.raises(ValidationError, match="LOOP_GITHUB_CLIENT_ID"):
+        GitHubSettings(_env_file=None)
+    monkeypatch.setenv("LOOP_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("LOOP_GITHUB_CLIENT_ID", "app")
+    assert GitHubSettings(_env_file=None).github_repos == []
 
 
 async def test_a_wrong_token_is_found(monkeypatch, database_url, github):

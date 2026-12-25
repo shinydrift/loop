@@ -136,6 +136,8 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 - Ask loop to list, show, change or remove agents. Everyone can see and use every agent.
 - **An agent works for the person who talks to it**, with that person's notes. On a schedule, it
   works for the person who last saved it.
+- **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
+  summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, and reading GitHub. None can make
   or change agents.
 
@@ -190,7 +192,7 @@ To set it up, once per server:
 - **Sign-ins are encrypted in the database**, and the key is only in `.env`. Keep a copy of the key
   somewhere safe: without it, everyone has to connect again. To change it, put the new key in front
   of the old one with a comma between them, and remove the old one after six months.
-- When someone leaves the Slack workspace, their sign-in is deleted within an hour.
+- When someone leaves the Slack workspace, their sign-ins are deleted within an hour.
 - The model never sees a code or a token. What an agent reads goes to the model provider, and is
   kept in the database like the rest of the conversation.
 
@@ -207,13 +209,24 @@ each email that needs one. To connect your own inbox:
    in that project.
 3. Put the client's id and secret in `.env` as `LOOP_GMAIL_CLIENT_ID` and
    `LOOP_GMAIL_CLIENT_SECRET`.
-4. Sign in, and put the line it prints in `.env`:
+4. To keep sign-ins encrypted in the database, set `LOOP_ENCRYPTION_KEY` as under [Your own GitHub
+   access](#your-own-github-access). Then sign in:
 
    ```bash
    docker compose build
    docker compose run --rm -p 127.0.0.1:8765:8765 email loop-server gmail-login --host 0.0.0.0
    ```
+
+   Without that key, it prints a line to put in `.env` instead.
 5. Run `docker compose --profile email up --build`. Add `--profile slack` for Slack too.
+
+**More people can connect their inbox** once there is a key: repeat step 4 for each of them, on the
+computer that loop runs on, with their own Google sign-in. It starts watching within a minute. Each
+person's drafts follow their own notes. Their address in Slack should be that of the inbox. If it is
+not, add `--person` with the one in Slack, because when Slack is connected, sign-ins of people who
+are not in the workspace are deleted. A person can say **disconnect gmail** to loop to end it. The
+Google project has to allow each account: one for personal use covers only people you know, and an
+"Internal" one covers your Google Workspace.
 
 To see how it does, run `docker compose run --rm email loop-server email-report`. It shows the
 share of drafts you sent with little or no editing, meaning at least 90% the same words.
@@ -221,7 +234,7 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
 - **It does not send.** The agent that reads email has two tools: write a draft, or skip the
   email. Code, not the agent, picks the email a draft answers, so an email that tricks the
   agent can at worst cause a bad draft. Google has no permission for drafts alone, though: the
-  token in `.env` could be used to send, so guard it like a password.
+  sign-in could be used to send, so guard `.env` like a password.
 - **It replies to the sender only**, and leaves the email alone if you began a reply first.
 - **Changing your Google password ends the sign-in.** Then repeat step 4.
 - **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
@@ -235,7 +248,16 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
 
 [`pulls.py`](src/loop_server/pulls.py) watches GitHub repositories. When a pull request opens, the
 agent reads the change and posts in Slack what it does and what to look at first. Slack has to be
-connected already.
+connected already, and this part has to run:
+`docker compose --profile slack --profile github up --build`.
+
+**With your own access.** Once [GitHub sign-in](#your-own-github-access) is set up, a builder who
+connected GitHub can ask loop in the channel where the summaries should go: "Summarise new pull
+requests in acme/shop here, and point out missing tests". That makes an agent like any other, which
+reads with the access of the person who last saved it. If that access ends, it says so in the
+channel once, and goes on when the person connects again.
+
+**With one token for the server**, without roles or sign-ins:
 
 1. On GitHub, create a [fine-grained token](https://github.com/settings/personal-access-tokens/new).
    Select only the repositories to watch, and give it one permission: Pull requests, read-only.
@@ -248,7 +270,8 @@ connected already.
    LOOP_GITHUB_REPOS=owner/name        # commas between several
    LOOP_GITHUB_SLACK_CHANNEL=C0123456789
    ```
-4. Run `docker compose --profile slack --profile github up --build`.
+
+Both can be used at once. A repository that is watched twice gets two summaries.
 
 - **It asks GitHub once a minute**, so it needs no public address and works the same on a laptop
   and in a cluster. Pull requests opened while it was off are picked up when it is back.

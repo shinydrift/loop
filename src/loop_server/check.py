@@ -74,9 +74,12 @@ async def _worker(settings: Settings) -> str | None:
 
 
 async def _email(settings: GmailSettings) -> str | None:
+    token = settings.gmail_refresh_token.get_secret_value()
+    if not token:
+        return None
     async with _session() as session:
         try:
-            await Gmail(session, settings).connect()
+            await Gmail(session, settings, token).connect()
         except SignInExpired as error:
             return str(error)
         except GmailError as error:

@@ -115,9 +115,11 @@ def prompt(email: Email) -> str:
 
 
 class EmailWatcher:
-    def __init__(self, queue: RunQueue, mailbox: Mailbox) -> None:
+    def __init__(self, queue: RunQueue, mailbox: Mailbox, person: str | None = None) -> None:
         self.queue = queue
         self.mailbox = mailbox
+        # Whose notes shape the drafts. Usually their address is that of the inbox.
+        self.person = person or mailbox.address
 
     async def serve(self, stop: asyncio.Event, check_seconds: float, poll_seconds: float) -> None:
         """Check the inbox every check_seconds, and save finished drafts as they come."""
@@ -197,7 +199,7 @@ class EmailWatcher:
             return
         # A thread of its own, so that nothing from one email reaches the reply to another.
         run = await insert_run(
-            conn, uuid4(), prompt(email), f"email:{row['id']}", address, agent=AGENT
+            conn, uuid4(), prompt(email), f"email:{row['id']}", self.person, agent=AGENT
         )
         await conn.execute("update emails set run_id = %s where id = %s", (run.id, row["id"]))
 
@@ -261,7 +263,7 @@ class EmailWatcher:
                 likeness = match(email["draft"], sent)
                 if sent and likeness < 1:
                     key = f"learn:{email['id']}"
-                    await learn_from(conn, self.mailbox.address, email["draft"], sent, key)
+                    await learn_from(conn, self.person, email["draft"], sent, key)
             await conn.execute(
                 "update emails set checked_at = now(), sent_match = %s where id = %s",
                 (likeness, email["id"]),

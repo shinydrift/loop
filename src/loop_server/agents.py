@@ -24,7 +24,8 @@ def build_agents(
     saver = AsyncPostgresSaver(queue.pool)
     email_tools = email.email_tools(queue)
     # Without sign-in set up, the assistant would only waste words on tools that never work.
-    github = services.github_tools(queue.pool, sign_ins) if sign_ins else []
+    ready = sign_ins and sign_ins.github
+    github = services.github_tools(queue.pool, sign_ins) if ready else []
     agents = {
         "assistant": build_agent(
             model,
@@ -64,6 +65,11 @@ class CustomBuilder:
 
     async def build(self, key: str) -> CompiledStateGraph:
         agent = await self.agents.of_run(key)
+        if agent.watches:
+            # It reads what strangers wrote, so it is the same as the built-in one: no tools.
+            wishes = custom.WISHES.format(job=agent.instructions) if agent.instructions else ""
+            saver = AsyncPostgresSaver(self.queue.pool)
+            return build_agent(self.model, saver, self.queue, [], {}, pulls.INSTRUCTIONS + wishes)
         # Only from the list for custom agents, whatever the database says.
         names = [name for name in agent.tools if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]

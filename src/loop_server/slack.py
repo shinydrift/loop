@@ -26,7 +26,7 @@ from loop_server.config import SlackSettings
 from loop_server.custom import CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
-from loop_server.signin import Code, SignInFailed, SignIns, make_sign_ins
+from loop_server.signin import GITHUB, GMAIL, Code, SignInFailed, SignIns, make_sign_ins
 
 log = logging.getLogger(__name__)
 
@@ -172,15 +172,20 @@ class Connecting:
         self.sign_ins = sign_ins
         self.waiting: dict[str, asyncio.Task] = {}
 
-    async def handle(self, change: str, person: str, user_id: str, place: dict[str, str]) -> None:
-        if self.sign_ins is None:
+    async def handle(
+        self, change: str, service: str, person: str, user_id: str, place: dict[str, str]
+    ) -> None:
+        if service == GMAIL:
+            await self._gmail(change, person, place)
+            return
+        if self.sign_ins is None or self.sign_ins.github is None:
             await self._say(place, "GitHub sign-in is not set up on this server yet.")
             return
         # A code asked for earlier must not connect anything after this.
         if earlier := self.waiting.pop(person, None):
             earlier.cancel()
         if change == "disconnect":
-            had_one = await self.sign_ins.forget(person)
+            had_one = await self.sign_ins.forget(person, GITHUB)
             await self._say(place, DISCONNECTED if had_one else "Your GitHub is not connected.")
             return
         code = await self.sign_ins.github.begin()
@@ -196,6 +201,21 @@ class Connecting:
             await self._say(place, "I sent you a direct message to connect your GitHub.")
         task = asyncio.create_task(self._finish(person, code, private))
         self.waiting[person] = task
+
+    async def _gmail(self, change: str, person: str, place: dict[str, str]) -> None:
+        if change == "connect":
+            text = (
+                "Gmail can only be connected on the computer that I run on. Ask whoever runs me: "
+                'the steps are under "Email drafts" in my README.'
+            )
+        elif self.sign_ins and await self.sign_ins.forget(person, GMAIL):
+            text = (
+                "Your Gmail is disconnected, and I deleted the sign-in. To withdraw it at Google "
+                "too, go to https://myaccount.google.com/connections."
+            )
+        else:
+            text = "Your Gmail is not connected, or only in the settings of the server."
+        await self._say(place, text)
 
     async def _finish(self, person: str, code: Code, private: dict[str, str]) -> None:
         try:
@@ -245,8 +265,9 @@ def make_app(
             text = await name_mentions(members, read_text(event))
             if not text:
                 return
-            if asked := re.fullmatch(r"(connect|disconnect) github[ .!]*", text, re.I):
-                await connecting.handle(asked[1].lower(), person, user["id"], place)
+            if asked := re.fullmatch(r"(connect|disconnect) (github|gmail)[ .!]*", text, re.I):
+                change, service = asked[1].lower(), asked[2].lower()
+                await connecting.handle(change, service, person, user["id"], place)
                 return
             chosen = "assistant"
             # "name: message" starts a conversation with an agent that someone made.
@@ -408,6 +429,7 @@ class Delivery:
                     or await self.deliver_run()
                     or await self.post_scheduled()
                     or await self.post_pull_request()
+                    or await self.tell_trouble()
                 ):
                     pass
                 pause = poll_seconds
@@ -447,7 +469,9 @@ class Delivery:
         return await self._post_next(
             """
             select r.id, r.id as run_id, r.agent, r.status, r.output, r.error,
-                   c.channel, c.thread_ts
+                   c.channel, c.thread_ts,
+                   exists (select 1 from pull_requests p join runs f on f.id = p.run_id
+                           where f.thread_id = r.thread_id) as about_pull_request
             from runs r join slack_conversations c on c.thread_id = r.thread_id
             where r.finished_at is not null and r.delivered_at is null
             order by r.finished_at limit 1 for update of r skip locked
@@ -506,23 +530,27 @@ class Delivery:
 
     async def post_pull_request(self) -> bool:
         """Post one summary, and let its Slack thread go on with the agent that wrote it."""
-        if not self.pulls_channel:
-            return False
         async with self.queue.pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 """
                 select p.id, p.repository, p.number, p.title, p.author, p.run_id,
-                       r.thread_id, r.agent, r.status, r.output, r.error
+                       r.thread_id, r.agent, r.status, r.output, r.error,
+                       true as about_pull_request,
+                       case when p.agent_id is null then %(fixed)s else a.channel end as channel
                 from pull_requests p join runs r on r.id = p.run_id
+                                     left join custom_agents a on a.id = p.agent_id
                 where p.posted_at is null and p.post_after <= now() and r.finished_at is not null
+                  and case when p.agent_id is null then %(fixed)s <> ''
+                           else a.removed_at is null end
                 order by r.finished_at limit 1 for update of p skip locked
-                """
+                """,
+                {"fixed": self.pulls_channel},
             )
             row = await cur.fetchone()
             if row is None:
                 return False
             title = pulls.heading(row["repository"], row["number"], row["title"], row["author"])
-            place = {"channel": self.pulls_channel, "unfurl_links": False, "unfurl_media": False}
+            place = {"channel": row["channel"], "unfurl_links": False, "unfurl_media": False}
             try:
                 [summary] = result_messages(row)[:1]
                 text = summary.get("markdown_text") or summary["text"]
@@ -534,7 +562,7 @@ class Delivery:
                 if reason in PASSING_ERRORS:
                     raise
                 # Most likely nobody invited the app to the channel yet, so keep the summary.
-                log.error("Slack refused a summary for channel %s: %s", self.pulls_channel, reason)
+                log.error("Slack refused a summary for channel %s: %s", row["channel"], reason)
                 await log_event(conn, row["run_id"], "slack_refused", error=reason)
                 await conn.execute(
                     "update pull_requests set post_after = now() + interval '5 minutes' "
@@ -550,6 +578,28 @@ class Delivery:
                 "update runs set delivered_at = now() where id = %s", (row["run_id"],)
             )
             await self._begin_conversation(conn, row, sent)
+            return True
+
+    async def tell_trouble(self) -> bool:
+        """Say once in its channel that an agent cannot do its job."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                "select id, name, channel, trouble from custom_agents "
+                "where not trouble_told and removed_at is null limit 1 for update skip locked"
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            text = f"**{row['name']}** cannot look for new pull requests now. {row['trouble']}"
+            try:
+                await self.client.chat_postMessage(channel=row["channel"], markdown_text=text)
+            except SlackApiError as error:
+                if error.response["error"] in PASSING_ERRORS:
+                    raise
+                log.error("Slack refused a message for channel %s: %s", row["channel"], error)
+            await conn.execute(
+                "update custom_agents set trouble_told = true where id = %s", (row["id"],)
+            )
             return True
 
     async def _post_next(
@@ -595,7 +645,7 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"text": f"I could not finish this. {reason}"}]
     # "<!" starts a mention of a whole channel. The invisible space turns it into plain text.
     text = (run["output"] or "Done.").replace("<!", "<\u200b!")
-    if run["agent"] == pulls.AGENT:
+    if run["agent"] == pulls.AGENT or run.get("about_pull_request"):
         text = pulls.without_links(text)
     return [
         {"markdown_text": text[start : start + MESSAGE_CHARACTERS]}

@@ -11,15 +11,18 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer, unused_port
+from cryptography.fernet import Fernet
 from scripted import ScriptedModel
 from test_crash import until
 from test_email import make_worker
 from test_worker import serving
 
+from loop_server import cli
 from loop_server import gmail as gmail_module
 from loop_server.config import GmailClientSettings, GmailSettings
 from loop_server.email import ACCESS, INSTRUCTIONS, EmailWatcher, OwnerIsAnswering, email_tools
-from loop_server.gmail import SCOPES, Gmail, SignInExpired, html_text, login
+from loop_server.gmail import SCOPES, Gmail, Inboxes, SignInExpired, html_text, login
+from loop_server.signin import GMAIL, SignIns
 
 CLIENT = {"gmail_client_id": "client", "gmail_client_secret": "secret"}
 
@@ -136,7 +139,7 @@ async def fake():
 async def gmail(fake, settings):
     config = GmailSettings(**settings.model_dump(), **CLIENT, gmail_refresh_token="refresh")
     async with aiohttp.ClientSession() as session:
-        client = Gmail(session, config, fake.url, f"{fake.url}/token")
+        client = Gmail(session, config, "refresh", fake.url, f"{fake.url}/token")
         await client.connect()
         yield client
 
@@ -300,3 +303,72 @@ async def test_an_unfinished_catch_up_does_not_forget_the_rest(gmail, fake, monk
     assert [email.message_id for email in emails] == ["m1"] and bookmark == "1 1000"
     emails, bookmark = await gmail.new_emails(bookmark)
     assert [email.message_id for email in emails] == ["m2"]
+
+
+async def test_each_person_can_connect_an_inbox(queue, settings, fake, monkeypatch):
+    sign_ins = SignIns(queue.pool, Fernet.generate_key().decode(), None)
+    config = GmailSettings(**settings.model_dump(), **CLIENT, gmail_refresh_token="refresh")
+    opened = []
+    stop = asyncio.Event()
+
+    async def watched():
+        async with queue.pool.connection() as conn:
+            cur = await conn.execute("select requested_by from runs order by seq")
+            return [row["requested_by"] for row in await cur.fetchall()]
+
+    async with aiohttp.ClientSession() as session:
+
+        def connect(token):
+            opened.append(token)
+            return Gmail(session, config, token, fake.url, f"{fake.url}/token")
+
+        inboxes = Inboxes(queue, connect, sign_ins)
+        task = asyncio.create_task(inboxes.serve(stop, 0.1, 0.1))
+        await asyncio.sleep(0.3)
+        assert opened == []
+        await sign_ins.save("sam@acme.test", "me@example.com", {"refresh_token": "r1"}, GMAIL)
+
+        async def started():
+            async with queue.pool.connection() as conn:
+                return await (await conn.execute("select 1 from mailboxes")).fetchone()
+
+        await until(started, 5)
+        fake.add("Hello?")
+        await until(watched, 5)
+        # The inbox belongs to this person, whatever its own address is.
+        assert await watched() == ["sam@acme.test"] and opened == ["r1"]
+
+        await sign_ins.forget("sam@acme.test", GMAIL)
+        await asyncio.sleep(0.5)
+        fake.add("Still there?")
+        await asyncio.sleep(0.5)
+        assert len(await watched()) == 1
+        stop.set()
+        await task
+
+
+async def test_signing_in_keeps_the_token_encrypted(
+    queue, settings, fake, monkeypatch, capsys, database_url
+):
+    key = Fernet.generate_key().decode()
+    for name, value in CLIENT.items():
+        monkeypatch.setenv(f"LOOP_{name.upper()}", value)
+    monkeypatch.setenv("LOOP_DATABASE_URL", database_url)
+    monkeypatch.setenv("LOOP_ENCRYPTION_KEY", key)
+
+    async def signed_in(*_):
+        return "r1"
+
+    monkeypatch.setattr(cli, "login", signed_in)
+    monkeypatch.setattr(
+        cli,
+        "Gmail",
+        lambda session, config, token: Gmail(session, config, token, fake.url, f"{fake.url}/token"),
+    )
+    await cli.login_gmail("127.0.0.1", 0, None)
+    assert "is connected for" in (said := capsys.readouterr().out) and "r1" not in said
+    sign_ins = SignIns(queue.pool, key, None)
+    assert list((await sign_ins.inboxes()).values()) == ["r1"]
+    async with queue.pool.connection() as conn:
+        row = await (await conn.execute("select secret from sign_ins")).fetchone()
+    assert b"r1" not in bytes(row["secret"])

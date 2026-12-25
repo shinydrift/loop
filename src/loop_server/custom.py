@@ -17,8 +17,9 @@ from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from loop_server.config import REPOSITORY
 from loop_server.db import clean, insert_run
 from loop_server.guard import Access, current_run_id
 from loop_server.people import as_person
@@ -27,6 +28,7 @@ from loop_server.schedules import BadSchedule, check_cron, next_time
 
 PREFIX = "custom:"
 MAX_PER_PERSON = 20
+MAX_WATCHED = 10
 # Names that would be mistaken for something else at the start of a message.
 RESERVED = {"stop", "loop", "assistant", "http", "https", "from", "note", "todo"}
 
@@ -59,6 +61,12 @@ The job:
 {job}"""
 
 
+# Added to the built-in instructions of an agent that watches repositories.
+WISHES = """
+The person who set you up also wants this, where it does not conflict with the above:
+{job}"""
+
+
 class Refused(Exception):
     """The change is not allowed or not valid. The message is meant for the agent."""
 
@@ -69,10 +77,29 @@ class AgentRemoved(Exception):
 
 class Definition(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,29}$")
-    instructions: str = Field(min_length=1, max_length=8_000)
+    instructions: str = Field(max_length=8_000)
     tools: list[str] = []
     cron: str | None = None
     timezone: str = "UTC"
+    watch_repositories: list[str] = Field(default=[], max_length=MAX_WATCHED)
+
+    @field_validator("watch_repositories")
+    @classmethod
+    def are_repositories(cls, value: list[str]) -> list[str]:
+        # GitHub ignores case in names, and the database does not.
+        names = list(dict.fromkeys(name.strip().lower() for name in value))
+        if not all(re.fullmatch(REPOSITORY, name) for name in names):
+            raise ValueError("Write repositories as owner/name.")
+        return names
+
+    @model_validator(mode="after")
+    def fits_together(self) -> "Definition":
+        if self.watch_repositories and (self.tools or self.cron):
+            # Strangers write pull requests, so what reads them must not be able to do anything.
+            raise ValueError("An agent that watches repositories gets no tools and no schedule.")
+        if not self.watch_repositories and not self.instructions.strip():
+            raise ValueError("The instructions are empty. Say what the agent should do.")
+        return self
 
 
 class RoleChange(BaseModel):
@@ -102,6 +129,8 @@ class CustomAgent:
     cron: str | None
     timezone: str
     saved_by: str
+    watches: list[str]
+    trouble: str | None
 
     @property
     def key(self) -> str:
@@ -113,13 +142,17 @@ class CustomAgent:
         if self.cron:
             when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime("%a %d %b %Y %H:%M")
             lines.append(f"Runs on a schedule ({self.cron} {self.timezone}), next {when}")
+        if self.watches:
+            lines.append(f"Summarises new pull requests in {', '.join(self.watches)}")
+        if self.trouble:
+            lines.append(f"Not working: {self.trouble}")
         lines.append(f"Tools: {', '.join(self.tools) or 'none'}")
         return "\n".join(lines)
 
 
 _SELECT = """
     select a.id, a.name, a.owner, a.next_at, a.channel, v.id as version, v.instructions, v.tools,
-           v.cron, v.timezone, v.saved_by
+           v.cron, v.timezone, v.saved_by, v.watches, a.trouble
     from custom_agents a join custom_agent_versions v on v.agent_id = a.id
     where a.removed_at is null
 """
@@ -137,6 +170,17 @@ class CustomAgents:
     async def named(self, name: str) -> CustomAgent | None:
         found = await self._find(f"{_SELECT}{_NEWEST} and a.name = %s", (name.lower(),))
         return found[0] if found else None
+
+    async def watching(self) -> list[CustomAgent]:
+        return await self._find(f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' order by a.name", ())
+
+    async def set_trouble(self, agent: CustomAgent, trouble: str | None) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "update custom_agents set trouble = %s, trouble_told = %s "
+                "where id = %s and trouble is distinct from %s",
+                (trouble, trouble is None, agent.id, trouble),
+            )
 
     async def of_run(self, key: str) -> CustomAgent:
         """The version that a run was started with."""
@@ -195,8 +239,13 @@ class CustomAgents:
             raise Refused(f"Unknown timezone: {definition.timezone}") from None
         except BadSchedule as error:
             raise Refused(str(error)) from None
-        if definition.cron and not channel:
-            raise Refused("A schedule needs a Slack conversation, for its answers to go to.")
+        if (definition.cron or definition.watch_repositories) and not channel:
+            raise Refused("This needs a Slack conversation, for its answers to go to.")
+        if definition.watch_repositories and not await self._has_github(person):
+            raise Refused(
+                "It would read the repositories with their GitHub access, which is not connected. "
+                'They have to send "connect github" first.'
+            )
         return person, definition, existing, channel
 
     async def _asked_by(self, run_id: UUID) -> tuple[str, str | None]:
@@ -216,6 +265,13 @@ class CustomAgents:
         people = [user for user, has in (await self.roles.all()).items() if has == role]
         return f"{text} Admins who can give that role: {', '.join(people) or 'none yet'}."
 
+    async def _has_github(self, person: str) -> bool:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select 1 from sign_ins where person = %s and service = 'github'", (person,)
+            )
+            return await cur.fetchone() is not None
+
     async def _count(self, owner: str) -> int:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
@@ -232,8 +288,14 @@ class CustomAgents:
             async with self.pool.connection() as conn, conn.transaction():
                 if existing:
                     await conn.execute(
-                        "update custom_agents set next_at = %s, channel = %s where id = %s",
+                        "update custom_agents set next_at = %s, channel = %s, trouble = null, "
+                        "trouble_told = true where id = %s",
                         (next_at, channel, agent_id),
+                    )
+                    # If one of these is added again later, it starts with what is new then.
+                    await conn.execute(
+                        "delete from repositories where agent_id = %s and name <> all(%s)",
+                        (agent_id, new.watch_repositories),
                     )
                 else:
                     await conn.execute(
@@ -243,8 +305,8 @@ class CustomAgents:
                     )
                 await conn.execute(
                     "insert into custom_agent_versions "
-                    "(id, agent_id, instructions, tools, cron, timezone, saved_by) "
-                    "values (%s, %s, %s, %s, %s, %s, %s)",
+                    "(id, agent_id, instructions, tools, cron, timezone, saved_by, watches) "
+                    "values (%s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         uuid4(),
                         agent_id,
@@ -253,6 +315,7 @@ class CustomAgents:
                         new.cron,
                         new.timezone,
                         person,
+                        new.watch_repositories,
                     ),
                 )
         except UniqueViolation:
@@ -348,6 +411,7 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         tools: list[str] | None = None,
         cron: str | None = None,
         timezone: str = "UTC",
+        watch_repositories: list[str] | None = None,
     ) -> str:
         """Add an agent, or replace all of an existing one. The person approves it first.
 
@@ -359,6 +423,10 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             cron: To run it by itself: a five-field cron expression, at most once an hour. Its
                 answers are posted in this Slack channel.
             timezone: IANA timezone the cron expression is in, such as Asia/Kolkata.
+            watch_repositories: To have each new pull request in these GitHub repositories
+                ("owner/name") summarised in this Slack channel. How to do that is built in, so
+                instructions then only holds wishes that go beyond it, or is empty. Such an agent
+                gets no tools and no cron.
         """
         args = {
             "name": name,
@@ -367,11 +435,18 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             "cron": cron,
             "timezone": timezone,
         }
+        if watch_repositories:
+            args["watch_repositories"] = watch_repositories
         try:
             saved = await agents.save(current_run_id(runtime), args)
         except Refused as error:
             return f"Not saved: {error}"
-        return f'Saved. To use it, start a new message with "{saved.name}:".\n{saved.describe()}'
+        use = (
+            "It posts here when a pull request opens."
+            if saved.watches
+            else f'To use it, start a new message with "{saved.name}:".'
+        )
+        return f"Saved. {use}\n{saved.describe()}"
 
     @tool
     async def remove_agent(name: str, runtime: ToolRuntime) -> str:

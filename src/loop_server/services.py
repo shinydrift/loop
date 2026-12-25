@@ -89,7 +89,7 @@ def _personal(
     remote: Tool, pool: AsyncConnectionPool, sign_ins: SignIns | None, server: Any
 ) -> BaseTool:
     async def call(**arguments: Any) -> Any:
-        if sign_ins is None:
+        if sign_ins is None or sign_ins.github is None:
             raise ToolException("GitHub sign-in is not set up on this server.")
         # From the run, so that nothing in a message can claim to be someone else.
         token = await begin_private(pool, UUID(get_config()["metadata"][RUN_KEY]), sign_ins)

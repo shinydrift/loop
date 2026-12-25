@@ -26,12 +26,12 @@ from loop_server.config import (
     SlackSettings,
 )
 from loop_server.db import RunQueue, migrate, open_pool
-from loop_server.gmail import Gmail, login
+from loop_server.gmail import Gmail, Inboxes, login
 from loop_server.memory import BadNote, Memory
 from loop_server.models import make_model
 from loop_server.people import as_person
 from loop_server.roles import ROLES, Role, Roles
-from loop_server.signin import make_sign_ins
+from loop_server.signin import GMAIL, make_sign_ins
 from loop_server.slack import run_slack
 from loop_server.worker import Worker
 
@@ -66,9 +66,17 @@ async def watch_github(settings: GitHubSettings) -> None:
         open_pool(settings.database_url) as pool,
         aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=60)) as session,
     ):
-        github = pulls.GitHub(session, settings.github_token.get_secret_value())
-        watcher = pulls.PullRequestWatcher(RunQueue(pool), github, settings.github_repos)
-        await watcher.serve(stop, settings.github_check_seconds)
+        queue, fixed = RunQueue(pool), None
+
+        def connect(token: str) -> pulls.GitHub:
+            return pulls.GitHub(session, token)
+
+        if token := settings.github_token.get_secret_value():
+            fixed = pulls.PullRequestWatcher(queue, connect(token), settings.github_repos)
+        sign_ins = make_sign_ins(pool, settings)
+        await pulls.Watching(queue, connect, sign_ins, fixed).serve(
+            stop, settings.github_check_seconds
+        )
 
 
 async def watch_email(settings: GmailSettings) -> None:
@@ -77,10 +85,13 @@ async def watch_email(settings: GmailSettings) -> None:
         open_pool(settings.database_url) as pool,
         aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=60)) as session,
     ):
-        gmail = Gmail(session, settings)
-        await gmail.connect()
-        watcher = email.EmailWatcher(RunQueue(pool), gmail)
-        await watcher.serve(stop, settings.email_check_seconds, settings.poll_seconds)
+        inboxes = Inboxes(
+            RunQueue(pool),
+            lambda token: Gmail(session, settings, token),
+            make_sign_ins(pool, settings),
+            settings.gmail_refresh_token.get_secret_value(),
+        )
+        await inboxes.serve(stop, settings.email_check_seconds, settings.poll_seconds)
 
 
 async def report_email(settings: Settings, days: int) -> None:
@@ -88,8 +99,22 @@ async def report_email(settings: Settings, days: int) -> None:
         print(await email.report(RunQueue(pool), days))
 
 
-async def login_gmail(host: str, port: int) -> None:
-    token = await login(GmailClientSettings(), host, port)
+async def login_gmail(host: str, port: int, person: str | None) -> None:
+    client, settings = GmailClientSettings(), Settings()
+    if person and not (person := as_person(person)):
+        sys.exit("Give the person's email address with --person.")
+    token = await login(client, host, port)
+    async with (
+        open_pool(settings.database_url) as pool,
+        aiohttp.ClientSession(trust_env=True) as session,
+    ):
+        if sign_ins := make_sign_ins(pool, settings):
+            gmail = Gmail(session, client, token)
+            await gmail.connect()
+            person = person or as_person(gmail.address)
+            await sign_ins.save(person, gmail.address, {"refresh_token": token}, GMAIL)
+            print(f"Signed in. The inbox {gmail.address} is connected for {person}.")
+            return
     print(
         f"Signed in. Put this line in .env, and keep it secret:\n\nLOOP_GMAIL_REFRESH_TOKEN={token}"
     )
@@ -202,6 +227,7 @@ def main() -> None:
     signin = commands.add_parser("gmail-login", help="sign in to Gmail and get its token")
     signin.add_argument("--host", default="127.0.0.1")
     signin.add_argument("--port", type=int, default=8765)
+    signin.add_argument("--person", help="who it is for, if their address is not the inbox")
     check = commands.add_parser("check", help="try out the settings of the parts you use")
     check.add_argument("parts", nargs="+", choices=["api", "worker", "slack", "email", "github"])
     notes = commands.add_parser("memory", help="show, add, remove or restore what it remembers")
@@ -243,7 +269,7 @@ def main() -> None:
     elif args.command == "email-report":
         asyncio.run(report_email(Settings(), args.days))
     elif args.command == "gmail-login":
-        asyncio.run(login_gmail(args.host, args.port))
+        asyncio.run(login_gmail(args.host, args.port, args.person))
     elif args.command == "roles":
         asyncio.run(change_roles(Settings(), args.email, args.role))
     elif args.command == "eval":

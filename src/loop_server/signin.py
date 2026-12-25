@@ -15,7 +15,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 
-GITHUB = "github"
+GITHUB, GMAIL = "github", "gmail"
 # Get a new token this long before the old one ends.
 EARLY_SECONDS = 300
 
@@ -125,35 +125,50 @@ class GitHubSignIn:
 class SignIns:
     """The sign-ins in the database."""
 
-    def __init__(self, pool: AsyncConnectionPool, key: str, github: GitHubSignIn) -> None:
+    def __init__(self, pool: AsyncConnectionPool, key: str, github: GitHubSignIn | None) -> None:
         self.pool = pool
+        # None if this server has no GitHub App.
         self.github = github
         # The first key encrypts. The others only read what was encrypted before a change of key.
         self.box = MultiFernet([Fernet(part.strip()) for part in key.split(",")])
 
-    async def save(self, person: str, account: str, tokens: dict[str, Any]) -> None:
+    async def save(
+        self, person: str, account: str, tokens: dict[str, Any], service: str = GITHUB
+    ) -> None:
         async with self.pool.connection() as conn:
             await conn.execute(
                 "insert into sign_ins (person, service, account, secret) values (%s, %s, %s, %s) "
                 "on conflict (person, service) do update set account = excluded.account, "
                 "secret = excluded.secret, connected_at = now()",
-                (person, GITHUB, account, self._seal(person, tokens)),
+                (person, service, account, self._seal(person, service, tokens)),
             )
 
-    async def forget(self, person: str) -> bool:
+    async def forget(self, person: str, service: str | None = None) -> bool:
+        """Delete one sign-in, or all of this person's."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "delete from sign_ins where person = %s and service = %s", (person, GITHUB)
+                "delete from sign_ins where person = %s and service = coalesce(%s, service)",
+                (person, service),
             )
-            return cur.rowcount == 1
+            return cur.rowcount > 0
 
     async def people(self) -> list[str]:
         async with self.pool.connection() as conn:
             cur = await conn.execute("select distinct person from sign_ins")
             return [row["person"] for row in await cur.fetchall()]
 
+    async def inboxes(self) -> dict[str, str]:
+        """The Gmail refresh token of each person who connected an inbox."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select person, secret from sign_ins where service = %s", (GMAIL,)
+            )
+            rows = await cur.fetchall()
+        opened = {row["person"]: self._open(row["person"], GMAIL, row["secret"]) for row in rows}
+        return {person: tokens["refresh_token"] for person, tokens in opened.items() if tokens}
+
     async def token(self, person: str) -> str:
-        """A token that works now. Raises NotConnected if there is none."""
+        """A GitHub token that works now. Raises NotConnected if there is none."""
         ended = False
         async with self.pool.connection() as conn, conn.transaction():
             # Locked, because GitHub takes each refresh token only once.
@@ -162,13 +177,13 @@ class SignIns:
                 (person, GITHUB),
             )
             row = await cur.fetchone()
-            tokens = self._open(person, row["secret"]) if row else None
+            tokens = self._open(person, GITHUB, row["secret"]) if row else None
             if tokens and tokens.get("ends_at", float("inf")) < time.time() + EARLY_SECONDS:
                 tokens = await self.github.renew(tokens["refresh_token"])
                 if tokens:
                     await conn.execute(
                         "update sign_ins set secret = %s where person = %s and service = %s",
-                        (self._seal(person, tokens), person, GITHUB),
+                        (self._seal(person, GITHUB, tokens), person, GITHUB),
                     )
                 else:
                     ended = True
@@ -181,30 +196,29 @@ class SignIns:
             raise NotConnected(f'{what}. They can do it by sending this message: "connect github".')
         return tokens["access_token"]
 
-    def _seal(self, person: str, tokens: dict[str, Any]) -> bytes:
+    def _seal(self, person: str, service: str, tokens: dict[str, Any]) -> bytes:
         kept = {
             name: tokens[name]
             for name in ("access_token", "refresh_token", "ends_at")
             if name in tokens
         }
         # With whose it is inside, so that a row moved to another person does not work for them.
-        return self.box.encrypt(json.dumps([person, GITHUB, kept]).encode())
+        return self.box.encrypt(json.dumps([person, service, kept]).encode())
 
-    def _open(self, person: str, secret: bytes) -> dict[str, Any] | None:
+    def _open(self, person: str, service: str, secret: bytes) -> dict[str, Any] | None:
         try:
-            owner, service, tokens = json.loads(self.box.decrypt(bytes(secret)))
+            *whose, tokens = json.loads(self.box.decrypt(bytes(secret)))
         except InvalidToken:
             # Encrypted with a key that is no longer in the settings.
             return None
-        return tokens if (owner, service) == (person, GITHUB) else None
+        return tokens if whose == [person, service] else None
 
 
 def make_sign_ins(pool: AsyncConnectionPool, settings: Settings) -> SignIns | None:
-    """None if this server has no sign-in set up."""
-    if not settings.github_client_id:
-        return None
+    """None if this server has no key to encrypt sign-ins with."""
     key = settings.encryption_key.get_secret_value()
-    return SignIns(pool, key, GitHubSignIn(settings.github_client_id))
+    client_id = settings.github_client_id
+    return SignIns(pool, key, GitHubSignIn(client_id) if client_id else None) if key else None
 
 
 def _session() -> aiohttp.ClientSession:

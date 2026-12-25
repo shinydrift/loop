@@ -155,6 +155,14 @@ async def test_connecting_in_a_channel_keeps_the_code_private(queue, chat, githu
         await sign_ins.token(ALICE)
 
 
+async def test_disconnecting_gmail_leaves_github(chat, sign_ins):
+    await sign_ins.save(ALICE, "alice-gh", {"access_token": "token-1"})
+    await sign_ins.save(ALICE, ALICE, {"refresh_token": "r1"}, "gmail")
+    await chat.event("UALICE", "disconnect gmail", "D1")
+    assert "disconnected" in (await chat.said("D1"))[0]
+    assert await sign_ins.inboxes() == {} and await sign_ins.token(ALICE) == "token-1"
+
+
 async def test_a_sign_in_that_does_not_happen(chat, github, sign_ins):
     for answer, reply in (
         ("access_denied", "cancelled"),

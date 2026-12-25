@@ -8,6 +8,7 @@ import logging
 import re
 import secrets
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.policy import SMTP
@@ -19,8 +20,10 @@ from urllib.parse import urlencode
 import aiohttp
 from aiohttp import web
 
-from loop_server.config import GmailClientSettings, GmailSettings
-from loop_server.email import Email, OwnerIsAnswering
+from loop_server.config import GmailClientSettings
+from loop_server.db import RunQueue
+from loop_server.email import Email, EmailWatcher, OwnerIsAnswering
+from loop_server.signin import SignIns
 
 log = logging.getLogger(__name__)
 
@@ -57,12 +60,14 @@ class Gmail:
     def __init__(
         self,
         session: aiohttp.ClientSession,
-        settings: GmailSettings,
+        settings: GmailClientSettings,
+        refresh_token: str,
         api: str = API,
         token_url: str = TOKEN_URL,
     ) -> None:
         self.session = session
         self.settings = settings
+        self.refresh_token = refresh_token
         self.api = api
         self.token_url = token_url
         self.address = ""
@@ -212,7 +217,7 @@ class Gmail:
                 form = {
                     "client_id": self.settings.gmail_client_id,
                     "client_secret": self.settings.gmail_client_secret.get_secret_value(),
-                    "refresh_token": self.settings.gmail_refresh_token.get_secret_value(),
+                    "refresh_token": self.refresh_token,
                     "grant_type": "refresh_token",
                 }
                 async with self.session.post(self.token_url, data=form) as response:
@@ -224,6 +229,71 @@ class Gmail:
                 self._token = answer["access_token"]
                 self._token_ends = time.monotonic() + answer["expires_in"] - 60
             return self._token
+
+
+class Inboxes:
+    """Watches the inbox in the settings and every one that a person connected."""
+
+    def __init__(
+        self,
+        queue: RunQueue,
+        connect: Callable[[str], Gmail],
+        sign_ins: SignIns | None,
+        fixed: str = "",
+    ) -> None:
+        self.queue = queue
+        self.connect = connect
+        self.sign_ins = sign_ins
+        self.fixed = fixed
+
+    async def serve(self, stop: asyncio.Event, check_seconds: float, poll_seconds: float) -> None:
+        # By person and refresh token, so that signing in again starts anew.
+        running: dict[tuple[str | None, str], tuple[str, asyncio.Event, asyncio.Task]] = {}
+        try:
+            while not stop.is_set():
+                try:
+                    wanted = await self._wanted()
+                    for key in [key for key in running if key not in wanted]:
+                        await self._end(running.pop(key))
+                    for key in [key for key in wanted if key not in running]:
+                        await self._begin(key, running, check_seconds, poll_seconds)
+                except Exception:
+                    log.exception("could not look up the inboxes; trying again")
+                try:
+                    async with asyncio.timeout(check_seconds):
+                        await stop.wait()
+                except TimeoutError:
+                    pass
+        finally:
+            for watched in running.values():
+                watched[1].set()
+            await asyncio.gather(*(task for _, _, task in running.values()))
+
+    async def _wanted(self) -> list[tuple[str | None, str]]:
+        found = await self.sign_ins.inboxes() if self.sign_ins else {}
+        return [*found.items(), *([(None, self.fixed)] if self.fixed else [])]
+
+    async def _begin(self, key, running, check_seconds: float, poll_seconds: float) -> None:
+        person, token = key
+        gmail = self.connect(token)
+        try:
+            await gmail.connect()
+        except Exception:
+            log.exception("could not open the inbox of %s; trying again", person or "the settings")
+            return
+        if gmail.address in {address for address, _, _ in running.values()}:
+            return  # Connected twice. Two watchers would only do the same work.
+        stop = asyncio.Event()
+        watcher = EmailWatcher(self.queue, gmail, person)
+        task = asyncio.create_task(watcher.serve(stop, check_seconds, poll_seconds))
+        running[key] = (gmail.address, stop, task)
+        log.info("watching the inbox %s", gmail.address)
+
+    async def _end(self, watched: tuple[str, asyncio.Event, asyncio.Task]) -> None:
+        address, stop, task = watched
+        stop.set()
+        await task
+        log.info("no longer watching the inbox %s", address)
 
 
 def when(message: dict[str, Any]) -> int:

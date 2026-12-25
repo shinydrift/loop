@@ -8,6 +8,9 @@ from cryptography.fernet import Fernet
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+# "owner/name" on GitHub. Not only dots, which would mean another place in its API.
+REPOSITORY = r"(?!\.+/)[\w.-]+/(?!\.+$)[\w.-]+"
+
 
 class Price(BaseModel):
     """US dollars per million tokens."""
@@ -124,20 +127,36 @@ class SlackSettings(Settings):
 
 
 class GitHubSettings(Settings):
-    # A fine-grained token that can only read pull requests.
-    github_token: SecretStr = Field(min_length=1)
-    # "owner/name", with commas between several.
-    github_repos: Annotated[list[str], NoDecode]
-    github_slack_channel: str = Field(min_length=1)
+    # For summaries set up here instead of in Slack: a fine-grained token that can only read pull
+    # requests, "owner/name" with commas between several, and a channel id.
+    github_token: SecretStr = SecretStr("")
+    github_repos: Annotated[list[str], NoDecode] = []
+    github_slack_channel: str = ""
     github_check_seconds: float = Field(default=60, gt=0)
+
+    @field_validator("github_token")
+    @classmethod
+    def some_access(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
+        if not value and not info.data.get("github_client_id"):
+            raise ValueError("Set this, or LOOP_GITHUB_CLIENT_ID for people's own access.")
+        return value
+
+    @field_validator("github_slack_channel")
+    @classmethod
+    def some_channel(cls, value: str, info: ValidationInfo) -> str:
+        if info.data.get("github_token") and not value:
+            raise ValueError("Say where the summaries go.")
+        return value
 
     @field_validator("github_repos", mode="before")
     @classmethod
-    def split(cls, value: Any) -> list[str]:
+    def split(cls, value: Any, info: ValidationInfo) -> list[str]:
+        if not info.data.get("github_token"):
+            return []
         names = value.split(",") if isinstance(value, str) else value
         # GitHub ignores case in names, and the database does not.
         names = list(dict.fromkeys(name.strip().lower() for name in names if name.strip()))
-        if not names or not all(re.fullmatch(r"[\w.-]+/[\w.-]+", name) for name in names):
+        if not names or not all(re.fullmatch(REPOSITORY, name) for name in names):
             raise ValueError("Write repositories as owner/name, with commas between them.")
         return names
 
@@ -151,6 +170,14 @@ class GmailClientSettings(BaseSettings):
 
 
 class GmailSettings(GmailClientSettings, Settings):
-    # "loop-server gmail-login" prints it.
-    gmail_refresh_token: SecretStr = Field(min_length=1)
+    # Without LOOP_ENCRYPTION_KEY, "loop-server gmail-login" prints it. With it, sign-ins are kept
+    # in the database and this stays empty.
+    gmail_refresh_token: SecretStr = SecretStr("")
     email_check_seconds: float = 60
+
+    @field_validator("gmail_refresh_token")
+    @classmethod
+    def some_sign_in(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
+        if not value and not info.data.get("encryption_key"):
+            raise ValueError("Set this, or LOOP_ENCRYPTION_KEY to keep sign-ins in the database.")
+        return value
