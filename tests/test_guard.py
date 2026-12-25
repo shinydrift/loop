@@ -15,7 +15,6 @@ from loop_server.agent import ACCESS, build_agent, make_tools
 from loop_server.config import KNOWN_PRICES, Settings
 from loop_server.db import NotPending
 from loop_server.guard import Access, cost_of
-from loop_server.schedules import Schedules
 from loop_server.worker import Worker
 
 
@@ -154,7 +153,7 @@ async def test_unlisted_tools_are_hidden_and_blocked(queue, settings, outbox):
     # "execute" and "task" are the harness's own shell and subagent tools.
     access = {name: rule for name, rule in ACCESS.items() if name != "write_file"}
     steps = ["execute", "task", "write_file", "made_up"]
-    worker = make_worker(queue, settings, steps, make_tools(Schedules(queue.pool)), access)
+    worker = make_worker(queue, settings, steps, make_tools(queue.pool), access)
     run = await queue.enqueue("break out")
     async with serving(worker):
         [done] = await finish(queue, run)
@@ -167,9 +166,7 @@ async def test_unlisted_tools_are_hidden_and_blocked(queue, settings, outbox):
 
 async def test_the_model_is_offered_only_listed_tools(queue, settings):
     model = ScriptedModel()
-    agent = build_agent(
-        model, AsyncPostgresSaver(queue.pool), queue, make_tools(Schedules(queue.pool))
-    )
+    agent = build_agent(model, AsyncPostgresSaver(queue.pool), queue, make_tools(queue.pool))
     run = await queue.enqueue("hi")
     async with serving(Worker(queue, agent, settings)):
         await finish(queue, run)

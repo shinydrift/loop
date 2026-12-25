@@ -143,6 +143,30 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
   leaves a gap in square brackets for anything it does not know.
 - **Emails it reads are kept in the database** and sent to the model provider.
 
+## Memory
+
+The agent keeps short notes about how you want things done, and sees them before every message.
+
+- **It learns from your edits.** When you send a draft with changes, it compares the two and may
+  save a note, such as how you sign off. It looks about every 15 minutes.
+- **You can teach it directly**, and see or undo everything it knows:
+
+  ```bash
+  docker compose run --rm worker loop-server memory                          # show the notes
+  docker compose run --rm worker loop-server memory add "Sign off as Sam."
+  docker compose run --rm worker loop-server memory remove 12                # or restore 12
+  ```
+
+  In Slack, just tell it. Slack notes and email notes are separate, and belong to one person each.
+- **It tidies up once a day**, after 03:00 UTC, by merging notes that say the same thing. It can
+  only touch notes it learned by itself. Yours, marked "told", change only when you say so.
+  Removed notes are kept, and `--all` shows them.
+- **An incoming email cannot write to memory.** The agent that reads email has no tool for it,
+  and the one that learns sees only the draft and your reply, without the quoted email.
+- **A note can show up in any later reply.** The agent is told not to save private things, but
+  look through the notes now and then. In a Slack channel, others see answers shaped by yours.
+- Learning and tidying use the same model and count towards the spend caps.
+
 ## Deploy it
 
 The [`Dockerfile`](Dockerfile) builds one image for every part. The same image that runs

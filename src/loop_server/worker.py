@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from collections.abc import Mapping
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
@@ -11,16 +12,23 @@ from langgraph.graph.state import CompiledStateGraph
 from loop_server.config import Settings
 from loop_server.db import Run, RunQueue
 from loop_server.guard import RUN_KEY, SpendCapReached, SpendMeter
+from loop_server.memory import Memory, owner_of
 from loop_server.schedules import Schedules
 
 log = logging.getLogger(__name__)
+
+TIDY_CHECK_SECONDS = 600
 
 # Trying again would only hit the same limit, or hand out more steps.
 NOT_RETRIED = (GraphRecursionError, SpendCapReached)
 
 
 async def execute(
-    agent: CompiledStateGraph, run: Run, max_steps: int, meter: SpendMeter
+    agent: CompiledStateGraph,
+    run: Run,
+    max_steps: int,
+    meter: SpendMeter,
+    memory: Memory | None = None,
 ) -> str | None:
     """Start the run, or continue it from its last saved step.
 
@@ -36,7 +44,12 @@ async def execute(
     started = (state.metadata or {}).get(RUN_KEY) == str(run.id)
     if not started or state.next:
         # None means "carry on"; sending the message again would repeat it.
-        new_input = None if started else {"messages": [HumanMessage(run.message, id=str(run.id))]}
+        new_input = None
+        if not started:
+            # The notes go into the message, not the system prompt, because some models refuse
+            # a conversation whose beginning has changed.
+            notes = await memory.as_text(owner_of(run)) if memory else ""
+            new_input = {"messages": [HumanMessage(notes + run.message, id=str(run.id))]}
         # "sync" saves each step before the next one begins.
         await agent.ainvoke(new_input, config, durability="sync")
         state = await agent.aget_state(config)
@@ -52,15 +65,15 @@ class Worker:
         queue: RunQueue,
         agent: CompiledStateGraph,
         settings: Settings,
-        email_agent: CompiledStateGraph | None = None,
+        others: Mapping[str, CompiledStateGraph] | None = None,
     ) -> None:
         self.queue = queue
-        # Without its own agent, an email run fails. It must never reach the general one,
-        # which has more tools.
-        self.agents = {"assistant": agent, "email": email_agent}
+        self.agents = {"assistant": agent, **(others or {})}
         self.settings = settings
         self.price = settings.price()
         self.schedules = Schedules(queue.pool)
+        self.memory = Memory(queue.pool)
+        self._tidied_at = float("-inf")
 
     async def serve(self, stop: asyncio.Event) -> None:
         """Work until stop is set, then hand unfinished runs back."""
@@ -71,6 +84,9 @@ class Worker:
                 try:
                     while await self.schedules.fire_due():
                         pass
+                    if time.monotonic() - self._tidied_at > TIDY_CHECK_SECONDS:
+                        await self.memory.queue_tidying()
+                        self._tidied_at = time.monotonic()
                 except Exception:
                     log.exception("could not start scheduled work; trying again")
                 run = None
@@ -100,9 +116,10 @@ class Worker:
     async def process(self, run: Run) -> None:
         log.info("run %s: attempt %s", run.id, run.attempt)
         meter = SpendMeter(self.queue, self.settings, self.price, run.id)
-        work = asyncio.create_task(
-            execute(self.agents[run.agent], run, self.settings.max_steps, meter)
-        )
+        # A run whose agent is missing fails. It must not reach the general one, which has
+        # more tools.
+        agent = self.agents.get(run.agent)
+        work = asyncio.create_task(execute(agent, run, self.settings.max_steps, meter, self.memory))
         lease = asyncio.create_task(self._hold_lease(run))
         try:
             await asyncio.wait({work, lease}, return_when=asyncio.FIRST_COMPLETED)

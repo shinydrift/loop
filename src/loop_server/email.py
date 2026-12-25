@@ -22,6 +22,7 @@ from psycopg.rows import dict_row
 
 from loop_server.db import RunQueue, clean, insert_run
 from loop_server.guard import Access, current_run_id
+from loop_server.memory import learn_from
 
 log = logging.getLogger(__name__)
 
@@ -171,7 +172,8 @@ class EmailWatcher:
         return bool(emails)
 
     async def _take(self, conn, email: Email) -> None:
-        reason = why_automatic(email, self.mailbox.address)
+        address = self.mailbox.address
+        reason = why_automatic(email, address)
         cur = await conn.execute(
             """
             insert into emails (id, mailbox, message_id, conversation, sender, subject,
@@ -194,7 +196,9 @@ class EmailWatcher:
         if row is None or reason:
             return
         # A thread of its own, so that nothing from one email reaches the reply to another.
-        run = await insert_run(conn, uuid4(), prompt(email), f"email:{row['id']}", agent=AGENT)
+        run = await insert_run(
+            conn, uuid4(), prompt(email), f"email:{row['id']}", address, agent=AGENT
+        )
         await conn.execute("update emails set run_id = %s where id = %s", (run.id, row["id"]))
 
     async def file_draft(self) -> bool:
@@ -251,19 +255,30 @@ class EmailWatcher:
             if email is None:
                 return False
             sent = await self.mailbox.sent_reply(email["conversation"], email["message_id"])
+            likeness = None
+            if sent is not None:
+                sent = own_words(sent)
+                likeness = match(email["draft"], sent)
+                if sent and likeness < 1:
+                    key = f"learn:{email['id']}"
+                    await learn_from(conn, self.mailbox.address, email["draft"], sent, key)
             await conn.execute(
                 "update emails set checked_at = now(), sent_match = %s where id = %s",
-                (None if sent is None else match(email["draft"], sent), email["id"]),
+                (likeness, email["id"]),
             )
             return True
 
 
-def match(draft: str, sent: str) -> float:
-    """How alike a draft and the sent reply are, word by word, from 0 to 1."""
-    # Leave out the earlier email that mail programs quote under a reply.
+def own_words(sent: str) -> str:
+    """A sent reply without the earlier email that mail programs quote under it."""
     sent = re.split(r"^On .{0,200}?wrote:\s*$", sent, maxsplit=1, flags=re.M | re.S)[0]
     lines = [line for line in sent.splitlines() if not line.startswith(">")]
-    return SequenceMatcher(None, draft.split(), " ".join(lines).split(), autojunk=False).ratio()
+    return "\n".join(lines).strip()
+
+
+def match(draft: str, sent: str) -> float:
+    """How alike a draft and the sent reply are, word by word, from 0 to 1."""
+    return SequenceMatcher(None, draft.split(), sent.split(), autojunk=False).ratio()
 
 
 async def report(queue: RunQueue, days: int) -> str:

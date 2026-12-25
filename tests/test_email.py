@@ -76,7 +76,7 @@ def make_worker(queue, settings, model):
     saver = AsyncPostgresSaver(queue.pool)
     general = build_agent(ScriptedModel(), saver, queue, [])
     agent = build_agent(model, saver, queue, email_tools(queue), ACCESS, INSTRUCTIONS)
-    return Worker(queue, general, settings, agent)
+    return Worker(queue, general, settings, {"email": agent})
 
 
 async def rows(queue):
