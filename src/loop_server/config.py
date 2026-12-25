@@ -13,12 +13,40 @@ class Price(BaseModel):
     output: Decimal = Field(ge=0)
     cache_read: Decimal = Field(ge=0)
     cache_write: Decimal = Field(ge=0)
+    # Above this many input tokens, the whole call costs more: twice for input, 1.5 times for
+    # output, as OpenAI charges.
+    long_input_from: int | None = None
 
 
-# Anthropic's own API rates, December 2026. Check them when you change the model.
+# Each provider's own standard API rates, December 2026. Check them when you change the model.
 KNOWN_PRICES = {
     "anthropic:claude-opus-5-6": Price(input=4, output=20, cache_read="0.20", cache_write=5),
     "anthropic:claude-sonnet-5-6": Price(input=2, output=10, cache_read="0.10", cache_write="2.50"),
+    "openai:gpt-6.3-astra": Price(
+        input=8, output=40, cache_read="0.40", cache_write=10, long_input_from=272_000
+    ),
+    "openai:gpt-6.2-sol": Price(
+        input=2, output=10, cache_read="0.10", cache_write="2.50", long_input_from=272_000
+    ),
+    "openai:gpt-6-luna": Price(
+        input="0.10", output="0.50", cache_read="0.01", cache_write="0.125", long_input_from=272_000
+    ),
+    # Google charges 1.25 times the input price for cache writes from 12 January 2027, but does
+    # not report them. So all new input counts at that rate: 5 instead of 4, and so on.
+    "google_genai:gemini-4-carbon": Price(input=5, output=20, cache_read="0.20", cache_write=5),
+    "google_genai:gemini-4-neon": Price(
+        input="3.75", output=15, cache_read="0.15", cache_write="3.75"
+    ),
+    "google_genai:gemini-4-hydrogen": Price(
+        input="1.875", output="7.50", cache_read="0.075", cache_write="1.875"
+    ),
+    # The rates from 1 January 2027. Until then Google charges half.
+    "google_genai:gemini-3.8-flash": Price(
+        input="1.50", output="7.50", cache_read="0.15", cache_write="1.50"
+    ),
+    "google_genai:gemini-3.6-flash": Price(
+        input="1.50", output="7.50", cache_read="0.15", cache_write="1.50"
+    ),
 }
 
 
@@ -50,7 +78,7 @@ class Settings(BaseSettings):
         if price is None:
             raise ValueError(
                 f"No price for {self.model}, so its spending cannot be capped. "
-                "Add it to LOOP_PRICES."
+                f"Add it to LOOP_PRICES, or use one of: {', '.join(KNOWN_PRICES)}."
             )
         return price
 

@@ -10,7 +10,7 @@ import uvicorn
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from loop_server import email
-from loop_server.agent import build_agent, make_model, make_tools
+from loop_server.agent import build_agent, make_tools
 from loop_server.api import create_app
 from loop_server.config import (
     ApiSettings,
@@ -21,6 +21,7 @@ from loop_server.config import (
 )
 from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.gmail import Gmail, login
+from loop_server.models import make_model
 from loop_server.schedules import Schedules
 from loop_server.slack import run_slack
 from loop_server.worker import Worker

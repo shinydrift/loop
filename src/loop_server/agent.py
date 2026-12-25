@@ -5,13 +5,11 @@ from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from deepagents import create_deep_agent
-from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool, tool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
-from loop_server.config import Settings
 from loop_server.db import RunQueue
 from loop_server.guard import Access, ToolGuard
 from loop_server.schedules import Schedules, schedule_tools
@@ -54,10 +52,6 @@ ACCESS: dict[str, Access] = {
     "glob": Access.ALLOW,
     "grep": Access.ALLOW,
 }
-
-
-def make_model(settings: Settings) -> BaseChatModel:
-    return init_chat_model(settings.model, max_tokens=settings.max_output_tokens)
 
 
 def build_agent(

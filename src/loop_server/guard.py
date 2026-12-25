@@ -183,10 +183,14 @@ def cost_of(usage: Mapping[str, Any], price: Price) -> Decimal:
     hour_write = details.get("ephemeral_1h_input_tokens") or 0
     write = (details.get("cache_creation") or 0) + (details.get("ephemeral_5m_input_tokens") or 0)
     fresh = usage["input_tokens"] - read - write - hour_write
-    return (
+    input_cost = (
         fresh * price.input
         + read * price.cache_read
         + write * price.cache_write
         + hour_write * price.input * 2
-        + usage["output_tokens"] * price.output
-    ) / 1_000_000
+    )
+    output_cost = usage["output_tokens"] * price.output
+    if price.long_input_from and usage["input_tokens"] > price.long_input_from:
+        input_cost *= 2
+        output_cost *= Decimal("1.5")
+    return (input_cost + output_cost) / 1_000_000

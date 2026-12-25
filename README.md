@@ -44,11 +44,37 @@ To work on the code, run the parts without containers, using
 
 ```bash
 docker compose up -d postgres
-export ANTHROPIC_API_KEY=...    # without containers, it is not read from .env
+export ANTHROPIC_API_KEY=...    # without containers, model keys are not read from .env
 uv run loop-server migrate      # again after each update
 uv run loop-server api          # in one terminal
 uv run loop-server worker       # in another; start as many as you like
 ```
+
+## Choose a model
+
+Set `LOOP_MODEL` in `.env`, and the key of its provider. Then run `docker compose up` again.
+
+| `LOOP_MODEL` | Key | Input / output, $ per million tokens |
+|---|---|---|
+| `anthropic:claude-opus-5-6` (default) | `ANTHROPIC_API_KEY` | 4 / 20 |
+| `anthropic:claude-sonnet-5-6` | `ANTHROPIC_API_KEY` | 2 / 10 |
+| `openai:gpt-6.3-astra` | `OPENAI_API_KEY` | 8 / 40 |
+| `openai:gpt-6.2-sol` | `OPENAI_API_KEY` | 2 / 10 |
+| `openai:gpt-6-luna` | `OPENAI_API_KEY` | 0.10 / 0.50 |
+| `google_genai:gemini-4-carbon` | `GOOGLE_API_KEY` | 4 / 20 |
+| `google_genai:gemini-4-neon` | `GOOGLE_API_KEY` | 3 / 15 |
+| `google_genai:gemini-4-hydrogen` | `GOOGLE_API_KEY` | 1.50 / 7.50 |
+| `google_genai:gemini-3.8-flash` | `GOOGLE_API_KEY` | 1.50 / 7.50 |
+| `google_genai:gemini-3.6-flash` | `GOOGLE_API_KEY` | 1.50 / 7.50 |
+
+- **Use a paid Google key.** On its free tier, Google uses what you send to improve its products.
+- **Prices are from December 2026** and are what the spend caps count with. For Gemini they
+  err on the high side: the Flash models cost half until January 2027, and new input to Gemini 4
+  counts at 1.25 times its price, as Google does not report cache writes. Correct a price, or
+  add a model, with `LOOP_PRICES`.
+- **You can switch at any time.** Conversations go on with the new model, which sees the earlier
+  messages but not the earlier model's private reasoning.
+- One model serves everything: Slack, the API and email.
 
 ## Connect Slack
 
