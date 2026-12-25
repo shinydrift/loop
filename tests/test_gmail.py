@@ -36,6 +36,8 @@ class FakeGmail:
         self.forgotten = 0
         self.token = "token-1"
         self.refresh_works = True
+        # Refuse calls after this many, until someone waits.
+        self.calls_left = None
 
     def add(self, text, thread="t1", labels=("INBOX",), html=False, **headers):
         number = len(self.messages) + 1
@@ -77,6 +79,11 @@ class FakeGmail:
         self.calls.append((request.method, path))
         if request.headers["Authorization"] != f"Bearer {self.token}":
             return web.json_response({}, status=401)
+        if self.calls_left == 0:
+            error = {"code": 403, "errors": [{"reason": "rateLimitExceeded"}]}
+            return web.json_response({"error": error}, status=403)
+        if self.calls_left is not None:
+            self.calls_left -= 1
         if path == "/profile":
             return web.json_response(
                 {"emailAddress": "me@example.com", "historyId": str(len(self.messages))}
@@ -89,7 +96,9 @@ class FakeGmail:
             at = int(request.query.get("pageToken", start))
             new = [m for m in self.messages[at : at + 1] if "INBOX" in m["labelIds"]]
             answer = {"historyId": str(len(self.messages))}
-            answer["history"] = [{"messagesAdded": [{"message": {"id": m["id"]}}]} for m in new]
+            answer["history"] = [
+                {"id": str(at + 1), "messagesAdded": [{"message": {"id": m["id"]}}]} for m in new
+            ]
             if at + 1 < len(self.messages):
                 answer["nextPageToken"] = str(at + 1)
             return web.json_response(answer)
@@ -244,3 +253,50 @@ def test_html_text():
 def test_nothing_here_can_send():
     source = open(gmail_module.__file__).read()
     assert "/send" not in source and "smtplib" not in source
+
+
+async def test_catching_up_keeps_what_was_read_when_gmail_limits_calls(
+    queue, fake, gmail, monkeypatch
+):
+    monkeypatch.setattr(gmail_module, "BATCH", 3)
+    monkeypatch.setattr(gmail_module, "WAITS", ())
+    watcher = EmailWatcher(queue, gmail)
+    await watcher.take_new()
+    for number in range(8):
+        fake.add(f"Question {number}", thread=f"t{number}")
+
+    async def taken():
+        async with queue.pool.connection() as conn:
+            cur = await conn.execute("select message_id from emails order by seq")
+            return [row["message_id"] for row in await cur.fetchall()]
+
+    fake.calls_left = 12
+    with pytest.raises(gmail_module.GmailError):
+        while await watcher.take_new():
+            pass
+    assert await taken() == ["m1", "m2", "m3"]
+
+    # From there on, with a wait each time Gmail asks for it.
+    waited = []
+
+    async def wait(seconds):
+        waited.append(seconds)
+        fake.calls_left = 5
+
+    monkeypatch.setattr(gmail_module, "WAITS", (5, 10))
+    monkeypatch.setattr(gmail_module.asyncio, "sleep", wait)
+    before = len(fake.calls)
+    while await watcher.take_new():
+        pass
+    assert await taken() == [f"m{number}" for number in range(1, 9)]
+    assert waited and ("GET", "/messages/m1") not in fake.calls[before:]
+
+
+async def test_an_unfinished_catch_up_does_not_forget_the_rest(gmail, fake, monkeypatch):
+    monkeypatch.setattr(gmail_module, "BATCH", 1)
+    fake.add("One")
+    fake.add("Two")
+    emails, bookmark = await gmail.new_emails("0 1000")
+    assert [email.message_id for email in emails] == ["m1"] and bookmark == "1 1000"
+    emails, bookmark = await gmail.new_emails(bookmark)
+    assert [email.message_id for email in emails] == ["m2"]

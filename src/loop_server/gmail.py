@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import html
+import logging
 import re
 import secrets
 import time
@@ -21,6 +22,8 @@ from aiohttp import web
 from loop_server.config import GmailClientSettings, GmailSettings
 from loop_server.email import Email, OwnerIsAnswering
 
+log = logging.getLogger(__name__)
+
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 LOGIN_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -31,6 +34,11 @@ SCOPES = (
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/gmail.compose",
 )
+
+# After a long pause, read this many emails at a time, so that the bookmark moves in between.
+BATCH = 20
+# Gmail limits the calls per minute, so these add up to more than one.
+WAITS = (5, 10, 20, 30)
 
 
 class GmailError(Exception):
@@ -71,7 +79,9 @@ class Gmail:
             return [], f"{(await self._call('GET', 'profile'))['historyId']} {now}"
         history_id, checked_at = bookmark.split()
         try:
-            ids, history_id = await self._added_since(history_id)
+            ids, history_id, complete = await self._added_since(history_id)
+            if not complete:
+                now = checked_at  # The date search must still find the rest.
         except GmailError as error:
             if error.status != 404:
                 raise
@@ -83,7 +93,8 @@ class Gmail:
         emails.sort(key=lambda email: email.received_at)
         return emails, f"{history_id} {now}"
 
-    async def _added_since(self, history_id: str) -> tuple[list[str], str]:
+    async def _added_since(self, history_id: str) -> tuple[list[str], str, bool]:
+        """The next emails, how far they go in the history, and whether that is all of it."""
         ids: dict[str, None] = {}
         query = {"startHistoryId": history_id, "historyTypes": "messageAdded", "labelId": "INBOX"}
         while True:
@@ -91,8 +102,10 @@ class Gmail:
             for record in page.get("history", []):
                 for added in record.get("messagesAdded", []):
                     ids[added["message"]["id"]] = None
+                if len(ids) >= BATCH:
+                    return list(ids), record["id"], False
             if "nextPageToken" not in page:
-                return list(ids), page["historyId"]
+                return list(ids), page["historyId"], True
             query["pageToken"] = page["nextPageToken"]
 
     async def _arrived_since(self, seconds: int) -> list[str]:
@@ -168,7 +181,8 @@ class Gmail:
     async def _call(
         self, method: str, path: str, query: dict[str, str] | None = None, json: Any = None
     ) -> dict[str, Any]:
-        for last_try in (False, True):
+        waits, renewed = iter(WAITS), False
+        while True:
             async with self.session.request(
                 method,
                 f"{self.api}/{path}",
@@ -176,13 +190,21 @@ class Gmail:
                 json=json,
                 headers={"Authorization": f"Bearer {await self._access_token()}"},
             ) as response:
-                if response.status == 401 and not last_try:
-                    self._token_ends = 0
-                    continue
-                if response.status >= 400:
-                    raise GmailError(response.status, await response.text())
-                return await response.json()
-        raise AssertionError("unreachable")
+                if response.status < 400:
+                    return await response.json()
+                error = GmailError(response.status, await response.text())
+            if error.status == 401 and not renewed:
+                self._token_ends, renewed = 0, True
+                continue
+            # "rateLimitExceeded" or "userRateLimitExceeded". Nothing was done, so try it again.
+            limited = error.status == 429 or (
+                error.status == 403 and "ratelimitexceeded" in str(error).lower()
+            )
+            wait = next(waits, None) if limited else None
+            if wait is None:
+                raise error
+            log.info("Gmail wants fewer calls; waiting %s seconds", wait)
+            await asyncio.sleep(wait)
 
     async def _access_token(self) -> str:
         async with self._token_lock:
