@@ -10,6 +10,7 @@ from loop_server.config import Settings
 
 # The packages would only complain at the first message, or not say which key is missing.
 KEYS = {
+    "anthropic": ("ANTHROPIC_API_KEY",),
     "openai": ("OPENAI_API_KEY",),
     "google_genai": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
 }

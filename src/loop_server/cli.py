@@ -1,4 +1,4 @@
-"""The loop-server command. Run it with --help to see its parts."""
+"""The parts of the loop-server command. supervise.py starts them."""
 
 import argparse
 import asyncio
@@ -13,6 +13,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from loop_server import email, memory
 from loop_server.agent import build_agent, make_tools
 from loop_server.api import create_app
+from loop_server.check import problem_with
 from loop_server.config import (
     ApiSettings,
     GmailClientSettings,
@@ -114,6 +115,13 @@ async def change_memory(settings: Settings, args: argparse.Namespace) -> None:
             print(f"{note.id:>5}  {note.text}  ({note.source} {note.created_at:%d %b %Y}{gone})")
 
 
+async def check_settings(parts: list[str]) -> None:
+    problems = [problem for part in parts if (problem := await problem_with(part))]
+    print("\n".join(problems) or "The settings work.")
+    if problems:
+        sys.exit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="loop-server")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -129,6 +137,8 @@ def main() -> None:
     signin = commands.add_parser("gmail-login", help="sign in to Gmail and get its token")
     signin.add_argument("--host", default="127.0.0.1")
     signin.add_argument("--port", type=int, default=8765)
+    check = commands.add_parser("check", help="try out the settings of the parts you use")
+    check.add_argument("parts", nargs="+", choices=["api", "worker", "slack", "email"])
     notes = commands.add_parser("memory", help="show, add, remove or restore what it remembers")
     notes.add_argument("change", nargs="?", choices=["add", "remove", "restore"])
     notes.add_argument("values", nargs="*", help="the notes to add, or their numbers")
@@ -149,6 +159,8 @@ def main() -> None:
         asyncio.run(report_email(Settings(), args.days))
     elif args.command == "gmail-login":
         asyncio.run(login_gmail(args.host, args.port))
+    elif args.command == "check":
+        asyncio.run(check_settings(args.parts))
     elif args.command == "memory":
         asyncio.run(change_memory(Settings(), args))
     else:

@@ -39,12 +39,23 @@ safely, send the same `Idempotency-Key` header with it.
 | `POST /runs/{id}/stop` | Stop the run |
 | `GET /runs/{id}/events` | The run log: attempts, tool calls, decisions and model costs |
 
+### Changing settings
+
+Edit `.env` and save. Within about 15 seconds, each part checks the new settings, including
+whether the services accept the keys, and restarts with them. Work that was under way carries on
+from its last saved step.
+
+- **If an edit does not work, nothing restarts.** The server goes on with the earlier settings
+  and logs the reason. To see it, run `docker compose logs --since 5m`, or test the file with
+  `docker compose run --rm worker loop-server check worker api`.
+- **If the server starts while `.env` is broken**, it waits for a fix.
+- Changes to `compose.yaml` or the code still need `docker compose up --build`.
+
 To work on the code, run the parts without containers, using
 [uv](https://docs.astral.sh/uv/):
 
 ```bash
 docker compose up -d postgres
-export ANTHROPIC_API_KEY=...    # without containers, model keys are not read from .env
 uv run loop-server migrate      # again after each update
 uv run loop-server api          # in one terminal
 uv run loop-server worker       # in another; start as many as you like
@@ -52,7 +63,7 @@ uv run loop-server worker       # in another; start as many as you like
 
 ## Choose a model
 
-Set `LOOP_MODEL` in `.env`, and the key of its provider. Then run `docker compose up` again.
+Set `LOOP_MODEL` in `.env`, and the key of its provider. The server switches by itself.
 
 | `LOOP_MODEL` | Key | Input / output, $ per million tokens |
 |---|---|---|
@@ -181,6 +192,10 @@ variables.
 | `loop-server slack` | A background service, one copy |
 
 Workers hand their runs back when the host sends `SIGTERM`.
+
+To have settings reload there too, mount a Kubernetes Secret with a `.env` file as a folder, not
+with `subPath`, and set `LOOP_CONFIG_FILE` to the file. Without that variable, the parts read
+plain environment variables and never restart by themselves.
 
 ## How it behaves
 

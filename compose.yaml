@@ -2,12 +2,15 @@
 x-server: &server
   image: loop-server
   build: .
-  env_file: .env
   environment:
+    LOOP_CONFIG_FILE: /config/.env
     LOOP_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/loop
   depends_on:
     migrate:
       condition: service_completed_successfully
+  # The whole folder, because an editor may replace .env when it saves. A mount of the file
+  # alone would go on showing the old one.
+  volumes: [".:/config:ro"]
   restart: unless-stopped
 
 services:

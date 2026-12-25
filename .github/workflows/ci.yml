@@ -25,18 +25,34 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sed 's/^LOOP_API_KEY=$/LOOP_API_KEY=only-for-this-check/' .env.example > .env
+      # The model is out of reach on purpose. A key that Anthropic refused would stop the worker.
+      - run: |
+          sed -e 's/^LOOP_API_KEY=$/LOOP_API_KEY=only-for-this-check/' \
+              -e 's/^ANTHROPIC_API_KEY=$/ANTHROPIC_API_KEY=made-up/' .env.example > .env
+          echo ANTHROPIC_BASE_URL=http://localhost:9 >> .env
       - run: docker compose up --build --detach
       - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
-      # The placeholder has no model key, so a failed attempt shows that the worker took the run.
+      # So a failed attempt shows that the worker took the run.
       - run: |
           curl --fail localhost:8000/runs -H "Authorization: Bearer only-for-this-check" \
               -H "Content-Type: application/json" -d '{"message": "hi"}'
-          for _ in $(seq 20); do
+          for _ in $(seq 40); do
             docker compose exec -T postgres psql -U postgres loop -tAc \
                 "select attempt from runs" | grep -qv '^0$' && exit 0
             sleep 1
           done
           exit 1
+      # Saving .env is enough to change the key. A broken file changes nothing.
+      - run: |
+          works() { curl --silent --fail localhost:8000/threads/$1/runs -H "Authorization: Bearer $2"; }
+          thread=00000000-0000-0000-0000-000000000000
+          sed 's/^LOOP_API_KEY=.*/LOOP_API_KEY=another-key-for-this-check/' .env > new && mv new .env
+          for _ in $(seq 40); do works $thread another-key-for-this-check && break; sleep 1; done
+          works $thread another-key-for-this-check
+          if works $thread only-for-this-check; then exit 1; fi
+          sed 's/^LOOP_API_KEY=.*/LOOP_API_KEY=short/' .env > new && mv new .env
+          for _ in $(seq 40); do docker compose logs api | grep "do not work" && break; sleep 1; done
+          docker compose logs api | grep "LOOP_API_KEY: "
+          works $thread another-key-for-this-check
       - run: docker compose ps --all && docker compose logs
         if: always()

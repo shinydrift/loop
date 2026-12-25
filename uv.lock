@@ -1086,6 +1086,7 @@ dependencies = [
     { name = "langgraph-checkpoint-postgres" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic-settings" },
+    { name = "python-dotenv" },
     { name = "slack-bolt" },
     { name = "uvicorn" },
 ]
@@ -1109,6 +1110,7 @@ requires-dist = [
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.3.0" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.11" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
+    { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "slack-bolt", specifier = ">=1.31.2" },
     { name = "uvicorn", specifier = ">=0.58.0" },
 ]
