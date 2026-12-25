@@ -11,6 +11,7 @@ from uuid import UUID
 
 from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.db import Run, clean, insert_run
@@ -74,35 +75,36 @@ class Conversations:
             )
             return cur.rowcount == 1
 
-    async def ask_for_handover(self, run: Run, tokens: int) -> bool:
-        """After a run, if its conversation has grown to this size and may go on."""
-        async with self.pool.connection() as conn, conn.transaction():
-            cur = await conn.execute(
-                """
-                select 1 from (
-                    select detail from run_events where run_id = %s and kind = 'model_call'
-                    order by id desc limit 1) last
-                where (detail->>'input_tokens')::int + (detail->>'output_tokens')::int >= %s
-                  and (%s = 'assistant'
-                       or exists (select 1 from slack_conversations where thread_id = %s))
-                """,
-                (run.id, tokens, run.agent, run.thread_id),
-            )
-            if await cur.fetchone() is None:
-                return False
-            made = await insert_run(
-                conn,
-                run.thread_id,
-                HANDOVER_REQUEST,
-                f"handover:{run.id}",
-                run.requested_by,
-                agent=run.agent,
-            )
-            if made:
-                await conn.execute(
-                    "update runs set purpose = %s where id = %s", (HANDOVER, made.id)
-                )
-            return made is not None
+    async def ask_for_handover(self, conn: AsyncConnection, run: Run, tokens: int) -> None:
+        """After a run, if its conversation has grown to this size and may go on.
+
+        Part of the caller's transaction, which holds the thread. Messages that already wait come
+        first, and the last of them asks again.
+        """
+        cur = await conn.execute(
+            """
+            select 1 from (
+                select detail from run_events where run_id = %s and kind = 'model_call'
+                order by id desc limit 1) last
+            where (detail->>'input_tokens')::int + (detail->>'output_tokens')::int >= %s
+              and not exists (select 1 from runs where thread_id = %s and finished_at is null)
+              and (%s = 'assistant'
+                   or exists (select 1 from slack_conversations where thread_id = %s))
+            """,
+            (run.id, tokens, run.thread_id, run.agent, run.thread_id),
+        )
+        if await cur.fetchone() is None:
+            return
+        made = await insert_run(
+            conn,
+            run.thread_id,
+            HANDOVER_REQUEST,
+            f"handover:{run.id}",
+            run.requested_by,
+            agent=run.agent,
+        )
+        if made:
+            await conn.execute("update runs set purpose = %s where id = %s", (HANDOVER, made.id))
 
     async def hand_over(self, run: Run, text: str) -> None:
         """Go on in a new part. Before the run counts as done, so that the next one sees it."""

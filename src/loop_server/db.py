@@ -1,5 +1,6 @@
 """The Postgres run queue. Every state change of a run or an action happens in this file."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -13,6 +14,9 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Json
 from psycopg_pool import AsyncConnectionPool
+
+# Something to do in the transaction of a state change.
+Step = Callable[[AsyncConnection], Awaitable[None]]
 
 # Any fixed number: it stops two processes from migrating at once.
 MIGRATION_LOCK = 5_066_700
@@ -273,12 +277,14 @@ class RunQueue:
             return "lost"
         return "stop" if row["stop_requested"] else "held"
 
-    async def succeed(self, run: Run, output: str) -> bool:
+    async def succeed(self, run: Run, output: str, also: Step | None = None) -> bool:
+        """Save the answer, and with it whatever "also" does, so that nothing comes in between."""
         return await self._give_up_lease(
             run,
             "status = 'succeeded', output = %s, error = null, finished_at = now()",
             (clean(output),),
             "succeeded",
+            also=also,
         )
 
     async def fail(self, run: Run, error: str) -> bool:
@@ -323,9 +329,20 @@ class RunQueue:
         )
 
     async def _give_up_lease(
-        self, run: Run, assignments: str, values: tuple, event: str, **detail: Any
+        self,
+        run: Run,
+        assignments: str,
+        values: tuple,
+        event: str,
+        also: Step | None = None,
+        **detail: Any,
     ) -> bool:
         async with self.pool.connection() as conn, conn.transaction():
+            if also:
+                # The thread before the run, in the same order as everything else locks them.
+                await conn.execute(
+                    "select 1 from threads where id = %s for update", (run.thread_id,)
+                )
             # Matching the token keeps a worker that lost its lease from changing the run.
             # Taking the row lock first makes wait() see any decision made just before it.
             cur = await conn.execute(
@@ -342,6 +359,8 @@ class RunQueue:
             if event == "stopped":
                 await self._cancel_actions(conn, run.id)
             await log_event(conn, run.id, event, **detail)
+            if also:
+                await also(conn)
             return True
 
     async def stop(self, run_id: UUID) -> Run | None:

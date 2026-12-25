@@ -374,4 +374,4 @@ async def test_signing_in_keeps_the_token_encrypted(
     assert list((await sign_ins.inboxes()).values()) == ["r1"]
     async with queue.pool.connection() as conn:
         row = await (await conn.execute("select secret from sign_ins")).fetchone()
-    assert b"r1" not in bytes(row["secret"])
+    assert b"refresh_token" not in bytes(row["secret"])

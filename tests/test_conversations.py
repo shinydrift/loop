@@ -139,6 +139,41 @@ async def test_a_failed_handover_changes_nothing(queue, settings, model, worker)
     assert (row["part"], row["handover"]) == (0, None)
 
 
+async def test_the_answer_and_its_handover_are_saved_together(queue, settings, model, worker):
+    ask = worker.conversations.ask_for_handover
+
+    async def slowly(*args):
+        await asyncio.sleep(0.5)
+        return await ask(*args)
+
+    worker.conversations.ask_for_handover = slowly
+    model.tokens = settings.conversation_tokens
+    async with serving(worker):
+        [first] = await finish(queue, await queue.enqueue("one"))
+        runs = await queue.list_thread(first.thread_id)
+    assert [run.purpose for run in runs] == [None, "handover"]
+
+
+async def test_a_handover_waits_for_messages_already_sent(queue, settings, model, worker):
+    model.tokens = settings.conversation_tokens
+    first = await queue.enqueue("one")
+    second = await queue.enqueue("two", first.thread_id)
+    async with serving(worker):
+        await finish(queue, first, second)
+    runs = await queue.list_thread(first.thread_id)
+    assert [run.purpose for run in runs] == [None, None, "handover"]
+
+
+async def test_an_answer_is_kept_if_no_handover_can_be_asked_for(queue, model, worker):
+    async def broken(conn, run, tokens):
+        await conn.execute("select * from nothing")
+
+    worker.conversations.ask_for_handover = broken
+    async with serving(worker):
+        [done] = await finish(queue, await queue.enqueue("one"))
+    assert (done.status, done.attempt) == ("succeeded", 1)
+
+
 async def test_a_new_conversation_by_asking(queue, model, worker, slack):  # noqa: F811
     async with serving(worker):
         await slack.event("UALICE", "remember the milk", "D1")

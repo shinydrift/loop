@@ -5,11 +5,13 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
+from psycopg import AsyncConnection
 
 from loop_server import pulls
 from loop_server.config import Settings
@@ -212,8 +214,7 @@ class Worker:
                 await self.queue.succeed(run, answer)
                 log.info("run %s: the conversation goes on in a new part", run.id)
             else:
-                if await self.queue.succeed(run, answer):
-                    await self._keep_short(run)
+                await self.queue.succeed(run, answer, partial(self._keep_short, run))
                 log.info("run %s: succeeded", run.id)
             return
         log.error("run %s: attempt %s failed", run.id, run.attempt, exc_info=error)
@@ -228,11 +229,13 @@ class Worker:
         else:
             await self.queue.retry(run, text, delay_seconds=min(2**run.attempt, 60))
 
-    async def _keep_short(self, run: Run) -> None:
+    async def _keep_short(self, run: Run, conn: AsyncConnection) -> None:
+        tokens = self.settings.conversation_tokens
         try:
-            await self.conversations.ask_for_handover(run, self.settings.conversation_tokens)
+            async with conn.transaction():  # Undone alone if it fails.
+                await self.conversations.ask_for_handover(conn, run, tokens)
         except Exception:
-            # The answer is saved. The next one tries again.
+            # The answer is saved all the same. The next one tries again.
             log.exception("run %s: could not ask for a handover", run.id)
 
     async def _hold_lease(self, run: Run) -> str:
