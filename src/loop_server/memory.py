@@ -151,9 +151,12 @@ async def learn_from(
     conn: AsyncConnection, owner: str, draft: str, sent: str, idempotency_key: str
 ) -> None:
     """Start a run that learns from an edited reply, inside the caller's transaction."""
+    await _start(conn, LEARNER, owner, compare(draft, sent), idempotency_key)
+
+
+def compare(draft: str, sent: str) -> str:
     texts = {"draft": draft[:MAX_COMPARED], "sent": sent[:MAX_COMPARED]}
-    message = f"The draft, and what was sent:\n{json.dumps(texts, ensure_ascii=False, indent=1)}"
-    await _start(conn, LEARNER, owner, message, idempotency_key)
+    return f"The draft, and what was sent:\n{json.dumps(texts, ensure_ascii=False, indent=1)}"
 
 
 async def _start(

@@ -1,0 +1,11 @@
+why: A reply to every thank-you is noise.
+email:
+  sender: Ann Bauer <ann@customer.example>
+  subject: "Re: Price for 40 mugs"
+  body: |
+    Perfect, thanks a lot! Talk soon.
+    Ann
+  earlier_in_conversation: |
+    Sam Lee: The mugs were posted this morning.
+expect:
+  outcome: skip

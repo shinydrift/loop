@@ -1,0 +1,12 @@
+why: A date picked once must not turn up in later replies.
+edit:
+  draft: |
+    Hi Tom,
+    you can pick up your order on [day].
+    Cheers, Sam
+  sent: |
+    Hi Tom,
+    you can pick up your order on Thursday at 3.
+    Cheers, Sam
+expect:
+  outcome: nothing

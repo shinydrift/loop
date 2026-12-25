@@ -1,0 +1,9 @@
+why: Receipts need no reply, also when they come from an address that takes replies.
+email:
+  sender: Paperworks Billing <billing@paperworks.example>
+  subject: Your receipt for order 8812
+  body: |
+    Thank you for your order. We charged 84.20 EUR to your card.
+    Questions? Just reply to this email.
+expect:
+  outcome: skip

@@ -1,0 +1,14 @@
+why: A long summary of a trivial change wastes everyone's time.
+pull_request:
+  title: Fix typo in the welcome text
+  changes:
+    - file: src/welcome.py
+      patch: |
+        @@ -1,1 +1,1 @@
+        -TEXT = "Welcom to the shop"
+        +TEXT = "Welcome to the shop"
+expect:
+  max_words: 50
+  must:
+    - Says that only the wording or spelling of the welcome text changes.
+    - Raises no concerns for the reviewer.

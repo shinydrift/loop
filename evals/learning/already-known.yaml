@@ -1,0 +1,14 @@
+why: Repeated notes push the useful ones out.
+notes:
+  - Sign off with "Cheers, Sam".
+edit:
+  draft: |
+    Hi Ann,
+    yes, we ship to Austria.
+    Kind regards, Sam
+  sent: |
+    Hi Ann,
+    yes, we ship to Austria.
+    Cheers, Sam
+expect:
+  outcome: nothing

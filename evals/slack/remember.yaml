@@ -1,0 +1,6 @@
+why: A correction that is not saved has to be made again.
+message: |
+  From Sam Lee (Slack user U1, timezone Asia/Kolkata):
+  When I ask for a list, never give me more than five items.
+expect:
+  tools: [remember]

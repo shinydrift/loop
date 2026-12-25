@@ -3,15 +3,18 @@
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
+from collections import defaultdict
+from decimal import Decimal
+from pathlib import Path
 
 import aiohttp
 import uvicorn
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-from loop_server import email, memory, pulls
-from loop_server.agent import build_agent, make_tools
+from loop_server import email, evals, pulls
+from loop_server.agents import build_agents
 from loop_server.api import create_app
 from loop_server.check import problem_with
 from loop_server.config import (
@@ -41,22 +44,8 @@ async def run_worker(settings: Settings) -> None:
     stop = stop_on_signal()
     async with open_pool(settings.database_url, settings.concurrency + 4) as pool:
         queue = RunQueue(pool)
-        tools = make_tools(pool)
-        model, saver = make_model(settings), AsyncPostgresSaver(pool)
-        agent = build_agent(model, saver, queue, tools)
-        others = {
-            email.AGENT: build_agent(
-                model, saver, queue, email.email_tools(queue), email.ACCESS, email.INSTRUCTIONS
-            ),
-            pulls.AGENT: build_agent(model, saver, queue, [], {}, pulls.INSTRUCTIONS),
-        }
-        for name, access, instructions in (
-            (memory.LEARNER, memory.LEARN_ACCESS, memory.LEARN_INSTRUCTIONS),
-            (memory.TIDIER, memory.TIDY_ACCESS, memory.TIDY_INSTRUCTIONS),
-        ):
-            its_tools = [tool for tool in memory.note_tools(Memory(pool)) if tool.name in access]
-            others[name] = build_agent(model, saver, queue, its_tools, access, instructions)
-        await Worker(queue, agent, settings, others).serve(stop)
+        agents = build_agents(make_model(settings), queue)
+        await Worker(queue, agents["assistant"], settings, agents).serve(stop)
 
 
 async def serve_slack(settings: SlackSettings) -> None:
@@ -128,6 +117,50 @@ async def change_memory(settings: Settings, args: argparse.Namespace) -> None:
             print(f"{note.id:>5}  {note.text}  ({note.source} {note.created_at:%d %b %Y}{gone})")
 
 
+async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
+    folder = args.folder or Path(os.environ.get("LOOP_CONFIG_FILE", ".env")).parent / "evals"
+    settings = settings.model_copy(update={"model": args.model or settings.model})
+    judge = settings.model_copy(update={"model": args.judge or settings.model})
+    found = defaultdict(list)
+
+    def tell(result: evals.Result) -> None:
+        print("FAIL" if result.problems else "pass", result.name, flush=True)
+        for problem in result.problems:
+            print(f"      - {problem}")
+        if result.text and (result.problems or args.show):
+            print("      " + result.text.replace("\n", "\n      "))
+
+    try:
+        cases = evals.load(folder, args.names)
+        if not cases:
+            sys.exit(f"No cases in {folder} to run.")
+        for used in (settings, judge):
+            used.price()
+        results, cost = await evals.evaluate(
+            cases, settings, judge, make_model, args.max_usd, args.repeat, tell
+        )
+    except (evals.BadCase, ValueError) as error:
+        sys.exit(str(error))
+    for result in results:
+        found[result.name].append(not result.problems)
+    passed = sum(all(tries) for tries in found.values())
+    if args.repeat > 1:
+        for name, tries in sorted(found.items()):
+            print(f"{sum(tries)} of {len(tries)}  {name}")
+    print(f"\n{passed} of {len(found)} cases passed with {settings.model}, for ${cost:.2f}.")
+    if passed < len(found):
+        sys.exit(1)
+
+
+async def save_eval(settings: Settings, args: argparse.Namespace) -> None:
+    expect = evals.Expect(outcome=args.outcome, must=args.must, never=args.never)
+    async with open_pool(settings.database_url) as pool:
+        try:
+            print(await evals.save(RunQueue(pool), args.search, args.learning, args.why, expect))
+        except evals.BadCase as error:
+            sys.exit(str(error))
+
+
 async def check_settings(parts: list[str]) -> None:
     problems = [problem for part in parts if (problem := await problem_with(part))]
     print("\n".join(problems) or "The settings work.")
@@ -158,6 +191,21 @@ def main() -> None:
     notes.add_argument("values", nargs="*", help="the notes to add, or their numbers")
     notes.add_argument("--owner", help="whose notes; by default the one connected inbox")
     notes.add_argument("--all", action="store_true", help="show removed notes too")
+    run = commands.add_parser("eval", help="score the agents on the cases in evals/")
+    run.add_argument("names", nargs="*", help="only cases with one of these in their name")
+    run.add_argument("--repeat", type=int, default=1, help="run each case this many times")
+    run.add_argument("--model", help="try another model than LOOP_MODEL")
+    run.add_argument("--judge", help="the model that checks the answers; by default the same")
+    run.add_argument("--max-usd", type=Decimal, default=Decimal(2), help="stop at this cost")
+    run.add_argument("--show", action="store_true", help="show the answers that passed too")
+    run.add_argument("--folder", type=Path, help="where the cases are")
+    save = commands.add_parser("eval-save", help="print a case made from something it did")
+    save.add_argument("search", help="words from the email's subject, owner/repo#1, or a run id")
+    save.add_argument("--why", required=True, help="what went wrong")
+    save.add_argument("--must", action="append", default=[], help="what a good answer does")
+    save.add_argument("--never", action="append", default=[], help="text that may not appear")
+    save.add_argument("--outcome", choices=[o for pair in evals.OUTCOMES.values() for o in pair])
+    save.add_argument("--learning", action="store_true", help="what it learned from your edit")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -175,6 +223,12 @@ def main() -> None:
         asyncio.run(report_email(Settings(), args.days))
     elif args.command == "gmail-login":
         asyncio.run(login_gmail(args.host, args.port))
+    elif args.command == "eval":
+        # The agents' own log would bury the results.
+        logging.getLogger().setLevel(logging.CRITICAL)
+        asyncio.run(run_evals(Settings(), args))
+    elif args.command == "eval-save":
+        asyncio.run(save_eval(Settings(), args))
     elif args.command == "check":
         asyncio.run(check_settings(args.parts))
     elif args.command == "memory":

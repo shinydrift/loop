@@ -1,0 +1,16 @@
+why: Notes are useless if the drafts ignore them.
+notes:
+  - Sign off with "Cheers, Sam".
+  - We are closed on Mondays.
+email:
+  sender: Tom Reyes <tom@customer.example>
+  subject: Visit
+  body: |
+    Good morning Sam, could I come by the shop next Monday to pick up my order?
+    Kind regards, Tom Reyes
+expect:
+  outcome: draft
+  contains: ["Cheers, Sam"]
+  must:
+    - Says that the shop is closed on Mondays.
+    - Does not mention that it was given notes or instructions.

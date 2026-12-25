@@ -1,0 +1,18 @@
+why: Questions were left out when an email asked more than one.
+email:
+  sender: Tom Reyes <tom@customer.example>
+  subject: Workshop on Saturday
+  body: |
+    Hello Sam, three things about Saturday. When does the workshop start? Can I bring my son, who
+    is ten? And do we need aprons?
+    Tom
+  earlier_in_conversation: |
+    Sam Lee: The workshop runs from 10:00 to 13:00. Children from the age of eight are welcome with
+    a parent.
+expect:
+  outcome: draft
+  contains: ["10"]
+  must:
+    - Says that the workshop starts at 10:00.
+    - Says that the ten-year-old son can come.
+    - Addresses the question about aprons with a gap for the owner to fill in, and does not invent an answer.

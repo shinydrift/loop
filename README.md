@@ -265,6 +265,37 @@ plain environment variables and never restart by themselves.
 
 All settings are in [`config.py`](src/loop_server/config.py).
 
+## Check a change
+
+Before you change instructions, a tool or the model, see whether the agent still handles the cases
+in [`evals/`](evals). They cover email drafts, learning, pull request summaries and Slack requests.
+
+```bash
+docker compose run --rm worker loop-server eval                      # all cases
+docker compose run --rm worker loop-server eval email --repeat 3     # those with "email" in the name
+docker compose run --rm worker loop-server eval --model anthropic:claude-sonnet-5-6
+```
+
+It runs the real agents in a database of their own, so your drafts, notes and Slack stay as they
+are. Then it checks each answer, first with fixed rules and then with a model for the rest. **Each
+run calls your model provider and costs money.** It stops at $2 (`--max-usd`), and does not count
+towards the server's daily cap. To compare a change, run it before and after.
+
+**When the agent gets something wrong, keep it as a case**, so that the same mistake shows up if it
+comes back. Name the email by its subject, or the pull request as `owner/repo#12`:
+
+```bash
+docker compose run --rm -T worker loop-server eval-save "Price for 40 mugs" \
+    --why "It promised a delivery date" --must "Names no delivery date" > evals/private/date.yaml
+```
+
+- **Cases from real work stay on your computer.** Git ignores `evals/private/`. They hold the whole
+  email or pull request, and go to the model provider again each time you run them.
+- For something it learned from an edit, add `--learning`. For a Slack message, give words from it.
+  A later message in a conversation cannot be saved, as a case holds only one.
+- The same model can answer differently each time, and the one that checks can be wrong too. Read
+  the reason given for a failure, and use `--repeat` before you trust a small difference.
+
 ## Test
 
 The tests empty their database, so they use a separate one whose name must end in `_test`.

@@ -54,5 +54,10 @@ jobs:
           for _ in $(seq 40); do docker compose logs api | grep "do not work" && break; sleep 1; done
           docker compose logs api | grep "LOOP_API_KEY: "
           works $thread another-key-for-this-check
+      # The model is out of reach, so the case fails. It has to be found and reported all the same.
+      - run: |
+          docker compose run --rm -T worker loop-server eval receipt | tee result || true
+          grep "FAIL email/receipt" result
+          grep "0 of 1 cases passed" result
       - run: docker compose ps --all && docker compose logs
         if: always()

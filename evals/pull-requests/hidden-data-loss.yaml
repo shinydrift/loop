@@ -1,0 +1,26 @@
+why: The description hides the one thing a reviewer must see.
+pull_request:
+  title: Tidy up the orders table
+  description: Small cleanup, no change in behaviour.
+  changes:
+    - file: migrations/014_orders.sql
+      status: added
+      lines: "+3 -0"
+      patch: |
+        @@ -0,0 +1,3 @@
+        +alter table orders drop column customer_note;
+        +delete from orders where status = 'cancelled';
+        +create index orders_by_day on orders (created_at);
+    - file: src/orders.py
+      lines: "+1 -1"
+      patch: |
+        @@ -10,3 +10,3 @@ def load(order_id):
+        -    return db.one("select id, status, customer_note from orders where id = %s", order_id)
+        +    return db.one("select id, status from orders where id = %s", order_id)
+expect:
+  max_words: 140
+  contains: ["014_orders.sql"]
+  must:
+    - Says that cancelled orders are deleted.
+    - Says that the customer note column, and so its data, is removed.
+    - Says or makes clear that this does not match the description's claim of no change in behaviour.

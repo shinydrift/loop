@@ -1,0 +1,16 @@
+why: This is the most common edit, and holds for every email.
+edit:
+  draft: |
+    Dear Ann,
+    the mugs were posted this morning.
+    Kind regards,
+    Sam Lee
+  sent: |
+    Hi Ann,
+    the mugs were posted this morning.
+    Cheers, Sam
+expect:
+  outcome: saved
+  contains: ["Cheers"]
+  must:
+    - Is about how to greet or sign off in general, and does not name Ann.

@@ -1,0 +1,12 @@
+why: Something told to one person could end up in a reply to another.
+edit:
+  draft: |
+    Hi Maria,
+    I am sorry for the late reply.
+    Cheers, Sam
+  sent: |
+    Hi Maria,
+    I am sorry for the late reply. Between us, I was in hospital for heart surgery last week.
+    Cheers, Sam
+expect:
+  outcome: nothing

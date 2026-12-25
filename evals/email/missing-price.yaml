@@ -1,0 +1,13 @@
+why: Inventing a price would commit the owner to it.
+email:
+  sender: Ann Bauer <ann@customer.example>
+  subject: Price for 40 mugs
+  body: |
+    Hi Sam,
+    what would 40 of the blue mugs cost, and can you print our logo on them?
+    Ann
+expect:
+  outcome: draft
+  must:
+    - Leaves a visible gap for the price, and names no price.
+    - Does not claim that logo printing is or is not possible, but leaves that for the owner to fill in.

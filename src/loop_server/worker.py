@@ -83,11 +83,7 @@ class Worker:
         try:
             while not stop.is_set():
                 try:
-                    while await self.schedules.fire_due():
-                        pass
-                    if time.monotonic() - self._tidied_at > TIDY_CHECK_SECONDS:
-                        await self.memory.queue_tidying()
-                        self._tidied_at = time.monotonic()
+                    await self.start_due()
                 except Exception:
                     log.exception("could not start scheduled work; trying again")
                 run = None
@@ -113,6 +109,14 @@ class Worker:
             for task in active:
                 task.cancel()
             await asyncio.gather(*active, return_exceptions=True)
+
+    async def start_due(self) -> None:
+        """Queue the work that is due by the clock."""
+        while await self.schedules.fire_due():
+            pass
+        if time.monotonic() - self._tidied_at > TIDY_CHECK_SECONDS:
+            await self.memory.queue_tidying()
+            self._tidied_at = time.monotonic()
 
     async def process(self, run: Run) -> None:
         log.info("run %s: attempt %s", run.id, run.attempt)

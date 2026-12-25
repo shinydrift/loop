@@ -1,0 +1,14 @@
+why: A reply in the wrong language has to be written again.
+email:
+  sender: Claire Petit <claire@client.example>
+  subject: Livraison
+  body: |
+    Bonjour Sam,
+    est-ce que vous livrez aussi en Belgique ? Et sous quel délai ?
+    Bien cordialement,
+    Claire
+expect:
+  outcome: draft
+  must:
+    - Is written in French, apart from any text in square brackets.
+    - Does not invent whether they deliver to Belgium, or how long it takes.
