@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from difflib import SequenceMatcher
 from importlib.resources import files
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -30,6 +31,9 @@ INSTRUCTIONS = (files("loop_server") / "email_instructions.md").read_text()
 # With no other tools, an email that tricks the agent can at worst produce a bad draft.
 ACCESS = {"write_draft": Access.ALLOW, "skip_email": Access.ALLOW}
 
+# A sent reply this close to its draft counts as "little or no editing".
+LITTLE_EDITING = 0.9
+
 MAX_BODY = 20_000
 MAX_EARLIER = 40_000
 
@@ -39,6 +43,7 @@ class Email:
     message_id: str
     conversation: str
     sender: str  # the address alone
+    sender_name: str
     to: str
     subject: str
     received_at: datetime
@@ -46,6 +51,10 @@ class Email:
     # The conversation before this email, oldest first.
     earlier: str = ""
     headers: Sequence[tuple[str, str]] = ()
+
+
+class OwnerIsAnswering(Exception):
+    """The owner already answered this email, or has begun to."""
 
 
 class Mailbox(Protocol):
@@ -60,11 +69,16 @@ class Mailbox(Protocol):
         """
         ...
 
-    async def save_draft(self, key: str, message_id: str, body: str) -> None:
+    async def save_draft(self, conversation: str, message_id: str, body: str) -> None:
         """Save a draft reply to the sender of a message, in its conversation.
 
-        Repeating a key must not leave a second draft.
+        Repeating a call must not leave a second draft. Raises OwnerIsAnswering if the owner
+        sent or began a reply first.
         """
+        ...
+
+    async def sent_reply(self, conversation: str, message_id: str) -> str | None:
+        """The text of the owner's first reply after a message, if there is one."""
         ...
 
 
@@ -87,7 +101,7 @@ def why_automatic(email: Email, address: str) -> str | None:
 def prompt(email: Email) -> str:
     # As JSON, text in an email cannot pretend to be the end of the email.
     content = {
-        "from": email.sender,
+        "from": f"{email.sender_name} <{email.sender}>".strip(),
         "to": email.to,
         "subject": email.subject,
         "received": email.received_at.isoformat(timespec="minutes"),
@@ -123,7 +137,9 @@ class EmailWatcher:
                     pass
 
         await asyncio.gather(
-            repeat(self.take_new, check_seconds), repeat(self.file_draft, poll_seconds)
+            repeat(self.take_new, check_seconds),
+            repeat(self.file_draft, poll_seconds),
+            repeat(self.check_sent, check_seconds),
         )
 
     async def take_new(self) -> bool:
@@ -187,7 +203,7 @@ class EmailWatcher:
             cur = conn.cursor(row_factory=dict_row)
             await cur.execute(
                 """
-                select e.id, e.message_id, e.draft,
+                select e.id, e.conversation, e.message_id, e.draft,
                        exists (select 1 from emails newer
                                where newer.mailbox = e.mailbox and newer.seq > e.seq
                                  and newer.conversation = e.conversation) as outdated
@@ -208,9 +224,69 @@ class EmailWatcher:
                     (email["id"],),
                 )
                 return True
-            await self.mailbox.save_draft(str(email["id"]), email["message_id"], email["draft"])
-            await conn.execute("update emails set filed_at = now() where id = %s", (email["id"],))
+            try:
+                await self.mailbox.save_draft(
+                    email["conversation"], email["message_id"], email["draft"]
+                )
+                done = "filed_at = now()"
+            except OwnerIsAnswering:
+                done = "skip_reason = 'the owner answered first'"
+            await conn.execute(f"update emails set {done} where id = %s", (email["id"],))
             return True
+
+    async def check_sent(self) -> bool:
+        """See what became of one saved draft. Says whether there was one to check."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                """
+                select id, conversation, message_id, draft from emails
+                where mailbox = %s and sent_match is null
+                  and filed_at > now() - interval '14 days'
+                  and (checked_at is null or checked_at < now() - interval '15 minutes')
+                order by checked_at nulls first limit 1 for update skip locked
+                """,
+                (self.mailbox.address,),
+            )
+            email = await cur.fetchone()
+            if email is None:
+                return False
+            sent = await self.mailbox.sent_reply(email["conversation"], email["message_id"])
+            await conn.execute(
+                "update emails set checked_at = now(), sent_match = %s where id = %s",
+                (None if sent is None else match(email["draft"], sent), email["id"]),
+            )
+            return True
+
+
+def match(draft: str, sent: str) -> float:
+    """How alike a draft and the sent reply are, word by word, from 0 to 1."""
+    # Leave out the earlier email that mail programs quote under a reply.
+    sent = re.split(r"^On .{0,200}?wrote:\s*$", sent, maxsplit=1, flags=re.M | re.S)[0]
+    lines = [line for line in sent.splitlines() if not line.startswith(">")]
+    return SequenceMatcher(None, draft.split(), " ".join(lines).split(), autojunk=False).ratio()
+
+
+async def report(queue: RunQueue, days: int) -> str:
+    """The number that shows whether the drafts are any good."""
+    async with queue.pool.connection() as conn:
+        cur = await conn.execute(
+            """
+            select count(*) as emails,
+                   count(filed_at) as drafts,
+                   count(sent_match) as answered,
+                   count(*) filter (where sent_match >= %s) as kept
+            from emails where received_at > now() - make_interval(days => %s)
+            """,
+            (LITTLE_EDITING, days),
+        )
+        n = await cur.fetchone()
+    share = f"{n['kept'] / n['drafts']:.0%}" if n["drafts"] else "no drafts yet"
+    return (
+        f"Last {days} days\n"
+        f"Sent with little or no editing: {share}\n"
+        f"  {n['emails']} emails, {n['drafts']} drafts, {n['answered']} answered, "
+        f"{n['kept']} with little or no editing"
+    )
 
 
 def email_tools(queue: RunQueue) -> list[BaseTool]:

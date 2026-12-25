@@ -65,3 +65,17 @@ class SlackSettings(Settings):
     slack_bot_token: SecretStr
     # An app-level token with connections:write: starts with "xapp-".
     slack_app_token: SecretStr
+
+
+class GmailClientSettings(BaseSettings):
+    model_config = Settings.model_config
+
+    # From the OAuth client in Google Cloud, of the type "Desktop app".
+    gmail_client_id: str = Field(min_length=1)
+    gmail_client_secret: SecretStr = Field(min_length=1)
+
+
+class GmailSettings(GmailClientSettings, Settings):
+    # "loop-server gmail-login" prints it.
+    gmail_refresh_token: SecretStr = Field(min_length=1)
+    email_check_seconds: float = 60

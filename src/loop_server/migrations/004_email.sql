@@ -23,6 +23,10 @@ create table emails (
     skip_reason  text,
     -- When the draft was put in the mailbox.
     filed_at     timestamptz,
+    -- How much of the draft was in the reply the owner sent, from 0 to 1.
+    sent_match   real,
+    -- When the mailbox was last searched for that reply.
+    checked_at   timestamptz,
     unique (mailbox, message_id)
 );
 create index emails_by_conversation on emails (mailbox, conversation, seq);

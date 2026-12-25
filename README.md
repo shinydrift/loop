@@ -82,13 +82,34 @@ server was down run once. A crash at the wrong moment can post an answer twice, 
 
 ## Email drafts
 
-[`email.py`](src/loop_server/email.py) watches an inbox and leaves a reply draft for each email
-that needs one. **It is not connected to an email service yet**, so there is no command for it.
-A service needs the two methods of `Mailbox`: read new emails, and save a draft.
+[`email.py`](src/loop_server/email.py) watches an inbox and leaves a reply draft in Gmail for
+each email that needs one. To connect your own inbox:
 
-- **It cannot send.** The agent that reads email has two tools: write a draft, or skip the
+1. Open Google Cloud's [setup for personal
+   use](https://console.cloud.google.com/auth/overview/personal), signed in to the account whose
+   mail it should read. Create a project and an OAuth client of the type "Desktop app". Personal
+   use has no app review, and its sign-in does not run out after seven days.
+2. Turn on the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com)
+   in that project.
+3. Put the client's id and secret in `.env` as `LOOP_GMAIL_CLIENT_ID` and
+   `LOOP_GMAIL_CLIENT_SECRET`.
+4. Sign in, and put the line it prints in `.env`:
+
+   ```bash
+   docker compose build
+   docker compose run --rm -p 127.0.0.1:8765:8765 email loop-server gmail-login --host 0.0.0.0
+   ```
+5. Run `docker compose --profile email up --build`. Add `--profile slack` for Slack too.
+
+To see how it does, run `docker compose run --rm email loop-server email-report`. It shows the
+share of drafts you sent with little or no editing, meaning at least 90% the same words.
+
+- **It does not send.** The agent that reads email has two tools: write a draft, or skip the
   email. Code, not the agent, picks the email a draft answers, so an email that tricks the
-  agent can at worst cause a bad draft.
+  agent can at worst cause a bad draft. Google has no permission for drafts alone, though: the
+  token in `.env` could be used to send, so guard it like a password.
+- **It replies to the sender only**, and leaves the email alone if you began a reply first.
+- **Changing your Google password ends the sign-in.** Then repeat step 4.
 - **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
   are skipped without a model call.
 - **If a newer email arrives in a conversation**, only the newest one gets a draft.

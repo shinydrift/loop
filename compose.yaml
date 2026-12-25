@@ -48,5 +48,11 @@ services:
     command: loop-server slack
     profiles: [slack]
 
+  # Needs the Gmail settings in .env: docker compose --profile email up --build
+  email:
+    <<: *server
+    command: loop-server email
+    profiles: [email]
+
 volumes:
   postgres:

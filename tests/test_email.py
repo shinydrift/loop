@@ -17,8 +17,11 @@ from loop_server.email import (
     INSTRUCTIONS,
     Email,
     EmailWatcher,
+    OwnerIsAnswering,
     email_tools,
+    match,
     prompt,
+    report,
     why_automatic,
 )
 from loop_server.worker import Worker
@@ -27,6 +30,7 @@ EMAIL = Email(
     message_id="m1",
     conversation="c1",
     sender="ann@customer.example",
+    sender_name="Ann",
     to="me@example.com",
     subject="Prices",
     received_at=datetime(2026, 12, 25, 9, tzinfo=UTC),
@@ -38,16 +42,21 @@ class FakeMailbox:
     address = "me@example.com"
 
     def __init__(self):
-        self.inbox, self.drafts, self.save_calls = [], {}, 0
+        self.inbox, self.drafts, self.sent, self.save_calls = [], {}, {}, 0
         self.fail_after_saving = False
 
     async def new_emails(self, bookmark):
         start = len(self.inbox) if bookmark is None else int(bookmark)
         return self.inbox[start:], str(len(self.inbox))
 
-    async def save_draft(self, key, message_id, body):
+    async def sent_reply(self, conversation, message_id):
+        return self.sent.get(message_id)
+
+    async def save_draft(self, conversation, message_id, body):
         self.save_calls += 1
-        self.drafts[key] = (message_id, body)
+        if message_id in self.sent:
+            raise OwnerIsAnswering
+        self.drafts[message_id] = body
         if self.fail_after_saving:
             self.fail_after_saving = False
             raise ConnectionError("lost the reply")
@@ -100,7 +109,7 @@ async def test_a_new_email_becomes_one_draft_and_old_mail_is_left_alone(
         await asyncio.sleep(0.3)
     stop.set()
     await watching
-    assert list(mailbox.drafts.values()) == [("m1", "It costs [the price].")]
+    assert mailbox.drafts == {"m1": "It costs [the price]."}
     assert mailbox.save_calls == 1
     # The agent that reads email was offered nothing else, not even a schedule.
     assert set(model.offered) == {"write_draft", "skip_email"}
@@ -138,6 +147,8 @@ async def test_a_draft_saved_just_before_a_crash_is_not_doubled(queue, mailbox, 
     await watcher.take_new()
     mailbox.inbox.append(EMAIL)
     await watcher.take_new()
+    async with queue.pool.connection() as conn:
+        await conn.execute("update emails set draft = 'Hel'")
     assert not await watcher.file_draft()  # The run is not over yet.
     await finish_with(queue, "Hello")
     mailbox.fail_after_saving = True
@@ -155,7 +166,46 @@ async def test_only_the_newest_email_of_a_conversation_gets_a_draft(queue, mailb
     await finish_with(queue, "Hello")
     while await watcher.file_draft():
         pass
-    assert [message_id for message_id, _ in mailbox.drafts.values()] == ["m2"]
+    assert list(mailbox.drafts) == ["m2"]
+
+
+async def test_no_draft_once_the_owner_answered(queue, mailbox, watcher):
+    await watcher.take_new()
+    mailbox.inbox.append(EMAIL)
+    await watcher.take_new()
+    await finish_with(queue, "Hello")
+    mailbox.sent["m1"] = "I was faster"
+    assert await watcher.file_draft()
+    assert not await watcher.file_draft()
+    assert mailbox.drafts == {}
+
+
+async def test_the_report_counts_drafts_sent_almost_as_written(queue, mailbox, watcher):
+    await watcher.take_new()
+    now = datetime.now(UTC)
+    mailbox.inbox += [
+        replace(EMAIL, message_id=f"m{i}", conversation=f"c{i}", received_at=now) for i in range(4)
+    ]
+    await watcher.take_new()
+    draft = "Thank you for asking. It costs ten euros a month, and you can stop at any time."
+    await finish_with(queue, draft)
+    while await watcher.file_draft():
+        pass
+    mailbox.sent = {
+        "m0": draft + "\n\nOn Fri, 25 Dec 2026 at 09:00, Ann <ann@customer.example>\nwrote:\n> hi",
+        "m1": draft.replace("ten", "twelve"),
+        "m2": "No, we do not sell that.",
+    }
+    while await watcher.check_sent():
+        pass
+    text = await report(queue, 7)
+    assert "editing: 50%" in text
+    assert "4 emails, 4 drafts, 3 answered, 2 with" in text
+
+
+def test_match():
+    assert match("one two", "one two") == 1
+    assert match("one two", "three four") == 0
 
 
 async def test_automatic_mail_costs_no_model_call(queue, mailbox, watcher):

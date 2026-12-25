@@ -60,7 +60,8 @@ async def kinds(queue, run):
 
 
 async def replies(worker, run):
-    state = await worker.agents["assistant"].aget_state({"configurable": {"thread_id": str(run.thread_id)}})
+    config = {"configurable": {"thread_id": str(run.thread_id)}}
+    state = await worker.agents["assistant"].aget_state(config)
     return [m.text for m in state.values["messages"] if m.type == "tool"]
 
 
@@ -208,7 +209,8 @@ async def test_a_live_run_stops_on_command_and_the_thread_goes_on(queue, setting
         assert (await queue.stop(run.id)).stop_requested
         async with asyncio.timeout(5):
             [done] = await finish(queue, run)
-        worker.agents["assistant"] = build_agent(ScriptedModel(), AsyncPostgresSaver(queue.pool), queue, [])
+        plain = build_agent(ScriptedModel(), AsyncPostgresSaver(queue.pool), queue, [])
+        worker.agents["assistant"] = plain
         [after] = await finish(queue, await queue.enqueue("still there?", run.thread_id))
     assert done.status == "stopped"
     assert (after.status, after.output) == ("succeeded", "answer 2: still there?")
