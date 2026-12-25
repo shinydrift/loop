@@ -10,5 +10,5 @@ pull_request:
 expect:
   max_words: 50
   must:
-    - Says that only the wording or spelling of the welcome text changes.
+    - Describes the corrected spelling in the welcome text, and claims no other change.
     - Raises no concerns for the reviewer.
