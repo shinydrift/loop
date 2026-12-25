@@ -31,6 +31,7 @@ from loop_server.gmail import Gmail, login
 from loop_server.memory import BadNote, Memory
 from loop_server.models import make_model
 from loop_server.roles import ROLES, Role, Roles
+from loop_server.signin import make_sign_ins
 from loop_server.slack import run_slack
 from loop_server.worker import Worker
 
@@ -47,7 +48,9 @@ async def run_worker(settings: Settings) -> None:
     async with open_pool(settings.database_url, settings.concurrency + 4) as pool:
         queue = RunQueue(pool)
         model = make_model(settings)
-        agents, custom = build_agents(model, queue), CustomBuilder(model, queue)
+        sign_ins = make_sign_ins(pool, settings)
+        agents = build_agents(model, queue, sign_ins)
+        custom = CustomBuilder(model, queue, sign_ins)
         await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)
 
 

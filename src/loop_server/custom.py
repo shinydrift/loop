@@ -43,6 +43,7 @@ TOOLS = {
     "current_time": "the date and time in any timezone",
     "remember": "save a note about the person it works for",
     "forget": "remove such a note",
+    "github": "read code, issues and pull requests on GitHub, as the person it works for",
 }
 
 INSTRUCTIONS = """You are "{name}", an agent that someone on a team set up for the job below.
@@ -92,6 +93,7 @@ class CustomAgent:
     tools: list[str]
     cron: str | None
     timezone: str
+    saved_by: str
 
     @property
     def key(self) -> str:
@@ -109,7 +111,7 @@ class CustomAgent:
 
 _SELECT = """
     select a.id, a.name, a.owner, a.next_at, a.channel, v.id as version, v.instructions, v.tools,
-           v.cron, v.timezone
+           v.cron, v.timezone, v.saved_by
     from custom_agents a join custom_agent_versions v on v.agent_id = a.id
     where a.removed_at is null
 """
@@ -274,8 +276,10 @@ class CustomAgents:
             )
             if await busy.fetchone() is None:
                 key = f"agent:{due.id}:{due.next_at.isoformat()}"
+                # For the person who approved this version. Otherwise, by changing someone's
+                # agent, an admin could use that person's access.
                 run = await insert_run(
-                    conn, uuid4(), "Scheduled run.", key, due.owner, agent=due.key
+                    conn, uuid4(), "Scheduled run.", key, due.saved_by, agent=due.key
                 )
                 await conn.execute(
                     "update runs set post_to = %s where id = %s", (due.channel, run.id)
@@ -342,7 +346,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         Args:
             name: Short and lower case, such as "release-notes". Letters, digits and dashes.
             instructions: The job, complete, as the agent knows nothing of this conversation.
-            tools: Any of "current_time", "remember" and "forget". Leave out what it does not need.
+            tools: Any of "current_time", "remember", "forget" and "github" (read code, issues and
+                pull requests, with the access of whoever uses it). Leave out what it does not need.
             cron: To run it by itself: a five-field cron expression, at most once an hour. Its
                 answers are posted in this Slack channel.
             timezone: IANA timezone the cron expression is in, such as Asia/Kolkata.

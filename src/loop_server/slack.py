@@ -25,6 +25,7 @@ from loop_server import pulls
 from loop_server.config import SlackSettings
 from loop_server.custom import CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
+from loop_server.signin import Code, SignInFailed, SignIns, make_sign_ins
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +33,12 @@ log = logging.getLogger(__name__)
 MESSAGE_CHARACTERS = 11_000
 BLOCK_CHARACTERS = 2_900
 MAX_ARGUMENT_BLOCKS = 10
+
+LEAVERS_SECONDS = 3600
+DISCONNECTED = (
+    "Your GitHub is disconnected, and I deleted the sign-in. To withdraw it at GitHub too, go to "
+    "https://github.com/settings/apps/authorizations."
+)
 
 # Slack errors worth another try. Any other means the message can never be posted.
 PASSING_ERRORS = {
@@ -53,14 +60,19 @@ def make_client(token: str, base_url: str = AsyncWebClient.BASE_URL) -> AsyncWeb
 async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Event) -> None:
     client = make_client(settings.slack_bot_token.get_secret_value())
     me = await client.auth_test()
-    app = make_app(queue, client, me["team_id"])
+    sign_ins = make_sign_ins(queue.pool, settings)
+    app = make_app(queue, client, me["team_id"], sign_ins)
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
+    leavers = asyncio.create_task(
+        forget_leavers(Members(client, me["team_id"]), sign_ins) if sign_ins else asyncio.sleep(0)
+    )
     try:
         await Delivery(queue, client, settings.github_slack_channel).serve(
             stop, settings.poll_seconds
         )
     finally:
+        leavers.cancel()
         await socket.close_async()
 
 
@@ -82,10 +94,81 @@ class Members:
         return None if outsider else user
 
 
-def make_app(queue: RunQueue, client: AsyncWebClient, team_id: str) -> AsyncApp:
+async def forget_leavers(members: Members, sign_ins: SignIns) -> None:
+    """Drop the sign-ins of people who left, as their agents may still run on a schedule."""
+    while True:
+        try:
+            for user_id in await sign_ins.people():
+                if await members.find(user_id) is None:
+                    await sign_ins.forget(user_id)
+                    log.info("forgot the sign-in of %s, who may no longer use this", user_id)
+        except Exception:
+            log.exception("could not check who left; trying again")
+        await asyncio.sleep(LEAVERS_SECONDS)
+
+
+class Connecting:
+    """Connects people's own GitHub accounts, without a model in between."""
+
+    def __init__(self, client: AsyncWebClient, sign_ins: SignIns | None) -> None:
+        self.client = client
+        self.sign_ins = sign_ins
+        self.waiting: dict[str, asyncio.Task] = {}
+
+    async def handle(self, change: str, user_id: str, place: dict[str, str]) -> None:
+        if self.sign_ins is None:
+            await self._say(place, "GitHub sign-in is not set up on this server yet.")
+            return
+        # A code asked for earlier must not connect anything after this.
+        if earlier := self.waiting.pop(user_id, None):
+            earlier.cancel()
+        if change == "disconnect":
+            had_one = await self.sign_ins.forget(user_id)
+            await self._say(place, DISCONNECTED if had_one else "Your GitHub is not connected.")
+            return
+        code = await self.sign_ins.github.begin()
+        # Others in a channel must not see the code: whoever types it in connects their account.
+        private = place if place["channel"].startswith("D") else {"channel": user_id}
+        await self._say(
+            private,
+            f"To connect your GitHub, open {code.url} and enter `{code.user_code}`. It works for "
+            f"{code.expires_in / 60:.0f} minutes. Do not share it, and only enter a code that you "
+            "asked for yourself.",
+        )
+        if private is not place:
+            await self._say(place, "I sent you a direct message to connect your GitHub.")
+        task = asyncio.create_task(self._finish(user_id, code, private))
+        self.waiting[user_id] = task
+
+    async def _finish(self, user_id: str, code: Code, private: dict[str, str]) -> None:
+        try:
+            tokens = await self.sign_ins.github.wait(code)
+            account = await self.sign_ins.github.account(tokens["access_token"])
+            await self.sign_ins.save(user_id, account, tokens)
+            text = (
+                f"Your GitHub account {account} is connected. Agents use it only when they work "
+                'for you, and only to read. To undo this, say "disconnect github".'
+            )
+        except SignInFailed as error:
+            text = str(error)
+        except Exception:
+            log.exception("could not finish a GitHub sign-in")
+            text = 'Something went wrong with the sign-in. Say "connect github" to try again.'
+        await self._say(private, text)
+
+    async def _say(self, place: dict[str, str], text: str) -> None:
+        await self.client.chat_postMessage(
+            **place, text=text, unfurl_links=False, unfurl_media=False
+        )
+
+
+def make_app(
+    queue: RunQueue, client: AsyncWebClient, team_id: str, sign_ins: SignIns | None = None
+) -> AsyncApp:
     app = AsyncApp(client=client, request_verification_enabled=False)
     members = Members(client, team_id)
     custom = CustomAgents(queue.pool)
+    connecting = Connecting(client, sign_ins)
 
     async def receive(event: dict[str, Any], thread_ts: str) -> None:
         channel, ts = event["channel"], event["ts"]
@@ -100,6 +183,9 @@ def make_app(queue: RunQueue, client: AsyncWebClient, team_id: str) -> AsyncApp:
                 return
             text = read_text(event)
             if not text:
+                return
+            if asked := re.fullmatch(r"(connect|disconnect) github[ .!]*", text, re.I):
+                await connecting.handle(asked[1].lower(), user["id"], place)
                 return
             chosen = "assistant"
             # "name: message" starts a conversation with an agent that someone made.
@@ -410,7 +496,7 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
         error = run["error"] or ""
         # Other errors can hold internal details, which belong in the log and not in a channel.
         kind, _, text = error.partition(": ")
-        reason = text if kind in ("SpendCapReached", "AgentRemoved") else ""
+        reason = text if kind in ("SpendCapReached", "AgentRemoved", "OthersAccess") else ""
         reason = reason or f"The log of run {run['run_id']} has the details."
         return [{"text": f"I could not finish this. {reason}"}]
     # "<!" starts a mention of a whole channel. The invisible space turns it into plain text.

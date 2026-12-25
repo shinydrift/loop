@@ -29,7 +29,7 @@ async def queue(database_url):
             await conn.execute(
                 "truncate runs, threads, actions, run_events, schedules, notes, emails, mailboxes, "
                 "slack_conversations, pull_requests, repositories, roles, "
-                "custom_agents, custom_agent_versions, "
+                "custom_agents, custom_agent_versions, sign_ins, "
                 "checkpoints, checkpoint_blobs, checkpoint_writes"
             )
         yield RunQueue(pool)

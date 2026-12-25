@@ -16,13 +16,14 @@ from loop_server.db import Run, RunQueue
 from loop_server.guard import RUN_KEY, SpendCapReached, SpendMeter
 from loop_server.memory import Memory, owner_of
 from loop_server.schedules import Schedules
+from loop_server.services import OthersAccess, check_private
 
 log = logging.getLogger(__name__)
 
 TIDY_CHECK_SECONDS = 600
 
 # Trying again would only hit the same limit, or hand out more steps.
-NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved)
+NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved, OthersAccess)
 
 
 async def execute(
@@ -149,6 +150,7 @@ class Worker:
             await _stop(lease)
 
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
+        await check_private(self.queue.pool, run.thread_id, run.requested_by)
         if self.build_custom and run.agent.startswith(PREFIX):
             agent = await self.build_custom(run.agent)
         else:

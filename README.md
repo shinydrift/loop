@@ -129,9 +129,9 @@ instructions, shows exactly what it will save, and saves it after you press Appr
   thread in the channel where you set it up.
 - Ask loop to list, show, change or remove agents. Everyone can see and use every agent.
 - **An agent works for the person who talks to it**, with that person's notes. On a schedule, it
-  works for the person who made it.
-- For now it has three tools at most: the time, and saving or removing notes. None can make or
-  change agents.
+  works for the person who last saved it.
+- It can get these tools: the time, saving and removing notes, and reading GitHub. None can make
+  or change agents.
 
 | Role | What it adds |
 |---|---|
@@ -150,6 +150,43 @@ docker compose run --rm worker loop-server roles                    # show them 
 Roles are checked in code, before anyone is asked to approve and again when the change is made. An
 agent stays when its owner loses their role, until an admin removes it. A new version applies to
 new conversations.
+
+## Your own GitHub access
+
+People can connect their own GitHub account, and agents then read code, issues and pull requests
+as that person. Say **connect github** to loop, open the link it sends you in a direct message, and
+enter the code. **disconnect github** undoes it.
+
+To set it up, once per server:
+
+1. [Register a GitHub App](https://github.com/settings/apps/new), or do it under your organization.
+   Turn off its webhook and turn on **Device Flow**. Give it three repository permissions, all
+   read-only: Contents, Issues and Pull requests.
+2. Install the app on the repositories that agents may read. A person's access reaches only
+   repositories that both they and the app can read.
+3. Put the app's client id in `.env`, with a new key that encrypts the sign-ins:
+
+   ```bash
+   LOOP_ENCRYPTION_KEY=<the output of: openssl rand -base64 32 | tr '+/' '-_'>
+   LOOP_GITHUB_CLIENT_ID=<the client id, not the app id>
+   ```
+
+- **An agent uses the access of the person it works for**, and nobody else's. On a schedule, that is
+  the person who last saved the agent. Someone who has not connected GitHub is told how to.
+- **Once it used your access in a conversation, only you can go on with that conversation.** In one
+  where others wrote before, it does not use your access at all. People in the channel still see
+  the answers, so ask about private code in a direct message.
+- **An agent that someone else made follows their instructions with your access** while you talk to
+  it. Ask loop to show you an agent before you use it.
+- **It can only read.** The tools run on GitHub's own [MCP
+  server](https://github.com/github/github-mcp-server), and only those listed in
+  [`github_tools.json`](src/loop_server/github_tools.json) can be used.
+- **Sign-ins are encrypted in the database**, and the key is only in `.env`. Keep a copy of the key
+  somewhere safe: without it, everyone has to connect again. To change it, put the new key in front
+  of the old one with a comma between them, and remove the old one after six months.
+- When someone leaves the Slack workspace, their sign-in is deleted within an hour.
+- The model never sees a code or a token. What an agent reads goes to the model provider, and is
+  kept in the database like the rest of the conversation.
 
 ## Email drafts
 

@@ -4,7 +4,8 @@ import re
 from decimal import Decimal
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from cryptography.fernet import Fernet
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -74,6 +75,29 @@ class Settings(BaseSettings):
     max_attempts: int = Field(default=5, ge=1)
     # Graph steps allowed in one attempt, so a looping agent stops.
     max_steps: int = Field(default=200, ge=1)
+
+    # For people's own sign-ins. The key encrypts them. To change it, put the new key in front of
+    # the old one, with a comma between them.
+    encryption_key: SecretStr = SecretStr("")
+    # From the GitHub App that people sign in to.
+    github_client_id: str = ""
+
+    @field_validator("encryption_key")
+    @classmethod
+    def check_key(cls, value: SecretStr) -> SecretStr:
+        try:
+            for part in value.get_secret_value().split(",") if value.get_secret_value() else []:
+                Fernet(part.strip())
+        except ValueError:
+            raise ValueError("This is not a key. The README says how to make one.") from None
+        return value
+
+    @field_validator("github_client_id")
+    @classmethod
+    def needs_key(cls, value: str, info: ValidationInfo) -> str:
+        if value and "encryption_key" in info.data and not info.data["encryption_key"]:
+            raise ValueError("Set LOOP_ENCRYPTION_KEY too, to encrypt the sign-ins.")
+        return value
 
     def price(self) -> Price:
         price = {**KNOWN_PRICES, **self.prices}.get(self.model)
