@@ -23,6 +23,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from loop_server import pulls
 from loop_server.config import SlackSettings
+from loop_server.custom import CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 
 log = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ class Members:
 def make_app(queue: RunQueue, client: AsyncWebClient, team_id: str) -> AsyncApp:
     app = AsyncApp(client=client, request_verification_enabled=False)
     members = Members(client, team_id)
+    custom = CustomAgents(queue.pool)
 
     async def receive(event: dict[str, Any], thread_ts: str) -> None:
         channel, ts = event["channel"], event["ts"]
@@ -99,7 +101,13 @@ def make_app(queue: RunQueue, client: AsyncWebClient, team_id: str) -> AsyncApp:
             text = read_text(event)
             if not text:
                 return
-            thread_id, agent = await conversation(queue, channel, thread_ts)
+            chosen = "assistant"
+            # "name: message" starts a conversation with an agent that someone made.
+            if not event.get("thread_ts") and (parts := addressed(text)):
+                if found := await custom.named(parts[0]):
+                    chosen, text, thread_ts = found.key, parts[1], ts
+                    place["thread_ts"] = ts
+            thread_id, agent = await conversation(queue, channel, thread_ts, chosen)
             if text.lower().strip(" .!") == "stop":
                 if not await queue.stop_thread(thread_id):
                     await client.chat_postMessage(**place, text="Nothing is running here.")
@@ -195,7 +203,9 @@ async def acknowledge(client: AsyncWebClient, channel: str, ts: str) -> None:
         log.debug("could not add a reaction", exc_info=True)
 
 
-async def conversation(queue: RunQueue, channel: str, thread_ts: str) -> tuple[UUID, str]:
+async def conversation(
+    queue: RunQueue, channel: str, thread_ts: str, agent: str = "assistant"
+) -> tuple[UUID, str]:
     """The thread and agent for a Slack conversation, made on first use."""
     find = "select thread_id, agent from slack_conversations where channel = %s and thread_ts = %s"
     async with queue.pool.connection() as conn:
@@ -205,8 +215,9 @@ async def conversation(queue: RunQueue, channel: str, thread_ts: str) -> tuple[U
             async with conn.transaction():
                 await conn.execute("insert into threads (id) values (%s)", (thread_id,))
                 cur = await conn.execute(
-                    "insert into slack_conversations values (%s, %s, %s) on conflict do nothing",
-                    (thread_id, channel, thread_ts),
+                    "insert into slack_conversations values (%s, %s, %s, %s) "
+                    "on conflict do nothing",
+                    (thread_id, channel, thread_ts, agent),
                 )
                 if cur.rowcount == 0:
                     await conn.execute("delete from threads where id = %s", (thread_id,))
@@ -231,6 +242,7 @@ class Delivery:
                 while (
                     await self.announce_action()
                     or await self.deliver_run()
+                    or await self.post_scheduled()
                     or await self.post_pull_request()
                 ):
                     pass
@@ -268,6 +280,51 @@ class Delivery:
             """,
             "update runs set delivered_at = now() where id = %s",
             result_messages,
+        )
+
+    async def post_scheduled(self) -> bool:
+        """Post what an agent did by itself, as the start of a conversation with it."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                """
+                select r.id as run_id, r.thread_id, r.agent, r.status, r.output, r.error, r.post_to,
+                       a.name
+                from runs r join custom_agent_versions v on r.agent = 'custom:' || v.id
+                            join custom_agents a on a.id = v.agent_id
+                where r.post_to is not null and r.finished_at is not null
+                  and r.delivered_at is null
+                order by r.finished_at limit 1 for update of r skip locked
+                """
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            first, *rest = result_messages(row)
+            text = first.get("markdown_text") or first["text"]
+            place = {"channel": row["post_to"], "unfurl_links": False, "unfurl_media": False}
+            try:
+                sent = await self.client.chat_postMessage(
+                    **place, markdown_text=f"**{row['name']}**\n\n{text}"
+                )
+                for message in rest:
+                    await self.client.chat_postMessage(**place, **message, thread_ts=sent["ts"])
+            except SlackApiError as error:
+                reason = error.response["error"]
+                if reason in PASSING_ERRORS:
+                    raise
+                log.error("Slack refused the answer of run %s: %s", row["run_id"], reason)
+                await log_event(conn, row["run_id"], "slack_refused", error=reason)
+            else:
+                await self._begin_conversation(conn, row, sent)
+            await conn.execute(
+                "update runs set delivered_at = now() where id = %s", (row["run_id"],)
+            )
+            return True
+
+    async def _begin_conversation(self, conn, row: dict[str, Any], sent: Any) -> None:
+        await conn.execute(
+            "insert into slack_conversations values (%s, %s, %s, %s) on conflict do nothing",
+            (row["thread_id"], sent["channel"], sent["ts"], row["agent"]),
         )
 
     async def post_pull_request(self) -> bool:
@@ -315,10 +372,7 @@ class Delivery:
             await conn.execute(
                 "update runs set delivered_at = now() where id = %s", (row["run_id"],)
             )
-            await conn.execute(
-                "insert into slack_conversations values (%s, %s, %s, %s) on conflict do nothing",
-                (row["thread_id"], sent["channel"], sent["ts"], row["agent"]),
-            )
+            await self._begin_conversation(conn, row, sent)
             return True
 
     async def _post_next(
@@ -355,7 +409,8 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
     if run["status"] == "failed":
         error = run["error"] or ""
         # Other errors can hold internal details, which belong in the log and not in a channel.
-        reason = error.partition(": ")[2] if error.startswith("SpendCapReached: ") else ""
+        kind, _, text = error.partition(": ")
+        reason = text if kind in ("SpendCapReached", "AgentRemoved") else ""
         reason = reason or f"The log of run {run['run_id']} has the details."
         return [{"text": f"I could not finish this. {reason}"}]
     # "<!" starts a mention of a whole channel. The invisible space turns it into plain text.

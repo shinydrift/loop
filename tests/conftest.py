@@ -28,7 +28,8 @@ async def queue(database_url):
         async with pool.connection() as conn:
             await conn.execute(
                 "truncate runs, threads, actions, run_events, schedules, notes, emails, mailboxes, "
-                "slack_conversations, pull_requests, repositories, "
+                "slack_conversations, pull_requests, repositories, roles, "
+                "custom_agents, custom_agent_versions, "
                 "checkpoints, checkpoint_blobs, checkpoint_writes"
             )
         yield RunQueue(pool)

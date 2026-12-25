@@ -1,6 +1,6 @@
 """Guardrails that hold whatever the model says: tool access, approvals and spend caps."""
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from decimal import Decimal
 from enum import Enum
 from typing import Any
@@ -34,13 +34,20 @@ class Access(Enum):
     ASK = "ask"
 
 
+# Says why a call should not even be put to a person, or None.
+Refusal = Callable[[UUID, str, dict[str, Any]], Awaitable[str | None]]
+
+
 class ToolGuard(AgentMiddleware):
     """Blocks every tool that is not listed, and holds the ones that need approval."""
 
-    def __init__(self, queue: RunQueue, access: Mapping[str, Access]) -> None:
+    def __init__(
+        self, queue: RunQueue, access: Mapping[str, Access], refusal: Refusal | None = None
+    ) -> None:
         super().__init__()
         self.queue = queue
         self.access = access
+        self.refusal = refusal
 
     async def awrap_model_call(self, request, handler):
         # Hiding a tool only saves the model a wasted call. awrap_tool_call does the blocking.
@@ -64,6 +71,11 @@ class ToolGuard(AgentMiddleware):
 
     async def _ask(self, run_id: UUID, request, handler) -> ToolMessage:
         call = request.tool_call
+        # Not for one that was asked already: its answer stands.
+        if self.refusal and not await self.queue.was_proposed(run_id, call["id"]):
+            if reason := await self.refusal(run_id, call["name"], call["args"]):
+                await self.queue.log(run_id, "tool_refused", tool=call["name"], reason=reason)
+                return _reply(call, f"Not done: {reason}", error=True)
         action = await self.queue.propose_action(run_id, call["id"], call["name"], call["args"])
         if (action.tool, action.args) != (call["name"], call["args"]):
             return _reply(call, "Not done: this call reused the id of another one.", error=True)

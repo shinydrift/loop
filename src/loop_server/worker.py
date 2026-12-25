@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
@@ -11,6 +11,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from loop_server import pulls
 from loop_server.config import Settings
+from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
 from loop_server.db import Run, RunQueue
 from loop_server.guard import RUN_KEY, SpendCapReached, SpendMeter
 from loop_server.memory import Memory, owner_of
@@ -21,7 +22,7 @@ log = logging.getLogger(__name__)
 TIDY_CHECK_SECONDS = 600
 
 # Trying again would only hit the same limit, or hand out more steps.
-NOT_RETRIED = (GraphRecursionError, SpendCapReached)
+NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved)
 
 
 async def execute(
@@ -67,12 +68,15 @@ class Worker:
         agent: CompiledStateGraph,
         settings: Settings,
         others: Mapping[str, CompiledStateGraph] | None = None,
+        build_custom: Callable[[str], Awaitable[CompiledStateGraph]] | None = None,
     ) -> None:
         self.queue = queue
         self.agents = {"assistant": agent, **(others or {})}
+        self.build_custom = build_custom
         self.settings = settings
         self.price = settings.price()
         self.schedules = Schedules(queue.pool)
+        self.custom = CustomAgents(queue.pool)
         self.memory = Memory(queue.pool)
         self._tidied_at = float("-inf")
 
@@ -112,7 +116,7 @@ class Worker:
 
     async def start_due(self) -> None:
         """Queue the work that is due by the clock."""
-        while await self.schedules.fire_due():
+        while await self.schedules.fire_due() or await self.custom.fire_due():
             pass
         if time.monotonic() - self._tidied_at > TIDY_CHECK_SECONDS:
             await self.memory.queue_tidying()
@@ -121,12 +125,7 @@ class Worker:
     async def process(self, run: Run) -> None:
         log.info("run %s: attempt %s", run.id, run.attempt)
         meter = SpendMeter(self.queue, self.settings, self.price, run.id)
-        # A run whose agent is missing fails. It must not reach the general one, which has
-        # more tools.
-        agent = self.agents.get(run.agent)
-        # Notes are private to a person. A pull request could talk its agent into repeating them.
-        memory = None if run.agent == pulls.AGENT else self.memory
-        work = asyncio.create_task(execute(agent, run, self.settings.max_steps, meter, memory))
+        work = asyncio.create_task(self._execute(run, meter))
         lease = asyncio.create_task(self._hold_lease(run))
         try:
             await asyncio.wait({work, lease}, return_when=asyncio.FIRST_COMPLETED)
@@ -148,6 +147,17 @@ class Worker:
         finally:
             await _stop(work)
             await _stop(lease)
+
+    async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
+        if self.build_custom and run.agent.startswith(PREFIX):
+            agent = await self.build_custom(run.agent)
+        else:
+            # A run whose agent is missing fails. It must not reach the general one, which has
+            # more tools.
+            agent = self.agents.get(run.agent)
+        # Notes are private to a person. A pull request could talk its agent into repeating them.
+        memory = None if run.agent == pulls.AGENT else self.memory
+        return await execute(agent, run, self.settings.max_steps, meter, memory)
 
     async def _record(self, run: Run, work: asyncio.Task) -> None:
         error = work.exception()

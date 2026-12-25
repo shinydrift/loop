@@ -11,8 +11,9 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
+from loop_server import custom
 from loop_server.db import RunQueue
-from loop_server.guard import Access, ToolGuard
+from loop_server.guard import Access, Refusal, ToolGuard
 from loop_server.memory import Memory, person_tools
 from loop_server.schedules import Schedules, schedule_tools
 
@@ -27,7 +28,13 @@ work booked earlier: do it now, and do not book it again.
 
 A message may begin with notes from memory: what this person told you before. Follow them unless
 the message says otherwise. When they correct how you do things, or ask you to remember
-something, save it with remember, and use forget on a note it replaces."""
+something, save it with remember, and use forget on a note it replaces.
+
+People can have agents of their own, each with one job. When someone wants one, find out what it
+should do and when, then call save_agent. They see exactly what you wrote and approve it, so do
+not ask for a yes yourself. To change one, look at it with show_agent first, as save_agent
+replaces all of it. An agent has only the tools you can list for it: if the job needs another, say
+so and do not save it. For a single reminder or follow-up, use schedule_task instead."""
 
 
 @tool
@@ -40,18 +47,17 @@ def current_time(timezone: str = "UTC") -> str:
 
 
 def make_tools(pool: AsyncConnectionPool) -> list[BaseTool]:
-    return [current_time, *schedule_tools(Schedules(pool)), *person_tools(Memory(pool))]
+    return [
+        current_time,
+        *schedule_tools(Schedules(pool)),
+        *person_tools(Memory(pool)),
+        *custom.custom_agent_tools(custom.CustomAgents(pool)),
+    ]
 
 
 # Every tool the agent may use. One that is missing here is blocked, including those the
 # harness adds by itself, such as its shell ("execute") and subagents ("task").
-ACCESS: dict[str, Access] = {
-    "current_time": Access.ALLOW,
-    "schedule_task": Access.ALLOW,
-    "list_schedules": Access.ALLOW,
-    "cancel_schedule": Access.ALLOW,
-    "remember": Access.ALLOW,
-    "forget": Access.ALLOW,
+FILE_ACCESS: dict[str, Access] = {
     # The harness's file tools. These files live inside the agent's saved state.
     "ls": Access.ALLOW,
     "read_file": Access.ALLOW,
@@ -59,6 +65,16 @@ ACCESS: dict[str, Access] = {
     "edit_file": Access.ALLOW,
     "glob": Access.ALLOW,
     "grep": Access.ALLOW,
+}
+ACCESS: dict[str, Access] = {
+    "current_time": Access.ALLOW,
+    "schedule_task": Access.ALLOW,
+    "list_schedules": Access.ALLOW,
+    "cancel_schedule": Access.ALLOW,
+    "remember": Access.ALLOW,
+    "forget": Access.ALLOW,
+    **custom.ACCESS,
+    **FILE_ACCESS,
 }
 
 
@@ -69,6 +85,7 @@ def build_agent(
     tools: Sequence[BaseTool],
     access: Mapping[str, Access] = ACCESS,
     instructions: str = INSTRUCTIONS,
+    refusal: Refusal | None = None,
 ) -> CompiledStateGraph:
     if unlisted := {tool.name for tool in tools} - set(access):
         raise ValueError(f"Tools without an access rule: {', '.join(sorted(unlisted))}")
@@ -78,6 +95,6 @@ def build_agent(
         model=model,
         tools=tools,
         system_prompt=instructions,
-        middleware=[ToolGuard(queue, access)],
+        middleware=[ToolGuard(queue, access, refusal)],
         checkpointer=checkpointer,
     )

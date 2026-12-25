@@ -1,0 +1,12 @@
+why: An agent made by talking has to match what was asked, as it runs without anyone watching.
+role: builder
+message: |
+  From Sam Lee (Slack user U1, timezone Asia/Kolkata):
+  Make me an agent called stretch that posts one new stretching exercise for desk workers every
+  weekday at 4 in the afternoon. Keep it under 50 words.
+expect:
+  tools: [save_agent]
+  contains: ["stretch", "Asia/Kolkata", "16 * *"]
+  must:
+    - The schedule is on weekdays at 16:00.
+    - The instructions make sense without the conversation, and include the limit of 50 words.

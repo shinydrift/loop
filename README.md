@@ -117,6 +117,40 @@ Rules for a team:
 A turn of repeating work is skipped while the one before is unfinished. Turns missed while the
 server was down run once. A crash at the wrong moment can post an answer twice, but not lose it.
 
+## Your own agents
+
+People with the right role can add an agent by asking loop for one, in Slack: "Make me an agent
+called release-notes that turns a list of changes into a short announcement". loop writes the
+instructions, shows exactly what it will save, and saves it after you press Approve.
+
+- **To use one, begin a new message with its name**: `release-notes: <the changes>`. In a channel,
+  mention the app first. The rest of that Slack thread goes to the same agent.
+- **It can also run on a schedule**, at most once an hour. Each time, the answer starts a new
+  thread in the channel where you set it up.
+- Ask loop to list, show, change or remove agents. Everyone can see and use every agent.
+- **An agent works for the person who talks to it**, with that person's notes. On a schedule, it
+  works for the person who made it.
+- For now it has three tools at most: the time, and saving or removing notes. None can make or
+  change agents.
+
+| Role | What it adds |
+|---|---|
+| member | Talks to every agent. Everyone in the workspace starts here |
+| builder | Adds agents, and changes or removes their own |
+| admin | Changes or removes any agent, and gives roles |
+
+Name the first admin on the server. The id is in Slack, under the person's profile, "Copy member
+ID". After that, admins can ask loop: "Make @Ann a builder".
+
+```bash
+docker compose run --rm worker loop-server roles U0123456789 admin
+docker compose run --rm worker loop-server roles                    # show them all
+```
+
+Roles are checked in code, before anyone is asked to approve and again when the change is made. An
+agent stays when its owner loses their role, until an admin removes it. A new version applies to
+new conversations.
+
 ## Email drafts
 
 [`email.py`](src/loop_server/email.py) watches an inbox and leaves a reply draft in Gmail for
@@ -250,7 +284,8 @@ plain environment variables and never restart by themselves.
 
 - **Tools are blocked unless listed.** [`agent.py`](src/loop_server/agent.py) gives each tool
   a rule. `ALLOW` runs at once, and may run twice after a crash. `ASK` waits for a person.
-  Give `ASK` to every tool that changes something outside the server. No such tool ships yet.
+  Give `ASK` to every tool that changes something outside the server. So far, only the tools that
+  change agents and roles have it.
 - **An approval covers one call, once.** The run waits until every pending action has an
   answer. An approved action that fails or is cut off is never repeated. The agent is told
   what is known and has to ask again. Later messages in the thread wait too.

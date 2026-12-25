@@ -31,6 +31,7 @@ from loop_server.config import Settings
 from loop_server.db import Run, RunQueue, insert_run, migrate, open_pool
 from loop_server.guard import SpendMeter
 from loop_server.memory import Memory
+from loop_server.roles import Role, Roles
 from loop_server.worker import Worker
 
 DATABASE = "loop_eval"
@@ -112,6 +113,7 @@ class Case(Part):
     message: str | None = None
     notes: list[str] = []
     learned_notes: list[str] = []
+    role: Role = "member"
     # What the agent did when the case was saved. Only for the reader.
     got: str | None = None
     expect: Expect
@@ -223,8 +225,10 @@ class Evaluation:
         try:
             run, before = await self._start(case)
             while (run := await self.queue.get(run.id)).finished_at is None:
+                if run.status == "waiting":
+                    break  # For a person's yes. What it wants to do is the result.
                 await asyncio.sleep(0.2)
-            if run.status != "succeeded":
+            if run.status not in ("succeeded", "waiting"):
                 result.problems = [f"The run ended as {run.status}. {run.error or ''}".strip()]
                 return result
             outcome = await self._outcome(case, run, before)
@@ -242,11 +246,17 @@ class Evaluation:
         for source, texts in (("told", case.notes), ("learned", case.learned_notes)):
             for text in texts:
                 await self.notes.add(owner, text, source)
+        await Roles(self.queue.pool).give(owner, case.role, "eval")
         before = {note.text for note in await self.notes.notes(owner)}
         async with self.queue.pool.connection() as conn, conn.transaction():
             run = await insert_run(
                 conn, uuid4(), message_for(case), requested_by=owner, agent=case.agent
             )
+            if case.message:
+                # As if it came from Slack, which some tools need.
+                await conn.execute(
+                    "insert into slack_conversations values (%s, 'C0', %s)", (run.thread_id, owner)
+                )
             if case.email:
                 await conn.execute("insert into mailboxes values (%s, '')", (owner,))
                 await conn.execute(
@@ -268,6 +278,14 @@ class Evaluation:
                 "select draft, skip_reason from emails where run_id = %s", (run.id,)
             )
             answer = await cur.fetchone()
+            cur = await conn.execute(
+                "select tool, args from actions where run_id = %s and status = 'pending'",
+                (run.id,),
+            )
+            asked = await cur.fetchall()
+        if asked:
+            text = json.dumps([dict(call) for call in asked], ensure_ascii=False, indent=1)
+            return Outcome(None, text, [*tools, *(call["tool"] for call in asked)])
         if case.edit:
             notes = [note.text for note in await self.notes.notes(run.requested_by)]
             new = [text for text in notes if text not in before]

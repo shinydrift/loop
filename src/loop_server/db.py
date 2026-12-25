@@ -47,6 +47,7 @@ class Run:
     schedule_id: UUID | None
     delivered_at: datetime | None
     agent: str
+    post_to: str | None
 
 
 @dataclass(frozen=True)
@@ -377,6 +378,14 @@ class RunQueue:
             "where run_id = %s and status in ('pending', 'approved')",
             (run_id,),
         )
+
+    async def was_proposed(self, run_id: UUID, tool_call_id: str) -> bool:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select 1 from actions where run_id = %s and tool_call_id = %s",
+                (run_id, tool_call_id),
+            )
+            return await cur.fetchone() is not None
 
     async def propose_action(
         self, run_id: UUID, tool_call_id: str, tool: str, args: dict

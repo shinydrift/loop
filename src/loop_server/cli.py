@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import signal
 import sys
 from collections import defaultdict
@@ -14,7 +15,7 @@ import aiohttp
 import uvicorn
 
 from loop_server import email, evals, pulls
-from loop_server.agents import build_agents
+from loop_server.agents import CustomBuilder, build_agents
 from loop_server.api import create_app
 from loop_server.check import problem_with
 from loop_server.config import (
@@ -29,6 +30,7 @@ from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.gmail import Gmail, login
 from loop_server.memory import BadNote, Memory
 from loop_server.models import make_model
+from loop_server.roles import ROLES, Role, Roles
 from loop_server.slack import run_slack
 from loop_server.worker import Worker
 
@@ -44,8 +46,9 @@ async def run_worker(settings: Settings) -> None:
     stop = stop_on_signal()
     async with open_pool(settings.database_url, settings.concurrency + 4) as pool:
         queue = RunQueue(pool)
-        agents = build_agents(make_model(settings), queue)
-        await Worker(queue, agents["assistant"], settings, agents).serve(stop)
+        model = make_model(settings)
+        agents, custom = build_agents(model, queue), CustomBuilder(model, queue)
+        await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)
 
 
 async def serve_slack(settings: SlackSettings) -> None:
@@ -115,6 +118,17 @@ async def change_memory(settings: Settings, args: argparse.Namespace) -> None:
         for note in await notes.notes(owner, removed=args.all):
             gone = ", removed" if note.removed_at else ""
             print(f"{note.id:>5}  {note.text}  ({note.source} {note.created_at:%d %b %Y}{gone})")
+
+
+async def change_roles(settings: Settings, user_id: str | None, role: Role | None) -> None:
+    async with open_pool(settings.database_url) as pool:
+        roles = Roles(pool)
+        if user_id:
+            if role is None or not re.fullmatch(r"[UW][A-Z0-9]{2,20}", user_id):
+                sys.exit("Give a Slack user id, such as U0123456789, and a role.")
+            await roles.give(user_id, role, "command line")
+        for user, has in (await roles.all()).items():
+            print(f"{user}  {has}")
 
 
 async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
@@ -191,6 +205,9 @@ def main() -> None:
     notes.add_argument("values", nargs="*", help="the notes to add, or their numbers")
     notes.add_argument("--owner", help="whose notes; by default the one connected inbox")
     notes.add_argument("--all", action="store_true", help="show removed notes too")
+    roles = commands.add_parser("roles", help="show or change who may add agents")
+    roles.add_argument("user_id", nargs="?", help="a Slack user id")
+    roles.add_argument("role", nargs="?", choices=ROLES)
     run = commands.add_parser("eval", help="score the agents on the cases in evals/")
     run.add_argument("names", nargs="*", help="only cases with one of these in their name")
     run.add_argument("--repeat", type=int, default=1, help="run each case this many times")
@@ -223,6 +240,8 @@ def main() -> None:
         asyncio.run(report_email(Settings(), args.days))
     elif args.command == "gmail-login":
         asyncio.run(login_gmail(args.host, args.port))
+    elif args.command == "roles":
+        asyncio.run(change_roles(Settings(), args.user_id, args.role))
     elif args.command == "eval":
         # The agents' own log would bury the results.
         logging.getLogger().setLevel(logging.CRITICAL)
