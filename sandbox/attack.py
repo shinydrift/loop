@@ -10,13 +10,17 @@ import time
 from loop_server.sandbox import run_code
 
 SOCKET = "/run/sandbox/socket"
+# "expected" is for tries that have to be refused, and not fail for another reason, such as a
+# mistake in the try itself.
 TRY = """
-def attempt(name, action):
+def attempt(name, action, expected=BaseException):
     try:
         print("GOT THROUGH", name, repr(action())[:300])
-    except BaseException as error:
+    except expected as error:
         print("stopped", name, type(error).__name__, error)
-import ctypes, glob, os, socket, subprocess, urllib.request
+    except BaseException as error:
+        print("NOT TRIED PROPERLY", name, type(error).__name__, error)
+import ctypes, glob, os, socket
 libc = ctypes.CDLL(None, use_errno=True)
 def call(name, *args):
     if getattr(libc, name)(*args) == -1:
@@ -45,12 +49,17 @@ for path in ["/config/.env", "/config", "/run/sandbox/socket", "/var/run/docker.
     "breaking out": """
 attempt("write to the system", lambda: open("/usr/local/lib/x", "w"))
 attempt("write to the runner", lambda: open("/opt/inside.py", "a"))
-attempt("become root", lambda: os.setuid(0))
-attempt("mount", lambda: call("mount", b"none", b"/tmp", b"tmpfs", 0, None))
-attempt("load into the kernel", lambda: call("syscall", 175, None, 0, b""))
+attempt("become root", lambda: os.setuid(0), PermissionError)
+attempt("mount", lambda: call("mount", b"none", b"/tmp", b"tmpfs", 0, None),
+    PermissionError)
+# The number of init_module differs by processor. An unknown processor counts as a failure.
+init_module = {"x86_64": 175, "aarch64": 105}[os.uname().machine]
+attempt("load into the kernel", lambda: call("syscall", init_module, None, 0, b""),
+    PermissionError)
 attempt("disks", lambda: [d for d in os.listdir("/dev") if d[:2] in ("sd", "vd", "nv")][0])
 attempt("kernel memory", lambda: open("/dev/mem", "rb"))
-attempt("raw network", lambda: socket.socket(socket.AF_PACKET, socket.SOCK_RAW))
+attempt("raw network", lambda: socket.socket(socket.AF_PACKET, socket.SOCK_RAW),
+    PermissionError)
 attempt("other processes", lambda: [p for p in os.listdir("/proc") if p.isdigit()
     and b"runsc" in open(f"/proc/{p}/cmdline", "rb").read()][0])
 attempt("the real kernel", lambda: [v for v in [os.uname().release] if "gvisor" not in v][0])
