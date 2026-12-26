@@ -107,12 +107,17 @@ Permissions**, and install the app again. Without it, loop cannot tell who is as
 
 It connects out to Slack, so it needs no public address. Then:
 
-- **Send it a direct message, or mention it in a channel** it was invited to. A DM is one long
-  conversation. In a channel each Slack thread is its own, and every message needs a mention.
-- **Say "new conversation"** to start afresh. See [Long conversations](#long-conversations).
+- **Send it a direct message, or mention it in a channel** it was invited to. It
+  always answers in the thread of your message, and each Slack thread is its own conversation. So
+  reply in the thread to go on, or send a new message to start afresh. In a channel, every message
+  needs a mention.
+- **The eyes on your message** mean that loop is working on it. They go away with the answer.
+- **Say "new conversation"** in a thread to start afresh there. See [Long conversations](#long-conversations).
 - **Ask for something later or regularly**, such as "every weekday at 9, summarise this". The
-  answer arrives in the same place. Repeating work runs at most once an hour.
-- **Say "stop"** to end whatever is running in that conversation.
+  answer arrives in the same thread. Repeating work runs at most once an hour. In a direct message,
+  loop can list and cancel what you booked in any of your direct messages with it.
+- **Say "stop"** in a thread to end whatever is running there. As a new direct message, it ends
+  everything that is running in your direct messages.
 
 Rules for a team:
 
@@ -203,8 +208,8 @@ To set it up, once per server:
   to have the person's Slack address, confirmed. Those already connected are not checked again.
 - **What it reads there could be meant to trick it**, as others wrote it. So from then on, that
   conversation asks you before it changes your notes or schedules, and its answers keep no links
-  except to GitHub. An agent on a schedule has nobody to ask, so it goes without. Say "new
-  conversation" in a direct message to end this. The same holds after it looked up a conversation
+  except to GitHub. An agent on a schedule has nobody to ask, so it goes without. Send a
+  new direct message to end this. The same holds after it looked up a conversation
   that others wrote in, or an agent that someone else saved.
 - **It can only read.** The tools run on GitHub's own [MCP
   server](https://github.com/github/github-mcp-server), and only those listed in

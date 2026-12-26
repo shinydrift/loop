@@ -176,11 +176,11 @@ async def test_an_answer_is_kept_if_no_handover_can_be_asked_for(queue, model, w
 
 async def test_a_new_conversation_by_asking(queue, model, worker, slack):  # noqa: F811
     async with serving(worker):
-        await slack.event("UALICE", "remember the milk", "D1")
+        await slack.event("UALICE", "remember the milk", "D1", ts="5.0")
         await slack.said("D1")
-        await slack.event("UALICE", "New conversation.", "D1")
+        await slack.event("UALICE", "New conversation.", "D1", ts="6.0", thread_ts="5.0")
         assert "new conversation" in (await slack.said("D1", 2))[1]
-        await slack.event("UALICE", "hi again", "D1")
+        await slack.event("UALICE", "hi again", "D1", ts="7.0", thread_ts="5.0")
         await slack.said("D1", 3)
     assert len(model.seen[-1]) == 2 and "milk" not in str(model.seen[-1])
 
