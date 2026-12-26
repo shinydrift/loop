@@ -51,18 +51,30 @@ class Access(Enum):
 
 # Says why a call should not even be put to a person, or None.
 Refusal = Callable[[UUID, str, dict[str, Any]], Awaitable[str | None]]
+# Finds out what a call would do, for the person who is asked, or raises NotPossible. None if the
+# arguments say it all.
+Preview = Callable[[UUID, str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
+
+
+class NotPossible(Exception):
+    """The call would fail, so nobody should be asked. The message is meant for the agent."""
 
 
 class ToolGuard(AgentMiddleware):
     """Blocks every tool that is not listed, and holds the ones that need approval."""
 
     def __init__(
-        self, queue: RunQueue, access: Mapping[str, Access], refusal: Refusal | None = None
+        self,
+        queue: RunQueue,
+        access: Mapping[str, Access],
+        refusal: Refusal | None = None,
+        preview: Preview | None = None,
     ) -> None:
         super().__init__()
         self.queue = queue
         self.access = access
         self.refusal = refusal
+        self.preview = preview
 
     async def awrap_model_call(self, request, handler):
         # Hiding a tool only saves the model a wasted call. awrap_tool_call does the blocking.
@@ -83,24 +95,36 @@ class ToolGuard(AgentMiddleware):
             await self.queue.log(run_id, "tool_blocked", tool=call["name"])
             return _reply(call, "This tool is not allowed.", error=True)
         if access is Access.ASK:
-            return await self._ask(run_id, request, handler, self.refusal)
+            return await self._ask(run_id, request, handler, self.refusal, self.preview)
         if access is Access.CAREFUL and await self.queue.has_outside_text(run_id):
             return await self._ask(run_id, request, handler)
         return await self._run(run_id, request, handler)
 
     async def _ask(
-        self, run_id: UUID, request, handler, refusal: Refusal | None = None
+        self,
+        run_id: UUID,
+        request,
+        handler,
+        refusal: Refusal | None = None,
+        preview: Preview | None = None,
     ) -> ToolMessage:
-        call = request.tool_call
+        call, shown = request.tool_call, None
         # Not for one that was asked already: its answer stands.
         if not await self.queue.was_proposed(run_id, call["id"]):
             reason = refusal and await refusal(run_id, call["name"], call["args"])
             if not reason and not await self.queue.can_ask(run_id):
                 reason = "This needs a person's yes, and nobody is here to give it."
+            if not reason and preview:
+                try:
+                    shown = await preview(run_id, call["name"], call["args"])
+                except NotPossible as error:
+                    reason = str(error)
             if reason:
                 await self.queue.log(run_id, "tool_refused", tool=call["name"], reason=reason)
                 return _reply(call, f"Not done: {reason}", error=True)
-        action = await self.queue.propose_action(run_id, call["id"], call["name"], call["args"])
+        action = await self.queue.propose_action(
+            run_id, call["id"], call["name"], call["args"], shown
+        )
         if (action.tool, action.args) != (call["name"], call["args"]):
             return _reply(call, "Not done: this call reused the id of another one.", error=True)
         if action.status == "pending":

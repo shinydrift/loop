@@ -7,7 +7,18 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 
-from loop_server import custom, documents, email, knowledge, loom, memory, pulls, sandbox, services
+from loop_server import (
+    custom,
+    documents,
+    edits,
+    email,
+    knowledge,
+    loom,
+    memory,
+    pulls,
+    sandbox,
+    services,
+)
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue
@@ -48,6 +59,8 @@ def build_agents(
     if business:
         # Its many tools cost with every message, so only agents made for it get them.
         instructions += loom.INSTRUCTIONS.format(kinds=", ".join(business.kinds))
+        if business.changes:
+            instructions += edits.ABOUT
     if known:
         instructions += knowledge.ABOUT
     if written:
@@ -108,6 +121,8 @@ class CustomBuilder:
         self.tools["run_python"] = sandbox.sandbox_tools(sandbox_socket)
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
         self.tools["loom"] = loom.loom_tools(queue.pool, business) if business else []
+        self.edits = edits.Edits(queue, business) if business else None
+        self.tools["loom_changes"] = edits.edit_tools(self.edits) if self.edits else []
         self.tools["documents"] = documents.document_tools(queue.pool, written) if written else []
         self.known = known
         self.changes = Changes(queue.pool, known) if known else None
@@ -131,6 +146,8 @@ class CustomBuilder:
         instructions = custom.INSTRUCTIONS.format(name=agent.name, job=agent.instructions)
         if self.tools["documents"] and "documents" in names:
             instructions += documents.INSTRUCTIONS
+        if self.tools["loom_changes"] and "loom_changes" in names:
+            instructions += edits.INSTRUCTIONS
         is_own, trusted, entries = agent.is_own(person), set(), []
         if self.known and "knowledge" in names:
             instructions += knowledge.INSTRUCTIONS
@@ -158,5 +175,6 @@ class CustomBuilder:
             },
             instructions,
             refusal=self.changes and self.changes.refusal,
+            preview=self.edits and self.edits.preview,
         )
         return Built(graph, is_own, knows)

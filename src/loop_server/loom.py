@@ -1,9 +1,9 @@
-"""Business data from Loom, https://github.com/shinydrift/loom-ontology, for agents to read.
+"""Business data from Loom, https://github.com/shinydrift/loom-ontology, for agents.
 
 Loom runs as a part of its own and decides what each person may see. loop tells it who is asking
 with a token that it signs for each call, so nothing that a model writes can change that. The tools
 are read from a file instead of asked for each time: so nobody can change what agents are told
-about them.
+about them. Those that change something are in edits.py.
 """
 
 import json
@@ -39,8 +39,9 @@ ISSUER, AUDIENCE = "loop", "loom"
 TOKEN_SECONDS = 60
 CALL_SECONDS = 60
 
-# Loom names the tools that change something run_<action>. Those are not offered.
 READS = re.compile(r"traverse|(get|search|list|match)_\w+")
+# One for each action that Loom's owner describes.
+CHANGES = re.compile(r"run_\w+")
 
 INSTRUCTIONS = """
 
@@ -64,15 +65,27 @@ class Loom:
         names = [tool.name for tool in self.tools if tool.name.startswith("get_")]
         return [name.removeprefix("get_").replace("_", " ") for name in names]
 
+    @property
+    def reads(self) -> list[Tool]:
+        return [tool for tool in self.tools if READS.fullmatch(tool.name)]
+
+    @property
+    def changes(self) -> list[Tool]:
+        return [tool for tool in self.tools if CHANGES.fullmatch(tool.name)]
+
     async def current_tools(self) -> list[dict[str, Any]]:
-        """The tools for reading that Loom has now, to be saved in the file."""
+        """The tools that Loom has now, to be saved in the file."""
         async with Client(self.url, auth=BearerAuth(self.token("loop")), timeout=20) as client:
             tools = await client.list_tools()
         return [
             tool.model_dump(mode="json", by_alias=True, include=set(_KEPT))
             for tool in tools
-            if READS.fullmatch(tool.name)
+            if _known(tool)
         ]
+
+
+def _known(tool: Tool) -> bool:
+    return bool(READS.fullmatch(tool.name) or CHANGES.fullmatch(tool.name))
 
 
 def sign(key_file: Path, audience: str, person: str, **more: str) -> str:
@@ -121,13 +134,13 @@ def make_loom(settings: Settings) -> Loom | None:
             f"LOOP_LOOM_TOOLS: {settings.loom_tools} is not a list of tools "
             f"({type(error).__name__})."
         ) from None
-    if other := [tool.name for tool in tools if not READS.fullmatch(tool.name)]:
-        raise ValueError(f"LOOP_LOOM_TOOLS: only tools that read are allowed, not {other[0]}.")
+    if other := [tool.name for tool in tools if not _known(tool)]:
+        raise ValueError(f"LOOP_LOOM_TOOLS: {other[0]} neither reads nor is an action.")
     return Loom(settings.loom_url, settings.loom_key_file, tools)
 
 
 def loom_tools(pool: AsyncConnectionPool, loom: Loom) -> list[BaseTool]:
-    return [_as_person(tool, pool, loom) for tool in loom.tools]
+    return [_as_person(tool, pool, loom) for tool in loom.reads]
 
 
 def _as_person(remote: Tool, pool: AsyncConnectionPool, loom: Loom) -> BaseTool:

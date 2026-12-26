@@ -104,7 +104,8 @@ services:
   loom:
     image: loop-loom
     build: loom
-    volumes: ["loom-public:/run/loom-public:ro"]
+    # The data starts as in the image. From then on, only the volume counts.
+    volumes: ["loom-public:/run/loom-public:ro", "loom-data:/loom/examples/retail/.warehouse"]
     # Only the worker can reach it, and it can reach neither the database nor the internet.
     networks: [loom]
     read_only: true
@@ -177,4 +178,5 @@ volumes:
   sandbox:
   loom-key:
   loom-public:
+  loom-data:
   knowledge:

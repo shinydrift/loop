@@ -1068,5 +1068,125 @@
    ],
    "additionalProperties": false
   }
+ },
+ {
+  "name": "run_record_order",
+  "description": "Record a new order placed by a customer. Creates exactly one Order, addressed by orderId. Returns a typed result rather than a protocol error \u2014 branch on `status` ('applied' the write committed \u00b7 'previewed' dryRun, nothing written \u00b7 'refused' a precondition said no and nothing was changed \u00b7 'failed' the write itself failed and it is unknown whether the row changed), then on `failures[].code`. Retry only where `failures[].retryable` is true, which is only ever 'conflict'.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "orderId": {
+       "type": "string"
+      },
+      "customer": {
+       "type": "string",
+       "description": "the primaryKey of a Customer, as the caller states it \u2014 Loom resolves it only where it addresses the row this action targets, so elsewhere a key naming no Customer is written rather than refused"
+      },
+      "total": {
+       "type": "string",
+       "description": "decimal(12,2)"
+      }
+     },
+     "additionalProperties": false,
+     "description": "the declared parameters of recordOrder",
+     "required": [
+      "orderId",
+      "customer",
+      "total"
+     ]
+    },
+    "dryRun": {
+     "type": "boolean",
+     "description": "bind, read and validate, then stop before the write and report what would have happened (status 'previewed'). Nothing is held: a run after a preview reads again"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "parameters"
+   ]
+  }
+ },
+ {
+  "name": "run_set_ticket_status",
+  "description": "Set the status of a support ticket, such as resolved once it is dealt with. Modifies exactly one Support ticket, addressed by ticketId. Returns a typed result rather than a protocol error \u2014 branch on `status` ('applied' the write committed \u00b7 'previewed' dryRun, nothing written \u00b7 'refused' a precondition said no and nothing was changed \u00b7 'failed' the write itself failed and it is unknown whether the row changed), then on `failures[].code`. Retry only where `failures[].retryable` is true, which is only ever 'conflict'.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "ticket": {
+       "type": "string",
+       "description": "the primaryKey of a SupportTicket, as the caller states it \u2014 Loom resolves it only where it addresses the row this action targets, so elsewhere a key naming no SupportTicket is written rather than refused"
+      },
+      "newStatus": {
+       "type": "string",
+       "enum": [
+        "open",
+        "waiting",
+        "resolved"
+       ]
+      }
+     },
+     "additionalProperties": false,
+     "description": "the declared parameters of setTicketStatus",
+     "required": [
+      "ticket",
+      "newStatus"
+     ]
+    },
+    "dryRun": {
+     "type": "boolean",
+     "description": "bind, read and validate, then stop before the write and report what would have happened (status 'previewed'). Nothing is held: a run after a preview reads again"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "parameters"
+   ]
+  }
+ },
+ {
+  "name": "run_upgrade_tier",
+  "description": "Raise a customer to a higher membership tier. Modifies exactly one Customer, addressed by customerId. Returns a typed result rather than a protocol error \u2014 branch on `status` ('applied' the write committed \u00b7 'previewed' dryRun, nothing written \u00b7 'refused' a precondition said no and nothing was changed \u00b7 'failed' the write itself failed and it is unknown whether the row changed), then on `failures[].code`. Retry only where `failures[].retryable` is true, which is only ever 'conflict'.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "customer": {
+       "type": "string",
+       "description": "Customer to upgrade"
+      },
+      "newTier": {
+       "type": "string",
+       "enum": [
+        "silver",
+        "gold"
+       ],
+       "description": "The tier to move them to"
+      }
+     },
+     "additionalProperties": false,
+     "description": "the declared parameters of upgradeTier",
+     "required": [
+      "customer",
+      "newTier"
+     ]
+    },
+    "dryRun": {
+     "type": "boolean",
+     "description": "bind, read and validate, then stop before the write and report what would have happened (status 'previewed'). Nothing is held: a run after a preview reads again"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "parameters"
+   ]
+  }
  }
 ]

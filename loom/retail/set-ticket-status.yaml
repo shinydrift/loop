@@ -1,0 +1,16 @@
+# Loom's example has nothing to close a ticket with, so loop adds this to it.
+action:
+  apiName: setTicketStatus
+  displayName: Set ticket status
+  description: Set the status of a support ticket, such as resolved once it is dealt with
+  targetObjectType: SupportTicket
+  operation: modify
+  parameters:
+    - { name: ticket, type: objectRef, objectType: SupportTicket }
+    - { name: newStatus, type: enum, values: [open, waiting, resolved] }
+  validation:
+    - { rule: "newStatus != object.status", message: The ticket has this status already }
+  effects:
+    - modifyObject:
+        key: "{{ ticket }}"
+        set: { status: "{{ newStatus }}" }

@@ -56,6 +56,13 @@ jobs:
       - run: |
           for _ in $(seq 40); do docker compose logs loom | grep listening && break; sleep 1; done
           docker compose run --rm -T worker loop-server loom-tools | diff - loom/tools.json
+      # What an agent changes there outlives the container, and cannot be done twice.
+      - run: |
+          docker compose exec -T worker python /config/loom/check_changes.py make
+          docker compose rm --stop --force loom
+          docker compose --profile loom up --detach loom
+          for _ in $(seq 40); do docker compose logs loom | grep listening && break; sleep 1; done
+          docker compose exec -T worker python /config/loom/check_changes.py again
       # What an agent knows is out of reach for another agent, and outlives the container.
       - run: |
           started() { for _ in $(seq 40); do docker compose logs knowledge | grep listening && break; sleep 1; done; }

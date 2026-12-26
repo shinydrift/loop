@@ -609,7 +609,7 @@ class Delivery:
     async def announce_action(self) -> bool:
         action = await self._post_next(
             """
-            select a.id, a.run_id, a.tool, a.args, r.requested_by, r.agent, c.channel,
+            select a.id, a.run_id, a.tool, a.args, a.preview, r.requested_by, r.agent, c.channel,
                    c.thread_ts
             from actions a join runs r on r.id = a.run_id
                            left join runs asker on asker.id = r.asked_by
@@ -636,6 +636,8 @@ class Delivery:
 
     async def _about(self, action: dict[str, Any]) -> str | None:
         """What the arguments do not say, as nobody should approve what they cannot see."""
+        if action.get("preview"):
+            return action["preview"]["text"]
         agents = CustomAgents(self.queue.pool)
         if action["tool"] in ("save_agent", "remove_agent"):
             existing = await agents.named(str(action["args"].get("name", "")))
