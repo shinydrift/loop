@@ -56,10 +56,7 @@ class Loom:
     tools: Sequence[Tool]
 
     def token(self, person: str) -> str:
-        key = _load_key(self.key_file)
-        now = int(time.time())
-        claims = {"iss": ISSUER, "aud": AUDIENCE, "sub": person, "exp": now + TOKEN_SECONDS}
-        return jwt.encode(claims, key, "ES256", headers={"kid": _public(key)["kid"]})
+        return sign(self.key_file, AUDIENCE, person)
 
     @property
     def kinds(self) -> list[str]:
@@ -76,6 +73,14 @@ class Loom:
             for tool in tools
             if READS.fullmatch(tool.name)
         ]
+
+
+def sign(key_file: Path, audience: str, person: str, **more: str) -> str:
+    """A token that says who is asking, for one of loop's Looms."""
+    key = _load_key(key_file)
+    ends = int(time.time()) + TOKEN_SECONDS
+    claims = {**more, "iss": ISSUER, "aud": audience, "sub": person, "exp": ends}
+    return jwt.encode(claims, key, "ES256", headers={"kid": _public(key)["kid"]})
 
 
 _KEPT = ("name", "description", "input_schema")

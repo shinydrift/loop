@@ -1,0 +1,37 @@
+# How Loom keeps what loop's agents know. Apart from the business data, so that a slow question there
+# does not hold up every message, and because this has to survive a new image.
+version: 0
+
+catalogs:
+  local:
+    type: iceberg-sql
+    uri: sqlite:////data/catalog.db
+    warehouse: file:///data
+
+engine:
+  type: duckdb
+
+mcp:
+  name: loop-knowledge
+  transport: http
+  host: 0.0.0.0
+  port: 8765
+  allowed_hosts: ["knowledge:8765"]
+  # Only loop's own code calls these, after a person approved the text.
+  writes: true
+  actor: loop
+  auth:
+    issuer: loop
+    audience: knowledge
+    jwks_uri: http://127.0.0.1:8930/jwks.json
+    # Which agent loop asks for. Not from anything that a model wrote.
+    claims: { agent: string }
+
+governance:
+  # No change without a record of it.
+  edit_log: required
+  policies:
+    # Holds for reading and for removing. What an agent adds carries its id, which loop's code sets.
+    - name: own-knowledge
+      objectType: Knowledge
+      rows: "object.agent == principal.agent"

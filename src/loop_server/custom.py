@@ -51,9 +51,11 @@ TOOLS = {
     "run_python": "calculate and work on data with Python code, in a sandbox without internet",
     "github": "read code, issues and pull requests on GitHub, as the person it works for",
     "loom": "look up business data in Loom, as the person it works for, if the server has it",
+    "knowledge": "keep facts and rules for its job, the same for everyone who uses it",
 }
 
 CHANGES_NOTES = {"remember", "forget"}
+CHANGES_KNOWLEDGE = {"add_knowledge", "remove_knowledge"}
 
 INSTRUCTIONS = """You are "{name}", an agent that someone on a team set up for the job below.
 Do that job and reply with the result first, briefly. If you could not do something, or have no
@@ -188,14 +190,20 @@ class CustomAgents:
             if not agent.is_own((await cur.fetchone())["requested_by"]):
                 await note_outside_text(conn, run_id)
 
-    async def trusted_with(self, key: str, person: str | None) -> set[str | None]:
-        """The services that this person once let this version read with their access."""
+    async def trusted_with(
+        self, key: str, person: str | None, since: datetime | None = None
+    ) -> set[str | None]:
+        """The services that this person once let this version read with their access.
+
+        since: when it last learned something from someone else, which counts like a new version.
+        """
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "select distinct a.tool from actions a join runs r on r.id = a.run_id "
                 "where r.agent = %s and r.requested_by = %s "
+                "and r.created_at > coalesce(%s, '-infinity'::timestamptz) "
                 "and a.status in ('approved', 'executing', 'done', 'failed')",
-                (key, person),
+                (key, person, since),
             )
             return {service_of(row["tool"]) for row in await cur.fetchall()}
 
@@ -407,15 +415,16 @@ def _valid[Model: BaseModel](kind: type[Model], args: dict[str, Any]) -> Model:
         raise Refused("; ".join(problems)) from None
 
 
-def access(
-    agent: CustomAgent, tool_name: str, person: str | None, trusted: Collection[str | None] = ()
-) -> Access:
-    """trusted: the services that this person let this version read with their access before."""
+def access(tool_name: str, is_own: bool, trusted: Collection[str | None] = ()) -> Access:
+    """is_own: the person approved everything that this agent goes by.
+    trusted: the services that this person let this version read with their access before."""
     if service := service_of(tool_name):
-        return Access.ALLOW if service in trusted or agent.is_own(person) else Access.ASK
+        return Access.ALLOW if service in trusted or is_own else Access.ASK
+    if tool_name in CHANGES_KNOWLEDGE:
+        return Access.ASK
     if tool_name not in CHANGES_NOTES:
         return Access.ALLOW
-    return Access.CAREFUL if agent.is_own(person) else Access.ASK
+    return Access.CAREFUL if is_own else Access.ASK
 
 
 def _tool_list() -> str:

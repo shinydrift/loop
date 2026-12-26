@@ -2,6 +2,8 @@
 
 Loom fetches that key only over https or from its own computer. So it is served here, to this
 container alone, from a file that loop writes.
+
+With --apply, it first makes or updates the tables that the ontology describes.
 """
 
 import sys
@@ -30,4 +32,7 @@ class Keys(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     server = HTTPServer(("127.0.0.1", 8930), Keys)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    sys.exit(main(["serve", sys.argv[1]]))
+    *options, ontology = sys.argv[1:]
+    if "--apply" in options and (problem := main(["apply", ontology, "--yes"])):
+        sys.exit(problem)
+    sys.exit(main(["serve", ontology]))

@@ -118,6 +118,24 @@ services:
     restart: unless-stopped
     profiles: [loom]
 
+  # What agents know, in a Loom of its own. Needs LOOP_KNOWLEDGE_URL in .env.
+  knowledge:
+    image: loop-loom
+    build: loom
+    command: python /serve.py --apply /knowledge/ontology
+    volumes: ["loom-public:/run/loom-public:ro", "knowledge:/data"]
+    networks: [loom]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 1g
+    depends_on:
+      loom-key:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    profiles: [loom]
+
   loom-key:
     image: loop-server
     build: .
@@ -136,3 +154,4 @@ volumes:
   sandbox:
   loom-key:
   loom-public:
+  knowledge:
