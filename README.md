@@ -39,6 +39,11 @@ safely, send the same `Idempotency-Key` header with it.
 | `POST /runs/{id}/stop` | Stop the run |
 | `GET /runs/{id}/events` | The run log: attempts, tool calls, decisions and model costs |
 
+**Give each person a key of their own**, with
+`LOOP_API_KEYS=ann@example.com=<key>,ben@example.com=<key>`. They then see and decide only what is
+theirs, as in Slack, and the log says who decided. `LOOP_API_KEY` sees and decides everything, so
+keep it to yourself. Someone who leaves keeps their key until you remove it.
+
 ### Changing settings
 
 Edit `.env` and save. Within about 15 seconds, each part checks the new settings, including
@@ -55,7 +60,7 @@ To work on the code, run the parts without containers, using
 [uv](https://docs.astral.sh/uv/):
 
 ```bash
-docker compose up -d postgres
+docker compose -f compose.yaml -f compose.dev.yaml up -d postgres    # opens its port
 uv run loop-server migrate      # again after each update
 uv run loop-server api          # in one terminal
 uv run loop-server worker       # in another; start as many as you like
@@ -157,6 +162,10 @@ docker compose run --rm worker loop-server roles ann@example.com admin
 docker compose run --rm worker loop-server roles                    # show them all
 ```
 
+When someone leaves the Slack workspace, then within an hour their role, connected accounts,
+schedules and notes are gone, and their agents no longer run by themselves. Others can still use
+those agents. `loop-server memory restore` brings notes back.
+
 Roles are checked in code, before anyone is asked to approve and again when the change is made. An
 agent stays when its owner loses their role, until an admin removes it. A new version applies to
 new conversations.
@@ -186,8 +195,12 @@ To set it up, once per server:
 - **Once it used your access in a conversation, only you can go on with that conversation.** In one
   where others wrote before, it does not use your access at all. People in the channel still see
   the answers, so ask about private code in a direct message.
-- **An agent that someone else made follows their instructions with your access** while you talk to
-  it. Ask loop to show you an agent before you use it.
+- **An agent that someone else made asks before it uses your access**, once for each version, as it
+  follows their instructions. Ask loop to show you the agent if you are not sure.
+- **Have loop check whose account it is.** Someone could talk another person into entering their
+  code, and get that person's access. To prevent that, give the GitHub App the account permission
+  "Email addresses" (read-only) and set `LOOP_GITHUB_CHECK_EMAIL=true`. Then the GitHub account has
+  to have the person's Slack address, confirmed. Those already connected are not checked again.
 - **What it reads there could be meant to trick it**, as others wrote it. So from then on, that
   conversation asks you before it changes your notes or schedules, and its answers keep no links
   except to GitHub. An agent on a schedule has nobody to ask, so it goes without. Say "new
@@ -199,7 +212,6 @@ To set it up, once per server:
 - **Sign-ins are encrypted in the database**, and the key is only in `.env`. Keep a copy of the key
   somewhere safe: without it, everyone has to connect again. To change it, put the new key in front
   of the old one with a comma between them, and remove the old one after six months.
-- When someone leaves the Slack workspace, their sign-ins are deleted within an hour.
 - The model never sees a code or a token. What an agent reads goes to the model provider, and is
   kept in the database like the rest of the conversation.
 
@@ -265,7 +277,8 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
   email. Code, not the agent, picks the email a draft answers, so an email that tricks the
   agent can at worst cause a bad draft. Google has no permission for drafts alone, though: the
   sign-in could be used to send, so guard `.env` like a password.
-- **It replies to the sender only**, and leaves the email alone if you began a reply first.
+- **It replies to the sender only**, and leaves the email alone if you began a reply first. If the
+  sender wants replies at another domain, the draft begins with a warning.
 - **Changing your Google password ends the sign-in.** Then connect again. The log of the email part
   says so, but loop does not tell you in Slack yet.
 - **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
@@ -397,6 +410,20 @@ settings are environment variables.
 
 Workers hand their runs back when the host sends `SIGTERM`.
 
+Give each part only the secrets it needs, so that a flaw in one does not expose the rest. On one
+computer, all parts read the same `.env`.
+
+| Secret | Needed by |
+|---|---|
+| `LOOP_DATABASE_URL`, with a password of your own | all |
+| `LOOP_API_KEY`, `LOOP_API_KEYS` | api |
+| The key of the model provider | worker |
+| `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
+| `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, and api for connecting Gmail |
+| `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
+| `LOOP_GMAIL_REFRESH_TOKEN` | email |
+| `LOOP_GITHUB_TOKEN` | github |
+
 To have settings reload there too, mount a Kubernetes Secret with a `.env` file as a folder, not
 with `subPath`, and set `LOOP_CONFIG_FILE` to the file. Without that variable, the parts read
 plain environment variables and never restart by themselves.
@@ -430,10 +457,15 @@ plain environment variables and never restart by themselves.
   day, in UTC, has reached `LOOP_MAX_DAY_USD` ($10). Calls already under way finish, so
   spending can pass a cap by one call per active run. A call cut off by a crash or a stop is
   billed by the provider but not counted here, so set a limit there too.
+- **Nobody can use up the whole day.** Emails and new pull requests together get at most
+  `LOOP_MAX_OUTSIDE_DAY_USD` ($5) of it, and each person `LOOP_MAX_PERSON_DAY_USD` ($5).
+- **A question waits three days** (`LOOP_APPROVAL_HOURS`). After that, silence counts as a no.
 - **Stopping takes about two seconds** on a running run. A tool call already in progress may
   still take effect.
 - **The run log holds tool arguments and results**, shortened. Treat the database as private.
-- **One API key does everything**, including approving. Give it only to people who may approve.
+- **Nothing is deleted unless you say so.** With `LOOP_KEEP_DAYS=90`, conversations, emails and tool
+  results are deleted 90 days after the last message in their part of a conversation. Notes,
+  agents and what the model cost stay. This cannot be undone, except from a backup.
 
 All settings are in [`config.py`](src/loop_server/config.py).
 
@@ -473,7 +505,7 @@ docker compose run --rm -T worker loop-server eval-save "Price for 40 mugs" \
 The tests empty their database, so they use a separate one whose name must end in `_test`.
 
 ```bash
-docker compose up -d --wait postgres
+docker compose -f compose.yaml -f compose.dev.yaml up -d --wait postgres
 docker compose exec postgres createdb -U postgres loop_test
 export LOOP_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/loop_test
 uv run pytest

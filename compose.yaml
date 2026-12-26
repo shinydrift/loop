@@ -17,10 +17,10 @@ services:
   postgres:
     image: postgres:16
     environment:
-      # Fine here only because the port is open to this computer alone.
+      # Fine here only because no port is open: just the parts below can reach it. To open one for
+      # working on the code, see compose.dev.yaml.
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: loop
-    ports: ["127.0.0.1:5432:5432"]
     volumes: [postgres:/var/lib/postgresql/data]
     healthcheck:
       # Over TCP, because the server's first-time setup answers only on its local socket.

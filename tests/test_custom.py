@@ -14,6 +14,7 @@ from loop_server.agents import CustomBuilder
 from loop_server.cli import change_roles
 from loop_server.custom import CustomAgents, Refused, addressed
 from loop_server.memory import Memory
+from loop_server.slack import what_changes
 from loop_server.worker import Worker
 
 JOB = {"name": "haiku", "instructions": "Write a haiku. {braces}", "tools": ["current_time"]}
@@ -242,3 +243,18 @@ async def test_the_first_admin_is_named_on_the_command_line(queue, settings, age
     assert await agents.roles.of("alice@acme.test") == "admin"
     with pytest.raises(SystemExit):
         await change_roles(settings, "alice", "admin")
+
+
+async def test_the_question_says_whose_agent_changes_and_how(queue, agents, slack):  # noqa: F811
+    await agents.roles.give("alice@acme.test", "builder", "test")
+    old = await agents.save(await ask(queue), {**JOB, "instructions": "one\ntwo"})
+    shown = what_changes(old, "save_agent", {**DAILY, "instructions": "one\nthree"})
+    assert "alice@acme.test made" in shown and "cron: none -> 0 9 * * 1-5" in shown
+    assert "-two" in shown and "+three" in shown
+    assert "tools:" not in shown and "watch" not in shown
+    assert "nothing" in what_changes(old, "save_agent", {**JOB, "instructions": "one\ntwo"})
+    assert "for everyone" in what_changes(old, "remove_agent", {})
+    run = await ask(queue)
+    await queue.propose_action(run, "c", "remove_agent", {"name": "haiku"})
+    await slack.said("C1")
+    assert "for everyone" in str(slack.calls["chat.postMessage"][0]["blocks"])

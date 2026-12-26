@@ -18,12 +18,13 @@ from test_custom import ask, sql
 from test_slack import slack  # noqa: F401
 from test_worker import finish, serving
 
-from loop_server import services
+from loop_server import leavers, services
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.config import Settings
 from loop_server.conversations import Conversations
 from loop_server.custom import CustomAgents
 from loop_server.memory import Memory
+from loop_server.schedules import Schedules
 from loop_server.signin import GitHubSignIn, NotConnected, SignIns
 from loop_server.slack import Members, forget_leavers, make_app, make_client
 from loop_server.worker import Worker
@@ -39,6 +40,7 @@ class FakeGitHub:
     def __init__(self):
         self.answers, self.made, self.refreshed = [], 0, []
         self.login = "alice-gh"
+        self.emails = None
 
     def tokens(self, expires_in=28800):
         self.made += 1
@@ -52,6 +54,8 @@ class FakeGitHub:
         if request.path == "/user":
             assert request.headers["Authorization"].startswith("Bearer token-")
             return web.json_response({"login": self.login})
+        if request.path == "/user/emails":
+            return web.json_response(self.emails or [], status=200 if self.emails else 403)
         data = await request.post()
         assert data["client_id"] == "app"
         if request.path == "/login/device/code":
@@ -300,17 +304,82 @@ async def test_tools_are_only_offered_when_sign_in_is_set_up(queue, settings, si
         assert ("list_issues" in model.offered) == offered
 
 
-async def test_a_leaver_loses_their_sign_in(slack, sign_ins):  # noqa: F811
-    for user in (ALICE, "guest@acme.test"):
+async def test_what_ends_when_someone_leaves(queue, slack, sign_ins):  # noqa: F811
+    agents, memory = CustomAgents(queue.pool), Memory(queue.pool)
+    guest = "guest@acme.test"
+    for user in (ALICE, guest):
         await sign_ins.save(user, user, {"access_token": user})
+        await agents.roles.give(user, "builder", "test")
+        run = await ask(queue, user)
+        job = {"name": user.partition("@")[0], "instructions": "x", "cron": "0 9 * * *"}
+        await agents.save(run, job)
+        await Schedules(queue.pool).book(run, user, "task", None, "0 9 * * *", "UTC")
+        await memory.add(user, "note")
+    await memory.add("inbox@elsewhere.test", "note")  # Never was in Slack.
     members = Members(make_client("xoxb-1", f"{slack.url}/"), "T1")
-    task = asyncio.create_task(forget_leavers(members, sign_ins))
+    task = asyncio.create_task(forget_leavers(queue, members))
 
-    async def gone():
-        return await sign_ins.people() == [ALICE]
+    async def told():
+        return "may no longer use me" in str(slack.texts("C1"))
 
-    await until(gone, 5)
+    await until(told, 5)
     task.cancel()
+    assert await sign_ins.people() == [ALICE] and await leavers.people(queue.pool) == [ALICE]
+    assert await agents.roles.all() == {ALICE: "builder"}
+    going = await sql(queue, "select requested_by from schedules where ended_at is null")
+    assert [row["requested_by"] for row in await going.fetchall()] == [ALICE]
+    alices, guests = await agents.all()
+    assert alices.next_at and not guests.next_at and "Not working" in guests.describe()
+    owners = (ALICE, guest, "inbox@elsewhere.test")
+    assert [len(await memory.notes(owner)) for owner in owners] == [1, 0, 1]
+
+
+async def test_a_code_that_someone_else_entered_connects_nothing(chat, github, sign_ins):
+    sign_ins.github.check_email = True
+    for emails, reply in (
+        (None, "Email addresses"),
+        ([{"email": BOB, "verified": True}, {"email": ALICE, "verified": False}], "confirmed"),
+        ([{"email": "Alice@acme.test", "verified": True}], "is connected"),
+    ):
+        github.emails, github.answers = emails, [github.tokens()]
+        before = len(chat.texts("D1"))
+        await chat.event("UALICE", "connect github", "D1")
+        assert reply in (await chat.said("D1", before + 2))[-1]
+        assert await sign_ins.people() == ([ALICE] if "is connected" in reply else [])
+
+
+async def test_someone_elses_agent_asks_once_before_it_reads_github_as_me(
+    queue, settings, chat, sign_ins, mcp
+):
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    agents = CustomAgents(queue.pool)
+    await agents.roles.give(BOB, "builder", "test")
+    job = {"name": "triage", "instructions": "x", "tools": ["github"]}
+    await agents.save(await ask(queue, BOB), job)
+    await sql(
+        queue, "update runs set status = 'stopped', finished_at = now(), delivered_at = now()"
+    )
+    async with serving(make_worker(queue, settings, sign_ins)):
+        await chat.event("UALICE", "triage: look", "D1", ts="5.0")
+        [question] = await chat.said("D1")
+        [shown] = chat.calls["chat.postMessage"]
+        assert "list_issues" in question and "instructions from bob@acme.test" in str(shown)
+        assert mcp == []
+        await chat.click("UALICE", shown, "approve")
+        await chat.said("D1", 2)
+        await chat.event("UALICE", "triage: again", "D1", ts="6.0")
+        assert "answer" in (await chat.said("D1", 3))[-1]
+        assert mcp == ["Bearer alices"] * 2
+        # A new version has to ask again.
+        await agents.save(await ask(queue, BOB, "C9"), {**job, "instructions": "y"})
+        await chat.event("UALICE", "triage: again", "D1", ts="7.0")
+        assert "list_issues" in (await chat.said("D1", 4))[-1]
+        assert len(mcp) == 2
+        # One that was removed before the question got to Slack does not hold up the others.
+        await sql(queue, "update custom_agents set removed_at = now()")
+        await sql(queue, "update actions set announced_at = null where status = 'pending'")
+        await chat.said("D1", 5)
+        assert "was removed" in str(chat.calls["chat.postMessage"][-1])
 
 
 def test_settings_need_a_good_key():

@@ -245,11 +245,12 @@ class EmailWatcher:
         async with self.queue.pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 """
-                select id, conversation, message_id, draft from emails
-                where mailbox = %s and sent_match is null
-                  and filed_at > now() - interval '14 days'
-                  and (checked_at is null or checked_at < now() - interval '15 minutes')
-                order by checked_at nulls first limit 1 for update skip locked
+                select e.id, e.conversation, e.message_id, e.draft, e.sender, r.message
+                from emails e join runs r on r.id = e.run_id
+                where e.mailbox = %s and e.sent_match is null and e.draft is not null
+                  and e.filed_at > now() - interval '14 days'
+                  and (e.checked_at is null or e.checked_at < now() - interval '15 minutes')
+                order by e.checked_at nulls first limit 1 for update of e skip locked
                 """,
                 (self.mailbox.address,),
             )
@@ -259,7 +260,7 @@ class EmailWatcher:
             sent = await self.mailbox.sent_reply(email["conversation"], email["message_id"])
             likeness = None
             if sent is not None:
-                sent = own_words(sent)
+                sent = own_words(sent, email["sender"], texts_in(email["message"]))
                 likeness = match(email["draft"], sent)
                 if sent and likeness < 1:
                     key = f"learn:{email['id']}"
@@ -271,11 +272,50 @@ class EmailWatcher:
             return True
 
 
-def own_words(sent: str) -> str:
-    """A sent reply without the earlier email that mail programs quote under it."""
+def texts_in(message: str) -> str:
+    """The email and the conversation before it, from what prompt() made of them."""
+    try:
+        content = json.loads(message.partition("\n")[2])
+        return f"{content['body']}\n{content['earlier_in_conversation']}"
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
+# Below this, the owner could well have written the same line, such as "Best regards".
+WORDS_OF_A_QUOTE = 4
+
+
+def own_words(sent: str, sender: str = "", original: str = "") -> str:
+    """A sent reply without the earlier email that mail programs quote under it.
+
+    Each program and language does that in its own way. So this also looks for the sender's address
+    in a line above a quote, and for lines that were in the email that the reply answers.
+    """
     sent = re.split(r"^On .{0,200}?wrote:\s*$", sent, maxsplit=1, flags=re.M | re.S)[0]
-    lines = [line for line in sent.splitlines() if not line.startswith(">")]
-    return "\n".join(lines).strip()
+    known = " ".join(original.split())
+    lines = sent.splitlines()
+    kept = []
+    for i, line in enumerate(lines):
+        if _begins_quote(lines[i : i + 3], sender):
+            break
+        words = line.split()
+        if line.startswith(">") or (len(words) >= WORDS_OF_A_QUOTE and " ".join(words) in known):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def _begins_quote(lines: list[str], sender: str) -> bool:
+    first = lines[0].strip()
+    if re.match(r"-{2,}\s?(Original Message|Forwarded message)\b", first, re.I):
+        return True
+    named = bool(sender) and sender.lower() in first.lower()
+    if named and first.endswith(":"):
+        return True
+    # As Outlook does: "From: ...", "Sent: ..." and "To: ...", in the language of the owner.
+    fields = [re.match(r"\W{0,3}(\w+)\W{0,3}:", line.strip()) for line in lines]
+    known = fields[0] and fields[0][1].lower() in ("from", "von", "de", "da", "van", "från", "fra")
+    return len(lines) == 3 and all(fields) and bool(known or named)
 
 
 def match(draft: str, sent: str) -> float:

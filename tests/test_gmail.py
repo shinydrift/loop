@@ -21,7 +21,7 @@ from loop_server import cli
 from loop_server import gmail as gmail_module
 from loop_server.config import GmailClientSettings, GmailSettings
 from loop_server.email import ACCESS, INSTRUCTIONS, EmailWatcher, OwnerIsAnswering, email_tools
-from loop_server.gmail import Gmail, Inboxes, SignInExpired, html_text, login
+from loop_server.gmail import Gmail, Inboxes, SignInExpired, body_text, html_text, login
 from loop_server.google import SCOPES
 from loop_server.signin import GMAIL, SignIns
 
@@ -375,3 +375,14 @@ async def test_signing_in_keeps_the_token_encrypted(
     async with queue.pool.connection() as conn:
         row = await (await conn.execute("select secret from sign_ins")).fetchone()
     assert b"refresh_token" not in bytes(row["secret"])
+
+
+async def test_a_reply_that_goes_elsewhere_is_pointed_out(fake, gmail):
+    same = fake.add("Hi", Reply_To="help@customer.example")
+    other = fake.add("Hi", thread="t2", Reply_To="eve@evil.example")
+    await gmail.save_draft("t1", same, "Hello")
+    await gmail.save_draft("t2", other, "Hello")
+    await gmail.save_draft("t2", other, "Hello")  # Still leaves one draft.
+    first, second = [body_text(draft["payload"]) for draft in fake.drafts]
+    assert first == "Hello"
+    assert second.startswith("[Check") and "eve@evil.example" in second.splitlines()[0]

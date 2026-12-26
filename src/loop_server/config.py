@@ -9,6 +9,8 @@ from cryptography.fernet import Fernet
 from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from loop_server.people import as_person
+
 # "owner/name" on GitHub. Not only dots, which would mean another place in its API.
 REPOSITORY = r"(?!\.+/)[\w.-]+/(?!\.+$)[\w.-]+"
 # The only ones that Google sends people back to without https.
@@ -71,8 +73,18 @@ class Settings(BaseSettings):
     # A run that has spent this much, or any run once the day has, makes no more model calls.
     max_run_usd: Decimal = Field(default=Decimal(1), gt=0)
     max_day_usd: Decimal = Field(default=Decimal(10), gt=0)
+    # Parts of the daily limit, so that nobody can use up all of it: what strangers start by sending
+    # email or opening pull requests, and what one person starts.
+    max_outside_day_usd: Decimal = Field(default=Decimal(5), gt=0)
+    max_person_day_usd: Decimal = Field(default=Decimal(5), gt=0)
     # Prices for models missing from KNOWN_PRICES, as JSON keyed by "provider:model".
     prices: dict[str, Price] = {}
+
+    # A question that nobody answered for this long counts as a no. Longer than a weekend.
+    approval_hours: float = Field(default=72, gt=0)
+    # Conversations, emails and tool results are deleted this many days after the last message. 0
+    # keeps them forever. Not shorter than 30, as loop looks for a reply to a draft for 14 days.
+    keep_days: int = Field(default=0, ge=0)
 
     # How long a silent worker keeps a run before another may take it over.
     lease_seconds: float = Field(default=30, gt=0)
@@ -90,6 +102,9 @@ class Settings(BaseSettings):
     encryption_key: SecretStr = SecretStr("")
     # From the GitHub App that people sign in to.
     github_client_id: str = ""
+    # Only connect a GitHub account that has the person's own address, confirmed. The GitHub App
+    # needs the account permission "Email addresses" (read-only) for this.
+    github_check_email: bool = False
     # From the OAuth client in Google Cloud.
     gmail_client_id: str = ""
     gmail_client_secret: SecretStr = SecretStr("")
@@ -99,6 +114,13 @@ class Settings(BaseSettings):
     @property
     def is_local(self) -> bool:
         return urlsplit(self.public_url).hostname in LOCAL_HOSTS
+
+    @field_validator("keep_days")
+    @classmethod
+    def long_enough(cls, value: int) -> int:
+        if 0 < value < 30:
+            raise ValueError("Use 30 days or more, or 0 to keep everything.")
+        return value
 
     @field_validator("public_url")
     @classmethod
@@ -139,6 +161,27 @@ class Settings(BaseSettings):
 class ApiSettings(Settings):
     # Callers send this as "Authorization: Bearer <key>".
     api_key: SecretStr = Field(min_length=16)
+    # A key for each person, as "ann@example.com=<key>" with commas between them. With it they see
+    # and decide only what is theirs.
+    api_keys: Annotated[dict[str, SecretStr], NoDecode] = {}
+
+    @field_validator("api_keys", mode="before")
+    @classmethod
+    def split_keys(cls, value: Any) -> dict[str, str]:
+        if not isinstance(value, str):
+            return value
+        found: dict[str, str] = {}
+        for entry in filter(None, (part.strip() for part in value.split(","))):
+            email, _, key = entry.partition("=")
+            person = as_person(email)
+            if person is None or person in found or len(key) < 16:
+                raise ValueError(
+                    "Write each key as email=key, one per person, with at least 16 characters."
+                )
+            found[person] = key
+        if len(set(found.values())) < len(found):
+            raise ValueError("Two people have the same key.")
+        return found
 
 
 class SlackSettings(Settings):

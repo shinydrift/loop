@@ -168,6 +168,11 @@ async def insert_run(
     return await cur.fetchone()
 
 
+_SHARE = """case when r.agent = 'email'
+                  or exists (select 1 from pull_requests p where p.run_id = r.id)
+             then 'outside' else r.requested_by end"""
+
+
 class RunQueue:
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self.pool = pool
@@ -472,6 +477,17 @@ class RunQueue:
         decided_by: str | None = None,
     ) -> Action | None:
         """Record a person's decision, and continue the run once nothing is pending."""
+        status = "approved" if approve else "rejected"
+        return await self._answer(run_id, action_id, status, note, decided_by)
+
+    async def _answer(
+        self,
+        run_id: UUID,
+        action_id: UUID,
+        status: str,
+        note: str | None = None,
+        decided_by: str | None = None,
+    ) -> Action | None:
         async with self.pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 "select finished_at, stop_requested from runs where id = %s for update", (run_id,)
@@ -486,7 +502,6 @@ class RunQueue:
                 return None
             if action.status != "pending" or run["finished_at"] or run["stop_requested"]:
                 raise NotPending
-            status = "approved" if approve else "rejected"
             await cur.execute(
                 "update actions set status = %s, note = %s, decided_by = %s, decided_at = now() "
                 "where id = %s returning *",
@@ -541,6 +556,56 @@ class RunQueue:
             cur = conn.cursor(row_factory=class_row(Event))
             await cur.execute("select * from run_events where run_id = %s order by id", (run_id,))
             return await cur.fetchall()
+
+    async def expire_actions(self, hours: float) -> int:
+        """Take silence for a no, so that a conversation does not wait forever."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select id, run_id from actions where status = 'pending' "
+                "and created_at < now() - make_interval(secs => %s)",
+                (hours * 3600,),
+            )
+            old = await cur.fetchall()
+        expired = 0
+        for row in old:
+            try:
+                await self._answer(row["run_id"], row["id"], "expired")
+                expired += 1
+            except NotPending:
+                pass  # Someone answered just now, or the run was stopped.
+        return expired
+
+    async def agent_of(self, thread_id: UUID) -> str | None:
+        """The agent that a conversation began with. None if there is no such conversation."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select agent from runs where thread_id = %s order by seq limit 1", (thread_id,)
+            )
+            row = await cur.fetchone()
+            return row["agent"] if row else None
+
+    async def spent_share(self, run_id: UUID) -> tuple[str | None, Decimal]:
+        """Who has to share a part of the daily limit with this run, and what they spent today.
+
+        "outside" is what strangers start, by email or a pull request. None is the API without a
+        person.
+        """
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                f"""
+                with me as (select {_SHARE} as share from runs r where r.id = %s)
+                select me.share, (
+                    select coalesce(sum(e.cost_usd), 0)
+                    from run_events e join runs r on r.id = e.run_id
+                    where e.cost_usd is not null
+                      and e.created_at >= date_trunc('day', now(), 'UTC')
+                      and {_SHARE} = me.share) as spent
+                from me
+                """,
+                (run_id,),
+            )
+            row = await cur.fetchone()
+            return row["share"], row["spent"]
 
     async def spent(self, run_id: UUID) -> tuple[Decimal, Decimal]:
         """US dollars spent by this run, and by all runs since midnight UTC."""

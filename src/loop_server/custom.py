@@ -25,6 +25,7 @@ from loop_server.guard import Access, current_run_id
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
+from loop_server.services import ACCESS as GITHUB_ACCESS
 
 PREFIX = "custom:"
 MAX_PER_PERSON = 20
@@ -145,7 +146,7 @@ class CustomAgent:
 
     def describe(self) -> str:
         lines = [f"{self.name}, made by {self.owner}"]
-        if self.cron:
+        if self.cron and self.next_at:
             when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime("%a %d %b %Y %H:%M")
             lines.append(f"Runs on a schedule ({self.cron} {self.timezone}), next {when}")
         if self.watches:
@@ -183,6 +184,17 @@ class CustomAgents:
             cur = await conn.execute("select requested_by from runs where id = %s", (run_id,))
             if not agent.is_own((await cur.fetchone())["requested_by"]):
                 await note_outside_text(conn, run_id)
+
+    async def is_trusted(self, key: str, person: str | None) -> bool:
+        """Whether this person once approved that this version reads GitHub with their access."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select 1 from actions a join runs r on r.id = a.run_id "
+                "where r.agent = %s and r.requested_by = %s and a.tool = any(%s) "
+                "and a.status in ('approved', 'executing', 'done', 'failed') limit 1",
+                (key, person, list(GITHUB_ACCESS)),
+            )
+            return await cur.fetchone() is not None
 
     async def watching(self) -> list[CustomAgent]:
         return await self._find(f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' order by a.name", ())
@@ -392,7 +404,10 @@ def _valid[Model: BaseModel](kind: type[Model], args: dict[str, Any]) -> Model:
         raise Refused("; ".join(problems)) from None
 
 
-def access(agent: CustomAgent, tool_name: str, person: str | None) -> Access:
+def access(agent: CustomAgent, tool_name: str, person: str | None, trusted: bool = False) -> Access:
+    """trusted: this person let this version read GitHub with their access before."""
+    if tool_name in GITHUB_ACCESS:
+        return Access.ALLOW if trusted or agent.is_own(person) else Access.ASK
     if tool_name not in CHANGES_NOTES:
         return Access.ALLOW
     return Access.CAREFUL if agent.is_own(person) else Access.ASK

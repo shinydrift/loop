@@ -187,7 +187,7 @@ with here as (
     join runs r on r.thread_id <> h.thread_id or coalesce(r.part, 0) <> h.part
     join slack_conversations c on c.thread_id = r.thread_id
     join threads t on t.id = r.thread_id
-    where r.finished_at is not null and r.purpose is null
+    where r.finished_at is not null and r.purpose is null and r.message <> ''
       and (r.agent = 'assistant' or r.agent like 'custom:%%')
       and exists (select 1 from runs mine
                   where mine.thread_id = r.thread_id and mine.requested_by = h.person)

@@ -270,3 +270,36 @@ def test_cost_counts_cached_tokens_at_their_own_price():
 def test_a_model_without_a_price_is_refused(database_url):
     with pytest.raises(ValueError, match="LOOP_PRICES"):
         Settings(database_url=database_url, model="other:model").price()
+
+
+async def test_silence_counts_as_a_no(queue, settings, outbox):
+    worker = make_worker(queue, settings, ["send"], [outbox.send], {"send": Access.ASK})
+    run = await queue.enqueue("go")
+    async with serving(worker):
+        [action] = await waiting(queue, run)
+        assert await queue.expire_actions(1) == 0
+        assert await queue.expire_actions(0) == 1
+        [done] = await finish(queue, run)
+        with pytest.raises(NotPending):
+            await queue.decide(run.id, action.id, True)
+    [action] = await queue.list_actions(run.id)
+    assert (done.status, action.status, action.decided_by) == ("succeeded", "expired", None)
+    assert outbox.sent == 0
+
+
+async def test_nobody_uses_up_the_whole_day(queue, settings):
+    limits = {"max_person_day_usd": Decimal(1), "max_outside_day_usd": Decimal(1)}
+    settings = settings.model_copy(update=limits)
+    worker = make_worker(queue, settings, [], [], {})
+    worker.agents["email"] = worker.agents["assistant"]
+    runs = []
+    async with serving(worker):
+        for person, agent in (("a@x.test", "email"), ("b@x.test", "email"), ("a@x.test", None)):
+            run = await queue.enqueue("x", requested_by=person, agent=agent or "assistant")
+            runs += await finish(queue, run)
+        for person in ("a@x.test", "b@x.test", None, None):
+            runs += await finish(queue, await queue.enqueue("x", requested_by=person))
+    # Emails share one part, each person has another, and the API without a person has none.
+    failed = [run.status == "failed" for run in runs]
+    assert failed == [False, True, False, True, False, False, False]
+    assert "Emails and new pull requests" in runs[1].error and "a@x.test" in runs[3].error

@@ -20,8 +20,10 @@ from loop_server.email import (
     OwnerIsAnswering,
     email_tools,
     match,
+    own_words,
     prompt,
     report,
+    texts_in,
     why_automatic,
 )
 from loop_server.worker import Worker
@@ -259,3 +261,33 @@ def test_an_email_cannot_pretend_to_end():
 
 def test_the_two_agents_share_no_tools():
     assert not set(ACCESS) & set(ASSISTANT_ACCESS)
+
+
+THEIRS = "Could you send the price list for the blue mugs?"
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        f"On Mon, Eve <eve@x.test>\nwrote:\n\n{THEIRS}",
+        f"Am Mo., 1. Dez. 2026 um 10:00 Uhr schrieb Eve <eve@x.test>:\n{THEIRS}",
+        f"-----Original Message-----\n{THEIRS}",
+        f"From: Eve\nSent: Monday\nTo: Me\nSubject: Hi\n\nand {THEIRS}",
+        f"*Von:* Eve\n*Gesendet:* Montag\n*An:* Ich\n\nund {THEIRS}",
+        f"差出人: Eve <eve@x.test>\n日時: 1\n宛先: 2\n\nand {THEIRS}",
+        f"Some program put this here\n{THEIRS}",
+    ],
+)
+def test_no_quote_counts_as_the_owners_words(quote):
+    found = own_words(f"Yes, here it is.\n\n{quote}", "eve@x.test", THEIRS)
+    assert found.startswith("Yes, here it is.") and "blue mugs" not in found
+
+
+def test_what_the_owner_wrote_is_kept():
+    text = "Price: 5\nDate: Monday\nPlace: here\nBest regards"
+    assert own_words(text, "eve@x.test", "Best regards") == text
+
+
+def test_the_email_is_found_in_what_the_agent_was_sent():
+    email = Email("m", "c", "e@x.test", "Eve", "me", "Hi", datetime.now(UTC), "body", "before")
+    assert texts_in(prompt(email)) == "body\nbefore" and texts_in("") == ""

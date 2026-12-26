@@ -10,6 +10,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
+from difflib import unified_diff
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -21,12 +22,13 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetryHandler
 from slack_sdk.web.async_client import AsyncWebClient
 
-from loop_server import pulls
+from loop_server import leavers, pulls
 from loop_server.config import SlackSettings
 from loop_server.conversations import Conversations
-from loop_server.custom import CustomAgents, addressed
+from loop_server.custom import AgentRemoved, CustomAgent, CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
+from loop_server.services import ACCESS as GITHUB_ACCESS
 from loop_server.signin import (
     GITHUB,
     GMAIL,
@@ -85,15 +87,13 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     app = make_app(queue, client, me["team_id"], sign_ins, settings.is_local)
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
-    leavers = asyncio.create_task(
-        forget_leavers(Members(client, me["team_id"]), sign_ins) if sign_ins else asyncio.sleep(0)
-    )
+    watching = asyncio.create_task(forget_leavers(queue, Members(client, me["team_id"])))
     try:
         await Delivery(queue, client, settings.github_slack_channel).serve(
             stop, settings.poll_seconds
         )
     finally:
-        leavers.cancel()
+        watching.cancel()
         await socket.close_async()
 
 
@@ -165,14 +165,14 @@ async def use_emails(queue: RunQueue, client: AsyncWebClient) -> None:
         log.exception("could not replace the Slack user ids; trying again at the next start")
 
 
-async def forget_leavers(members: Members, sign_ins: SignIns) -> None:
-    """Drop the sign-ins of people who left, as their agents may still run on a schedule."""
+async def forget_leavers(queue: RunQueue, members: Members) -> None:
+    """End what goes on for people who left, as schedules and agents run without them."""
     while True:
         try:
-            for person in await sign_ins.people():
+            for person in await leavers.people(queue.pool):
                 if await members.with_email(person) is None:
-                    await sign_ins.forget(person)
-                    log.info("forgot the sign-in of %s, who may no longer use this", person)
+                    await leavers.end_all(queue.pool, person)
+                    log.info("ended everything of %s, who may no longer use this", person)
         except Exception:
             log.exception("could not check who left; trying again")
         await asyncio.sleep(LEAVERS_SECONDS)
@@ -253,6 +253,7 @@ class Connecting:
     async def _finish(self, person: str, code: Code, private: dict[str, str]) -> None:
         try:
             tokens = await self.sign_ins.github.wait(code)
+            await self.sign_ins.github.check_owner(tokens["access_token"], person)
             account = await self.sign_ins.github.account(tokens["access_token"])
             await self.sign_ins.save(person, account, tokens)
             text = (
@@ -486,7 +487,8 @@ class Delivery:
     async def announce_action(self) -> bool:
         return await self._post_next(
             """
-            select a.id, a.run_id, a.tool, a.args, r.requested_by, c.channel, c.thread_ts
+            select a.id, a.run_id, a.tool, a.args, r.requested_by, r.agent, c.channel,
+                   c.thread_ts
             from actions a join runs r on r.id = a.run_id
                            join slack_conversations c on c.thread_id = r.thread_id
             where a.status = 'pending' and a.announced_at is null
@@ -508,7 +510,20 @@ class Delivery:
         return approval_messages({**action, "user_id": user and user["id"], "about": about})
 
     async def _about(self, action: dict[str, Any]) -> str | None:
-        """What an id in the arguments stands for, as nobody should approve what they cannot see."""
+        """What the arguments do not say, as nobody should approve what they cannot see."""
+        agents = CustomAgents(self.queue.pool)
+        if action["tool"] in ("save_agent", "remove_agent"):
+            existing = await agents.named(str(action["args"].get("name", "")))
+            return existing and what_changes(existing, action["tool"], action["args"])
+        if action["tool"] in GITHUB_ACCESS:
+            try:
+                maker = (await agents.of_run(action["agent"])).saved_by
+            except AgentRemoved:
+                return "This agent was removed in the meantime."
+            return (
+                f"The agent that asks follows instructions from {maker}. If you approve, it can "
+                "read GitHub with your access whenever you use it, until its instructions change."
+            )
         async with self.queue.pool.connection() as conn:
             if action["tool"] == "cancel_schedule":
                 cur = await conn.execute(
@@ -653,7 +668,7 @@ class Delivery:
             row = await cur.fetchone()
             if row is None:
                 return False
-            text = f"**{row['name']}** cannot look for new pull requests now. {row['trouble']}"
+            text = f"**{row['name']}** is not working. {row['trouble']}"
             try:
                 await self.client.chat_postMessage(channel=row["channel"], markdown_text=text)
             except SlackApiError as error:
@@ -746,6 +761,29 @@ def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
         for choice in choices
     ]
     return [{"text": question, "blocks": [*blocks, {"type": "actions", "elements": buttons}]}]
+
+
+def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any]) -> str:
+    """How the agent that is there now differs from what would take its place."""
+    if tool == "remove_agent":
+        return f"This removes the agent that {existing.owner} made, for everyone."
+    lines = [f"This replaces the agent that {existing.owner} made. What changes:"]
+    now = {
+        "tools": sorted(existing.tools),
+        "cron": existing.cron,
+        "timezone": existing.timezone,
+        "watch_repositories": existing.watches,
+    }
+    for name, value in now.items():
+        new = args.get(name) or ("UTC" if name == "timezone" else [] if name != "cron" else None)
+        new = sorted(new) if name == "tools" else new
+        if new != value:
+            lines.append(f"{name}: {value or 'none'} -> {new or 'none'}")
+    old, new = existing.instructions.splitlines(), str(args.get("instructions", "")).splitlines()
+    # Without its first two lines, which name files, and those that say where a change is.
+    changes = list(unified_diff(old, new, n=0, lineterm=""))[2:]
+    lines += [line for line in changes if not line.startswith("@@")]
+    return "\n".join(lines if len(lines) > 1 else [*lines, "nothing"])
 
 
 def show_hidden(text: str) -> str:
