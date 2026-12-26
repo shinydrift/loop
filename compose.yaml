@@ -47,13 +47,16 @@ services:
     environment:
       <<: *environment
       LOOP_SANDBOX_SOCKET: /run/sandbox/socket
+      LOOP_LOOM_KEY_FILE: /run/loom-key/private.pem
+      LOOP_LOOM_TOOLS: /config/loom/tools.json
     depends_on:
       migrate:
         condition: service_completed_successfully
       # Only for the order. Without the sandbox, everything but running code still works.
       sandbox:
         condition: service_started
-    volumes: [".:/config:ro", "sandbox:/run/sandbox:ro"]
+    volumes: [".:/config:ro", "sandbox:/run/sandbox:ro", "loom-key:/run/loom-key:ro"]
+    networks: [default, loom]
 
   # Runs the code that agents write. It is cut off from everything: no network, no settings and no
   # secrets. The worker reaches it through a socket in a folder that only the two share.
@@ -97,6 +100,39 @@ services:
     command: loop-server github
     profiles: [github]
 
+  # Business data for agents. Needs LOOP_LOOM_URL in .env: docker compose --profile loom up --build
+  loom:
+    image: loop-loom
+    build: loom
+    volumes: ["loom-public:/run/loom-public:ro"]
+    # Only the worker can reach it, and it can reach neither the database nor the internet.
+    networks: [loom]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 1g
+    depends_on:
+      loom-key:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    profiles: [loom]
+
+  loom-key:
+    image: loop-server
+    build: .
+    command: loop-server loom-key /run/loom-key/private.pem /run/loom-public/jwks.json
+    volumes: ["loom-key:/run/loom-key", "loom-public:/run/loom-public"]
+    network_mode: none
+    profiles: [loom]
+
+networks:
+  default:
+  loom:
+    internal: true
+
 volumes:
   postgres:
   sandbox:
+  loom-key:
+  loom-public:

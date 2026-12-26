@@ -5,6 +5,7 @@ asked, and again when the change is made.
 """
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -25,7 +26,7 @@ from loop_server.guard import Access, current_run_id
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
-from loop_server.services import ACCESS as GITHUB_ACCESS
+from loop_server.services import service_of
 
 PREFIX = "custom:"
 MAX_PER_PERSON = 20
@@ -49,6 +50,7 @@ TOOLS = {
     "forget": "remove such a note",
     "run_python": "calculate and work on data with Python code, in a sandbox without internet",
     "github": "read code, issues and pull requests on GitHub, as the person it works for",
+    "loom": "look up business data in Loom, as the person it works for, if the server has it",
 }
 
 CHANGES_NOTES = {"remember", "forget"}
@@ -186,16 +188,16 @@ class CustomAgents:
             if not agent.is_own((await cur.fetchone())["requested_by"]):
                 await note_outside_text(conn, run_id)
 
-    async def is_trusted(self, key: str, person: str | None) -> bool:
-        """Whether this person once approved that this version reads GitHub with their access."""
+    async def trusted_with(self, key: str, person: str | None) -> set[str | None]:
+        """The services that this person once let this version read with their access."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select 1 from actions a join runs r on r.id = a.run_id "
-                "where r.agent = %s and r.requested_by = %s and a.tool = any(%s) "
-                "and a.status in ('approved', 'executing', 'done', 'failed') limit 1",
-                (key, person, list(GITHUB_ACCESS)),
+                "select distinct a.tool from actions a join runs r on r.id = a.run_id "
+                "where r.agent = %s and r.requested_by = %s "
+                "and a.status in ('approved', 'executing', 'done', 'failed')",
+                (key, person),
             )
-            return await cur.fetchone() is not None
+            return {service_of(row["tool"]) for row in await cur.fetchall()}
 
     async def watching(self) -> list[CustomAgent]:
         return await self._find(f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' order by a.name", ())
@@ -405,10 +407,12 @@ def _valid[Model: BaseModel](kind: type[Model], args: dict[str, Any]) -> Model:
         raise Refused("; ".join(problems)) from None
 
 
-def access(agent: CustomAgent, tool_name: str, person: str | None, trusted: bool = False) -> Access:
-    """trusted: this person let this version read GitHub with their access before."""
-    if tool_name in GITHUB_ACCESS:
-        return Access.ALLOW if trusted or agent.is_own(person) else Access.ASK
+def access(
+    agent: CustomAgent, tool_name: str, person: str | None, trusted: Collection[str | None] = ()
+) -> Access:
+    """trusted: the services that this person let this version read with their access before."""
+    if service := service_of(tool_name):
+        return Access.ALLOW if service in trusted or agent.is_own(person) else Access.ASK
     if tool_name not in CHANGES_NOTES:
         return Access.ALLOW
     return Access.CAREFUL if agent.is_own(person) else Access.ASK

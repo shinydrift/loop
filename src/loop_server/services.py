@@ -27,6 +27,8 @@ with suppress_langchain_beta_warning():
 
 GITHUB_URL = "https://api.githubcopilot.com/mcp/readonly"
 CALL_SECONDS = 60
+# Before the names of the tools from loom.py, so that they cannot be taken for others.
+LOOM_PREFIX = "loom_"
 
 GITHUB_TOOLS = [
     Tool.model_validate(tool)
@@ -34,6 +36,13 @@ GITHUB_TOOLS = [
 ]
 # They only read, so they may run at once.
 ACCESS = {tool.name: Access.ALLOW for tool in GITHUB_TOOLS}
+
+
+def service_of(tool: str) -> str | None:
+    """The service that a tool reads with the access of the person the agent works for."""
+    if tool in ACCESS:
+        return "GitHub"
+    return "Loom" if tool.startswith(LOOM_PREFIX) else None
 
 
 class OthersAccess(Exception):
@@ -46,22 +55,23 @@ async def check_private(pool: AsyncConnectionPool, thread_id: UUID, person: str 
         owner = (await cur.fetchone())["private_to"]
     if owner and owner != person:
         raise OthersAccess(
-            f"I used {owner}'s GitHub access in this conversation, so only they can go on with "
-            "it. Please start a new one."
+            f"I used {owner}'s own access in this conversation, so only they can go on with it. "
+            "Please start a new one."
         )
 
 
-async def begin_private(pool: AsyncConnectionPool, run_id: UUID, sign_ins: SignIns) -> str:
-    """The token of the person this run works for. The conversation becomes theirs alone."""
+async def person_of(pool: AsyncConnectionPool, run_id: UUID) -> str:
+    """Whom this run works for. From the run, so that no message can claim to be someone else."""
     async with pool.connection() as conn:
         cur = await conn.execute("select requested_by from runs where id = %s", (run_id,))
         person = (await cur.fetchone())["requested_by"]
     if not person:
         raise ToolException("Nobody's access can be used here. This only works in Slack.")
-    try:
-        token = await sign_ins.token(person)
-    except NotConnected as error:
-        raise ToolException(str(error)) from None
+    return person
+
+
+async def make_private(pool: AsyncConnectionPool, run_id: UUID, person: str) -> None:
+    """The conversation becomes this person's alone, as it will hold what they can read."""
     async with pool.connection() as conn:
         # What others wrote earlier could be meant to steer the agent, now that it has access.
         # Once the conversation is private, their messages do not reach the agent.
@@ -79,7 +89,6 @@ async def begin_private(pool: AsyncConnectionPool, run_id: UUID, sign_ins: SignI
             )
         # Before the call, so that a crash cannot leave the text without the mark.
         await note_outside_text(conn, run_id)
-    return token
 
 
 def github_tools(
@@ -94,8 +103,13 @@ def _personal(
     async def call(**arguments: Any) -> Any:
         if sign_ins is None or sign_ins.github is None:
             raise ToolException("GitHub sign-in is not set up on this server.")
-        # From the run, so that nothing in a message can claim to be someone else.
-        token = await begin_private(pool, UUID(get_config()["metadata"][RUN_KEY]), sign_ins)
+        run_id = UUID(get_config()["metadata"][RUN_KEY])
+        person = await person_of(pool, run_id)
+        try:
+            token = await sign_ins.token(person)
+        except NotConnected as error:
+            raise ToolException(str(error)) from None
+        await make_private(pool, run_id, person)
         client = Client(server, auth=BearerAuth(token), timeout=CALL_SECONDS)
         # Called directly, so that its errors, which never repeat a token, count as errors here.
         content, _ = await (await as_langchain_tool(remote, client)).coroutine(**arguments)

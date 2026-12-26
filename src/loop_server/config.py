@@ -2,6 +2,7 @@
 
 import re
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
@@ -99,6 +100,13 @@ class Settings(BaseSettings):
 
     # Where the sandbox part listens. Empty means that agents cannot run code.
     sandbox_socket: str = ""
+
+    # Where Loom answers, such as http://loom:8765/mcp. Empty means no business data for agents.
+    loom_url: str = ""
+    # The key that tells Loom who is asking, from "loop-server loom-key".
+    loom_key_file: Path = Path("loom-key.pem")
+    # The tools that agents may use, from "loop-server loom-tools".
+    loom_tools: Path = Path("loom/tools.json")
 
     # For people's own sign-ins. The key encrypts them. To change it, put the new key in front of
     # the old one, with a comma between them.
