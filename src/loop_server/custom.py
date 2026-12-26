@@ -47,6 +47,7 @@ TOOLS = {
     "current_time": "the date and time in any timezone",
     "remember": "save a note about the person it works for",
     "forget": "remove such a note",
+    "run_python": "calculate and work on data with Python code, in a sandbox without internet",
     "github": "read code, issues and pull requests on GitHub, as the person it works for",
 }
 
@@ -453,8 +454,9 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         Args:
             name: Short and lower case, such as "release-notes". Letters, digits and dashes.
             instructions: The job, complete, as the agent knows nothing of this conversation.
-            tools: Any of "current_time", "remember", "forget" and "github" (read code, issues and
-                pull requests, with the access of whoever uses it). Leave out what it does not need.
+            tools: Any of "current_time", "remember", "forget", "run_python" (calculate and work on
+                data) and "github" (read code, issues and pull requests, with the access of whoever
+                uses it). Leave out what it does not need.
             cron: To run it by itself: a five-field cron expression, at most once an hour. Its
                 answers are posted in this Slack channel.
             timezone: IANA timezone the cron expression is in, such as Asia/Kolkata.

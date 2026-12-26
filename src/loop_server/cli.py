@@ -49,8 +49,8 @@ async def run_worker(settings: Settings) -> None:
         queue = RunQueue(pool)
         model = make_model(settings)
         sign_ins = make_sign_ins(pool, settings)
-        agents = build_agents(model, queue, sign_ins)
-        custom = CustomBuilder(model, queue, sign_ins)
+        agents = build_agents(model, queue, sign_ins, settings.sandbox_socket)
+        custom = CustomBuilder(model, queue, sign_ins, settings.sandbox_socket)
         await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)
 
 

@@ -145,8 +145,8 @@ instructions, shows exactly what it will save, and saves it after you press Appr
   not, and asks before it changes a note.
 - **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
   summaries](#pull-request-summaries).
-- It can get these tools: the time, saving and removing notes, and reading GitHub. None can make
-  or change agents.
+- It can get these tools: the time, saving and removing notes, running Python code, and reading
+  GitHub. None can make or change agents.
 
 | Role | What it adds |
 |---|---|
@@ -367,6 +367,45 @@ Why 50,000: after a pause the cache is often gone, and the whole conversation is
 At this size that is $0.09 with Gemini 4 Hydrogen, $0.25 with Claude Opus 5.6 and $0.50 with GPT-6.3
 Astra, all below the limit of $1 per run.
 
+## Running code
+
+loop can write Python and run it, for sums, dates, statistics and work on data. Agents that people
+make can get this too. The code runs in the `sandbox` part, which starts with the others:
+
+- **Every piece of code gets a sandbox of its own**, thrown away right after. Nothing is left for
+  the next one, so nothing passes from one conversation or person to another.
+- **A second kernel stands in between.** The sandbox is [gVisor](https://gvisor.dev), which answers
+  the code's requests itself instead of passing them to the real kernel. So a flaw in the real
+  kernel is much harder to reach than from a plain container.
+- **No network and no secrets.** The code gets only the files that the agent names, from its own
+  conversation. The container around it has no network either, no settings, no rights, a read-only
+  disk, and none of loop's code. The worker talks to it through a socket in a folder they share, and
+  nothing in loop can control Docker.
+- **Limits**: 30 seconds, 768 MB of memory and 64 processes for each, and 2 GB for all together. Two
+  run at once, and others wait.
+- **What comes back is not trusted.** The worker checks its size and form, keeps text files only, and
+  saves them among the agent's files in that conversation.
+- **It needs no approval**, because it cannot change anything outside its conversation. There is
+  Python with numpy and pandas, and nothing can be installed. It has no access to repositories yet.
+
+To turn it off at once, run `docker compose stop sandbox`. The agent then says that it cannot run
+code, and the rest goes on. To check it, attack it. This tries to reach the network, find secrets,
+break out and use up everything, and fails if anything gets through:
+
+```bash
+docker compose exec -T worker python /config/sandbox/attack.py
+```
+
+- **Update gVisor now and then**, as it is what keeps the code in. The release and its checksums are
+  in [`sandbox/Dockerfile`](sandbox/Dockerfile).
+- **On Ubuntu 24.04 and later**, first run `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`,
+  or gVisor does not start. Docker Desktop on a Mac should not need it.
+- **On EKS**, run it next to the worker in the same pod, with a shared `emptyDir` for the socket, the
+  same limits, and [`seccomp.json`](sandbox/seccomp.json) as a `Localhost` profile. Nodes have to
+  allow user namespaces. The containers of a pod share a network, so there only gVisor keeps the
+  code off it. For code from strangers, put it in a pod of its own on nodes that run nothing else.
+  Nobody has tried this on EKS yet.
+
 ## Memory
 
 The agent keeps short notes about how you want things done, and sees them with every message.
@@ -408,6 +447,8 @@ settings are environment variables.
 | `loop-server email` | A background service, one copy |
 | `loop-server github` | A background service, one copy |
 
+The sandbox is an image of its own: see [Running code](#running-code).
+
 Workers hand their runs back when the host sends `SIGTERM`.
 
 Give each part only the secrets it needs, so that a flaw in one does not expose the rest. On one
@@ -439,7 +480,8 @@ plain environment variables and never restart by themselves.
   lease and then wakes, it may finish the step it was on before it notices. It cannot
   change the run's status or result.
 - **Failures** are retried with growing delays, up to 5 attempts (`LOOP_MAX_ATTEMPTS`).
-- **No shell.** The agent's files live inside its saved state.
+- **No shell.** The agent's files live inside its saved state. Code runs in a
+  [sandbox](#running-code), far from the server's secrets.
 
 ## Guardrails
 
@@ -514,4 +556,6 @@ uv run ruff check . && uv run ruff format --check .
 
 They use a scripted model and need no model key. `tests/test_crash.py` kills a real worker
 process in the middle of a run and checks that a second one finishes it. `tests/test_guard.py`
-covers the guardrails, and `tests/test_slack.py` runs against a local stand-in for Slack.
+covers the guardrails, `tests/test_slack.py` runs against a local stand-in for Slack, and
+`tests/test_sandbox.py` against one for the sandbox. The real one is attacked on GitHub, see [Running
+code](#running-code).
