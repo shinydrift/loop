@@ -331,6 +331,27 @@ def heading(repository: str, number: int, title: str, author: str) -> str:
     return f"**New pull request: [{repository} #{number}]({link})**\n{title} (by {author})"
 
 
+def only_github_links(text: str) -> str:
+    """Text by an agent that read what others wrote. They could have it put something private into
+    an address, for a click to send. So only links to GitHub stay, and show where they lead."""
+
+    def check(found: re.Match) -> str:
+        link = found[0].rstrip(").,;:!?'\"*_`]}")
+        # Without a query, as that can fill in a form there.
+        kept = re.fullmatch(r"https://github\.com(/[\w./%#@~+-]*)?", link, re.A)
+        return (link if kept else "(link removed)") + found[0][len(link) :]
+
+    # Takes "[text](address)" and "[text]: address" apart, so that no address is behind a text.
+    text = re.sub(r"\](?=[(:\[])", "] ", text)
+    text = re.sub(r"(?i)(?:[a-z][a-z0-9+.-]*://|mailto:|www\.)[^\s<>|]+", check, text)
+    # Slack may make links of bare names too. An invisible space stops that. Not in code, which it
+    # leaves alone and people copy.
+    parts = re.split(r"(```.*?```|`[^`\n]+`)", text, flags=re.S)
+    name = r"(?i)(?<![\w/.@-])((?:[\w-]+\.)+)(?=[a-z]{2,})"
+    parts[::2] = [re.sub(name, lambda m: f"{m[1]}\u200b", part) for part in parts[::2]]
+    return "".join(parts)
+
+
 def without_links(text: str) -> str:
     """Text that strangers had a hand in, without links and mentions that could mislead."""
     text = re.sub(r"\]\s?\([^)]*\)", "]", text)

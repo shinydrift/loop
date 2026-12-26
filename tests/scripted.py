@@ -34,6 +34,8 @@ class ScriptedModel(BaseChatModel):
     steps: list[str | list[str]] = []
     args: dict = {}
     offered: list[str] = []
+    # Arguments for one tool, where "args" does not fit.
+    args_of: dict[str, dict] = {}
 
     @property
     def _llm_type(self) -> str:
@@ -50,7 +52,11 @@ class ScriptedModel(BaseChatModel):
         if done < len(self.steps):
             step = self.steps[done]
             calls = [
-                {"name": name, "args": self.args, "id": f"call-{len(messages)}-{i}"}
+                {
+                    "name": name,
+                    "args": self.args_of.get(name, self.args),
+                    "id": f"call-{len(messages)}-{i}",
+                }
                 for i, name in enumerate([step] if isinstance(step, str) else step)
             ]
             reply = AIMessage("", tool_calls=calls, usage_metadata=usage)

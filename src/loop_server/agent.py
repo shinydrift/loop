@@ -76,11 +76,11 @@ FILE_ACCESS: dict[str, Access] = {
 }
 ACCESS: dict[str, Access] = {
     "current_time": Access.ALLOW,
-    "schedule_task": Access.ALLOW,
+    "schedule_task": Access.CAREFUL,
     "list_schedules": Access.ALLOW,
-    "cancel_schedule": Access.ALLOW,
-    "remember": Access.ALLOW,
-    "forget": Access.ALLOW,
+    "cancel_schedule": Access.CAREFUL,
+    "remember": Access.CAREFUL,
+    "forget": Access.CAREFUL,
     "search_conversations": Access.ALLOW,
     "read_conversation": Access.ALLOW,
     **custom.ACCESS,

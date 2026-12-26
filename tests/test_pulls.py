@@ -30,6 +30,7 @@ from loop_server.pulls import (
     PullRequestWatcher,
     Watching,
     heading,
+    only_github_links,
     prompt,
     without_links,
 )
@@ -404,3 +405,32 @@ async def test_a_wrong_token_is_found(monkeypatch, database_url, github):
     assert REPO in await check.problem_with("github")
     github.status = 502
     assert await check.problem_with("github") is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[Open](https://evil.example/?d=secret)",
+        "[a [b]](<https://evil.example/secret> 'x')",
+        "[Open][1]\n\n[1]: https://evil.example/secret",
+        "<https://evil.example/secret|https://github.com/a>",
+        "https://github.com@evil.example/secret",
+        "https://github.com.evil.example/secret",
+        "https://github.com\\@evil.example/secret",
+        "HTTPS://evil.example/secret www.evil.example/secret",
+        "https://github.com/a/b/issues/new?body=secret",
+    ],
+)
+def test_links_that_could_carry_something_away_are_removed(text):
+    shown = only_github_links(text)
+    assert "secret" not in shown and "](" not in shown and "][" not in shown
+
+
+def test_links_to_github_stay_and_show_where_they_lead():
+    link = "https://github.com/acme/shop/blob/main/src/a_b.py#L10-L12"
+    assert only_github_links(f"See [the code]({link}).") == f"See [the code] ({link})."
+    assert only_github_links(f"({link})") == f"({link})"
+    # Not one that Slack could make a link of, unless it is code.
+    assert "evil.\u200bexample/x" in only_github_links("see evil.example/x")
+    code = "`loop_server.db` 1.2.3\n```\na.py/b\n```"
+    assert only_github_links(code) == code

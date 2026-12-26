@@ -504,12 +504,34 @@ class Delivery:
             # The question matters more than mentioning the person in it.
             log.warning("could not look up who to ask", exc_info=True)
             user = None
-        return approval_messages({**action, "user_id": user and user["id"]})
+        about = await self._about(action)
+        return approval_messages({**action, "user_id": user and user["id"], "about": about})
+
+    async def _about(self, action: dict[str, Any]) -> str | None:
+        """What an id in the arguments stands for, as nobody should approve what they cannot see."""
+        async with self.queue.pool.connection() as conn:
+            if action["tool"] == "cancel_schedule":
+                cur = await conn.execute(
+                    "select s.task as text from schedules s "
+                    "join runs r on r.thread_id = s.thread_id where r.id = %s and s.id::text = %s",
+                    (action["run_id"], str(action["args"].get("schedule_id")).lower()),
+                )
+            elif action["tool"] == "forget":
+                if not action["channel"].startswith("D"):
+                    return "I do not show the note here, as others would see it."
+                cur = await conn.execute(
+                    "select text from notes where owner = %s and id::text = %s",
+                    (action["requested_by"], str(action["args"].get("note_id"))),
+                )
+            else:
+                return None
+            row = await cur.fetchone()
+        return f"That is: {row['text']}" if row else "There is no such entry."
 
     async def deliver_run(self) -> bool:
         return await self._post_next(
             """
-            select r.id, r.id as run_id, r.agent, r.status, r.output, r.error,
+            select r.id, r.id as run_id, r.agent, r.status, r.output, r.error, r.outside_text,
                    c.channel, c.thread_ts,
                    exists (select 1 from pull_requests p join runs f on f.id = p.run_id
                            where f.thread_id = r.thread_id) as about_pull_request
@@ -530,7 +552,7 @@ class Delivery:
             cur = await conn.execute(
                 """
                 select r.id as run_id, r.thread_id, r.agent, r.status, r.output, r.error, r.post_to,
-                       a.name
+                       r.outside_text, a.name
                 from runs r join custom_agent_versions v on r.agent = 'custom:' || v.id
                             join custom_agents a on a.id = v.agent_id
                 where r.post_to is not null and r.finished_at is not null
@@ -688,6 +710,8 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
     text = (run["output"] or "Done.").replace("<!", "<\u200b!")
     if run["agent"] == pulls.AGENT or run.get("about_pull_request"):
         text = pulls.without_links(text)
+    elif run.get("outside_text"):
+        text = pulls.only_github_links(text)
     return [
         {"markdown_text": text[start : start + MESSAGE_CHARACTERS]}
         for start in range(0, len(text), MESSAGE_CHARACTERS)
@@ -696,6 +720,8 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
 
 def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
     args = show_hidden(json.dumps(action["args"], indent=2, ensure_ascii=False))
+    if action.get("about"):
+        args += "\n" + show_hidden(action["about"])
     parts = [args[i : i + BLOCK_CHARACTERS] for i in range(0, len(args), BLOCK_CHARACTERS)]
     who = f"<@{action['user_id']}>, may" if action.get("user_id") else "May"
     question = f"{who} I use `{action['tool']}` with this?"

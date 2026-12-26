@@ -55,6 +55,7 @@ class Run:
     part: int | None
     purpose: str | None
     notes: str | None
+    outside_text: bool
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,15 @@ async def log_event(
     await conn.execute(
         "insert into run_events (run_id, kind, detail, cost_usd) values (%s, %s, %s, %s)",
         (run_id, kind, Json(detail), cost),
+    )
+
+
+async def note_outside_text(conn: AsyncConnection, run_id: UUID) -> None:
+    """Remember that this run is about to read what others wrote. See 013_outside_text.sql."""
+    await conn.execute(
+        "with r as (update runs set outside_text = true where id = %s returning thread_id) "
+        "update threads set outside_text = true where id = (select thread_id from r)",
+        (run_id,),
     )
 
 
@@ -400,6 +410,22 @@ class RunQueue:
             "where run_id = %s and status in ('pending', 'approved')",
             (run_id,),
         )
+
+    async def has_outside_text(self, run_id: UUID) -> bool:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("select outside_text from runs where id = %s", (run_id,))
+            return (await cur.fetchone())["outside_text"]
+
+    async def can_ask(self, run_id: UUID) -> bool:
+        """Whether a question gets to a person. Not from an agent that ran by its schedule, which
+        has no conversation until its answer is posted."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select r.post_to is null or exists (select 1 from slack_conversations c "
+                "where c.thread_id = r.thread_id) as can from runs r where r.id = %s",
+                (run_id,),
+            )
+            return (await cur.fetchone())["can"]
 
     async def was_proposed(self, run_id: UUID, tool_call_id: str) -> bool:
         async with self.pool.connection() as conn:
