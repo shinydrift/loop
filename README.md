@@ -163,8 +163,8 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 - **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
   summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, running Python code, reading GitHub,
-  looking up [business data](#business-data), and keeping [knowledge](#what-an-agent-knows). None can
-  make or change agents.
+  looking up [business data](#business-data), searching [documents](#documents), and keeping
+  [knowledge](#what-an-agent-knows). None can make or change agents.
 
 | Role | What it adds |
 |---|---|
@@ -511,6 +511,40 @@ docker compose run --rm -T knowledge tar -x -C /data < knowledge.tar      # put 
 docker compose start knowledge
 ```
 
+## Documents
+
+Agents can search your team's documents, such as policies or a handbook. They find the few parts that
+hold the words of a question, read on from there, and say which document the answer is from.
+
+1. Put the documents in a folder, as Markdown files that end in `.md`. Clear headings help, as they
+   decide where a document is cut and are searched too.
+2. Set these in `.env`. Without a folder, there are only two made-up pages to try it with:
+
+   ```bash
+   LOOP_DOCUMENTS_URL=http://documents:8765/mcp
+   LOOP_DOCUMENTS_FOLDER=/Users/ann/handbook
+   ```
+3. Start it together with the other parts you use, such as
+   `docker compose --profile slack --profile documents up --build`.
+4. Ask loop: "Make me an agent called handbook that answers questions about our policies, with
+   documents". Then ask it: `handbook: how long can customers return something?`
+
+- **Everyone who can talk to loop can read all of the folder**, through any agent with "documents". So
+  put only documents there that all of them may see.
+- **After a change to the documents**, run `docker compose --profile documents up -d --force-recreate
+  documents`. They are read when it starts. The log says how many there are, and which could not be
+  read.
+- **It finds words, not meanings.** It ignores case, but "export" does not find "exports", nor does
+  "holiday" find "leave". Agents are told to try other words. Languages that are written without spaces
+  cannot be searched.
+- **Only the parts that an agent reads go to the model provider**, and are kept in the database like the
+  rest of the conversation. The documents stay out of git and out of the images.
+- **What a document says could be meant to trick the agent**, if others can write in the folder. So, as
+  with GitHub, loop then asks before it changes your notes, and answers keep no links except to GitHub.
+  The conversation stays open to everyone in it.
+- The part can read the folder but not change it, and it can reach neither the database nor the internet.
+- To turn it off, empty `LOOP_DOCUMENTS_URL` and run `docker compose stop documents`.
+
 ## Memory
 
 The agent keeps short notes about how you want things done, and sees them with every message.
@@ -554,7 +588,7 @@ settings are environment variables.
 
 The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
 data](#business-data), and [what an agent knows](#what-an-agent-knows), which needs a disk that stays
-and only one copy. loop's messages to Loom are not encrypted, so run it in the worker's pod, or
+and only one copy. For [documents](#documents), mount the folder at `/files`. loop's messages to Loom are not encrypted, so run it in the worker's pod, or
 put https in front of it.
 
 Workers hand their runs back when the host sends `SIGTERM`.

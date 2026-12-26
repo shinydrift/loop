@@ -7,10 +7,11 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 
-from loop_server import custom, email, knowledge, loom, memory, pulls, sandbox, services
+from loop_server import custom, documents, email, knowledge, loom, memory, pulls, sandbox, services
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue
+from loop_server.documents import Documents
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
 from loop_server.signin import SignIns
@@ -31,6 +32,7 @@ def build_agents(
     sandbox_socket: str = "",
     business: Loom | None = None,
     known: Knowledge | None = None,
+    written: Documents | None = None,
 ) -> dict[str, CompiledStateGraph]:
     saver = AsyncPostgresSaver(queue.pool)
     email_tools = email.email_tools(queue)
@@ -48,6 +50,8 @@ def build_agents(
         instructions += loom.INSTRUCTIONS.format(kinds=", ".join(business.kinds))
     if known:
         instructions += knowledge.ABOUT
+    if written:
+        instructions += documents.ABOUT
     agents = {
         "assistant": build_agent(
             model,
@@ -95,6 +99,7 @@ class CustomBuilder:
         sandbox_socket: str = "",
         business: Loom | None = None,
         known: Knowledge | None = None,
+        written: Documents | None = None,
     ) -> None:
         self.model = model
         self.queue = queue
@@ -103,6 +108,7 @@ class CustomBuilder:
         self.tools["run_python"] = sandbox.sandbox_tools(sandbox_socket)
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
         self.tools["loom"] = loom.loom_tools(queue.pool, business) if business else []
+        self.tools["documents"] = documents.document_tools(queue.pool, written) if written else []
         self.known = known
         self.changes = Changes(queue.pool, known) if known else None
         self.tools["knowledge"] = knowledge.knowledge_tools(self.changes) if self.changes else []
@@ -123,6 +129,8 @@ class CustomBuilder:
         names = [name for name in agent.tools if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]
         instructions = custom.INSTRUCTIONS.format(name=agent.name, job=agent.instructions)
+        if self.tools["documents"] and "documents" in names:
+            instructions += documents.INSTRUCTIONS
         is_own, trusted, entries = agent.is_own(person), set(), []
         if self.known and "knowledge" in names:
             instructions += knowledge.INSTRUCTIONS

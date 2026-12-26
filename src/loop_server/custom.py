@@ -51,6 +51,7 @@ TOOLS = {
     "run_python": "calculate and work on data with Python code, in a sandbox without internet",
     "github": "read code, issues and pull requests on GitHub, as the person it works for",
     "loom": "look up business data in Loom, as the person it works for, if the server has it",
+    "documents": "search the team's documents, such as policies, if the server has them",
     "knowledge": "keep facts and rules for its job, the same for everyone who uses it",
 }
 

@@ -1,0 +1,13 @@
+objectType:
+  apiName: Document
+  description: A page that the team wrote, such as a policy or a part of a handbook
+  primaryKey: documentId
+  title: name
+  backing: { catalog: local, table: loop.documents }
+  properties:
+    # Where the file is in the folder, such as hr/leave.md.
+    - { name: documentId, type: string, column: id, unique: true }
+    - { name: name, type: string, column: name }
+    - { name: body, type: string, column: body }
+  # Search finds parts of the text, so an agent never has to read a long document whole.
+  passages: body

@@ -83,6 +83,31 @@ def sign(key_file: Path, audience: str, person: str, **more: str) -> str:
     return jwt.encode(claims, key, "ES256", headers={"kid": _public(key)["kid"]})
 
 
+class Unavailable(Exception):
+    """Loom did not answer, or not as expected."""
+
+
+async def ask_loom(
+    url: str,
+    key_file: Path,
+    audience: str,
+    person: str | None,
+    name: str,
+    arguments: dict[str, Any],
+    seconds: float,
+    **claims: str,
+) -> dict[str, Any]:
+    """Call one of its tools from loop's own code, and get what it returns."""
+    try:
+        token = sign(key_file, audience, person or "api", **claims)
+        async with Client(url, auth=BearerAuth(token), timeout=seconds) as client:
+            result = await client.call_tool(name, arguments)
+        return json.loads(result.content[0].text)
+    except Exception as error:
+        # Whatever it is, agents have to go on without. The token is in none of these errors.
+        raise Unavailable(f"{type(error).__name__}: {error}") from error
+
+
 _KEPT = ("name", "description", "input_schema")
 
 
