@@ -3,8 +3,8 @@
 FROM python:3.13-slim-bookworm
 # Loom, https://github.com/shinydrift/loom-ontology. For a new version, change both, and
 # requirements.txt if its needs changed.
-ARG COMMIT=9323ba8f3a00121c6406b427440022b8ff265b05
-ADD --checksum=sha256:64859cac38203126f39a6f90fe68b6ac53a91bf723302701458dc79d4688a426 \
+ARG COMMIT=d990f80cb7119ef01377ceeed7d9a0a623baafc6
+ADD --checksum=sha256:9eeaa3af8b9d902cbb1f037099c135deca549c422c6693b41e7ee15b38facd4b \
     https://github.com/shinydrift/loom-ontology/archive/${COMMIT}.tar.gz /loom.tar.gz
 RUN mkdir /loom && tar -xzf /loom.tar.gz -C /loom --strip-components 1 && rm /loom.tar.gz
 COPY requirements.txt /

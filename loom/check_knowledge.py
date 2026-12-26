@@ -28,6 +28,14 @@ async def main(step: str) -> None:
         pass
     else:
         raise AssertionError("another agent could remove it")
+    # loop never asks for this. Loom has to refuse it all the same.
+    values = {"knowledgeId": "for another", "agent": str(OTHER), "text": TEXT, "addedBy": PERSON}
+    try:
+        await knowledge._change("run_add_knowledge", values, ONE, PERSON)
+    except Unavailable as error:
+        assert "own-knowledge" in str(error), error
+    else:
+        raise AssertionError("an agent could add something for another one")
     if step == "remove":
         await knowledge.remove(ONE, PERSON, ENTRY)
         assert await knowledge.entries(ONE, PERSON) == []
