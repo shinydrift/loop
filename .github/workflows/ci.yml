@@ -29,7 +29,9 @@ jobs:
       - run: |
           sed -e 's/^LOOP_API_KEY=$/LOOP_API_KEY=only-for-this-check/' \
               -e 's/^ANTHROPIC_API_KEY=$/ANTHROPIC_API_KEY=made-up/' \
-              -e 's|^LOOP_LOOM_URL=$|LOOP_LOOM_URL=http://loom:8765/mcp|' .env.example > .env
+              -e 's|^LOOP_LOOM_URL=$|LOOP_LOOM_URL=http://loom:8765/mcp|' \
+              -e 's|^LOOP_KNOWLEDGE_URL=$|LOOP_KNOWLEDGE_URL=http://knowledge:8765/mcp|' \
+              .env.example > .env
           echo ANTHROPIC_BASE_URL=http://localhost:9 >> .env
       # Ubuntu keeps programs from making namespaces of their own, which gVisor's walls are built
       # with. "Running code" in the README has more on this.
@@ -53,6 +55,15 @@ jobs:
       - run: |
           for _ in $(seq 40); do docker compose logs loom | grep listening && break; sleep 1; done
           docker compose run --rm -T worker loop-server loom-tools | diff - loom/tools.json
+      # What an agent knows is out of reach for another agent, and outlives the container.
+      - run: |
+          started() { for _ in $(seq 40); do docker compose logs knowledge | grep listening && break; sleep 1; done; }
+          started
+          docker compose exec -T worker python /config/loom/check_knowledge.py save
+          docker compose rm --stop --force knowledge
+          docker compose --profile loom up --detach knowledge
+          started
+          docker compose exec -T worker python /config/loom/check_knowledge.py remove
       # Saving .env is enough to change the key. A broken file changes nothing.
       - run: |
           works() { curl --silent --fail localhost:8000/threads/$1/runs -H "Authorization: Bearer $2"; }

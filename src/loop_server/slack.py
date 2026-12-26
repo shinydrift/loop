@@ -25,7 +25,13 @@ from slack_sdk.web.async_client import AsyncWebClient
 from loop_server import leavers, pulls
 from loop_server.config import SlackSettings
 from loop_server.conversations import Conversations
-from loop_server.custom import AgentRemoved, CustomAgent, CustomAgents, addressed
+from loop_server.custom import (
+    CHANGES_KNOWLEDGE,
+    AgentRemoved,
+    CustomAgent,
+    CustomAgents,
+    addressed,
+)
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
 from loop_server.schedules import IN_REACH
@@ -557,7 +563,12 @@ class Delivery:
             return (
                 f"The agent that asks follows instructions from {maker}. If you approve, it can "
                 f"read {service} with your access whenever you use it, until its instructions "
-                "change."
+                "or its knowledge change."
+            )
+        if action["tool"] in CHANGES_KNOWLEDGE:
+            return (
+                "This changes what the agent knows, for everyone who uses it. The record of "
+                "changes in Loom keeps the text, also after it is removed."
             )
         async with self.queue.pool.connection() as conn:
             if action["tool"] == "cancel_schedule":

@@ -103,6 +103,8 @@ class Settings(BaseSettings):
 
     # Where Loom answers, such as http://loom:8765/mcp. Empty means no business data for agents.
     loom_url: str = ""
+    # Where the Loom answers that keeps what agents know. Empty means that they cannot keep any.
+    knowledge_url: str = ""
     # The key that tells Loom who is asking, from "loop-server loom-key".
     loom_key_file: Path = Path("loom-key.pem")
     # The tools that agents may use, from "loop-server loom-tools".

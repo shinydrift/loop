@@ -1,0 +1,9 @@
+action:
+  apiName: removeKnowledge
+  description: Take something away that an agent knows
+  targetObjectType: Knowledge
+  operation: delete
+  parameters:
+    - { name: knowledge, type: objectRef, objectType: Knowledge }
+  effects:
+    - deleteObject: { key: "{{ knowledge }}" }

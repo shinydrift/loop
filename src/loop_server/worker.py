@@ -14,6 +14,7 @@ from langgraph.graph.state import CompiledStateGraph
 from psycopg import AsyncConnection
 
 from loop_server import pulls
+from loop_server.agents import Built
 from loop_server.config import Settings
 from loop_server.conversations import Conversations, Part
 from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
@@ -44,14 +45,17 @@ async def execute(
     meter: SpendMeter,
     conversations: Conversations,
     memory: Memory | None = None,
+    knows: str = "",
 ) -> str | None:
     """Start the run, or continue it from its last saved step.
 
     Returns the agent's answer, or None if the run now waits for an approval.
     """
-    # The notes are for this run alone. They are never saved in the conversation, because others
-    # may go on with it. See context.py.
-    notes = await memory.as_text(owner_of(run)) if memory and not run.purpose else ""
+    # The notes, and what the agent knows, are for this run alone. They are never saved in the
+    # conversation, because others may go on with it. See context.py.
+    notes = ""
+    if not run.purpose:
+        notes = knows + (await memory.as_text(owner_of(run)) if memory else "")
     part = await conversations.enter(run, notes)
     config = {
         "configurable": {"thread_id": part.saved_as(run.thread_id)},
@@ -108,7 +112,7 @@ class Worker:
         agent: CompiledStateGraph,
         settings: Settings,
         others: Mapping[str, CompiledStateGraph] | None = None,
-        build_custom: Callable[[str, str | None], Awaitable[CompiledStateGraph]] | None = None,
+        build_custom: Callable[[str, str | None], Awaitable[Built]] | None = None,
     ) -> None:
         self.queue = queue
         self.agents = {"assistant": agent, **(others or {})}
@@ -194,10 +198,10 @@ class Worker:
 
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
         await check_private(self.queue.pool, run.thread_id, run.requested_by)
-        is_own = True
+        is_own, knows = True, ""
         if self.build_custom and run.agent.startswith(PREFIX):
-            agent = await self.build_custom(run.agent, run.requested_by)
-            is_own = (await self.custom.of_run(run.agent)).is_own(run.requested_by)
+            built = await self.build_custom(run.agent, run.requested_by)
+            agent, is_own, knows = built.graph, built.is_own, built.knows
         else:
             # A run whose agent is missing fails. It must not reach the general one, which has
             # more tools.
@@ -207,7 +211,9 @@ class Worker:
         strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)
         sees_notes = is_own and not strangers and run.agent != pulls.AGENT
         memory = self.memory if sees_notes else None
-        return await execute(agent, run, self.settings.max_steps, meter, self.conversations, memory)
+        return await execute(
+            agent, run, self.settings.max_steps, meter, self.conversations, memory, knows
+        )
 
     async def _record(self, run: Run, work: asyncio.Task) -> None:
         error = work.exception()

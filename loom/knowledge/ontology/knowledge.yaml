@@ -1,0 +1,13 @@
+objectType:
+  apiName: Knowledge
+  description: A fact or rule that one agent of loop gets with every message
+  primaryKey: knowledgeId
+  title: text
+  backing: { catalog: local, table: loop.knowledge }
+  properties:
+    - { name: knowledgeId, type: string, column: id, unique: true }
+    - { name: agent, type: string, column: agent }
+    - { name: text, type: string, column: text }
+    - { name: addedBy, type: string, column: added_by }
+    - { name: addedAt, type: timestamp, column: added_at }
+  searchable: [text, addedBy, addedAt]

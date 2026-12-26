@@ -151,7 +151,8 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 - **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
   summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, running Python code, reading GitHub,
-  and looking up [business data](#business-data). None can make or change agents.
+  looking up [business data](#business-data), and keeping [knowledge](#what-an-agent-knows). None can
+  make or change agents.
 
 | Role | What it adds |
 |---|---|
@@ -457,6 +458,46 @@ docker compose exec -T worker python /config/sandbox/attack.py
   code off it. For code from strangers, put it in a pod of its own on nodes that run nothing else.
   Nobody has tried this on EKS yet.
 
+## What an agent knows
+
+An agent can keep knowledge of its own in Loom: facts and rules for its job, the same for everyone who
+uses it. Your personal [notes](#memory) and the conversations stay in loop's database.
+
+1. Set this in `.env`, and start loop with `--profile loom`, as for [business data](#business-data):
+
+   ```bash
+   LOOP_KNOWLEDGE_URL=http://knowledge:8765/mcp
+   ```
+2. Ask loop: "Make me an agent called refunds that answers questions about refunds, with knowledge",
+   or "Give my agent refunds knowledge".
+3. Tell it: `refunds: from now on, refunds over $500 need Ann's approval`. It shows the exact text, and
+   knows it once you press Approve. It can also suggest something by itself.
+
+- **Only the agent's owner or an admin can add or remove something**, and each time they approve the
+  text. Everyone can use what the agent knows, so leave out what not everyone should read.
+- **An agent sees only its own knowledge.** loop signs which agent is asking, for one minute and for
+  each call, and Loom shows and removes only what belongs to that agent. A model has no say in it.
+- **What someone else added counts like a new version of the agent.** From then on, it no longer sees
+  your notes, and asks again before it uses your access. So if an admin adds something to your agent,
+  that holds for you too, until it is removed.
+- **It is sent with every message** to that agent, so there is room for 50 entries of up to 500
+  characters.
+- **When Loom does not answer**, the agent works without its knowledge and is told to say so if that
+  may matter.
+- **Loom's record of changes keeps every text**, also after it is removed, with who approved it. So
+  do not save secrets. What a removed agent knew stays there too, out of reach of other agents.
+- It runs in a Loom of its own, so a slow question about business data does not hold it up.
+
+It is kept in the volume whose name ends in `knowledge`, **which a backup of Postgres does not
+include**. To save a copy, and to put it back into an empty volume:
+
+```bash
+docker compose stop knowledge
+docker compose run --rm -T knowledge tar -c -C /data . > knowledge.tar    # save
+docker compose run --rm -T knowledge tar -x -C /data < knowledge.tar      # put back
+docker compose start knowledge
+```
+
 ## Memory
 
 The agent keeps short notes about how you want things done, and sees them with every message.
@@ -499,7 +540,8 @@ settings are environment variables.
 | `loop-server github` | A background service, one copy |
 
 The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
-data](#business-data). loop's messages to Loom are not encrypted, so run it in the worker's pod, or
+data](#business-data), and [what an agent knows](#what-an-agent-knows), which needs a disk that stays
+and only one copy. loop's messages to Loom are not encrypted, so run it in the worker's pod, or
 put https in front of it.
 
 Workers hand their runs back when the host sends `SIGTERM`.

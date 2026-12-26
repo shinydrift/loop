@@ -1,5 +1,5 @@
-# The part that serves business data, with Loom's retail example in it. It holds none of loop's own
-# code or secrets. See "Business data" in the README.
+# The parts that run Loom: business data, with Loom's retail example in it, and what agents know. It
+# holds none of loop's own code or secrets. See "Business data" and "What an agent knows" in the README.
 FROM python:3.13-slim-bookworm
 # Loom, https://github.com/shinydrift/loom-ontology. For a new version, change both, and
 # requirements.txt if its needs changed.
@@ -12,7 +12,10 @@ RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /requirem
 ENV PYTHONPATH=/loom/src PYTHONUNBUFFERED=1
 COPY loom.yaml /loom/examples/retail/loom.yaml
 RUN python /loom/examples/retail/seed.py
+COPY knowledge /knowledge
 COPY serve.py /
+# The volume takes its owner from this folder.
+RUN mkdir /data && chown 1002:1002 /data
 # Not the user of the other parts.
 USER 1002:1002
 CMD ["python", "/serve.py", "/loom/examples/retail/ontology"]

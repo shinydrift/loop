@@ -1,0 +1,20 @@
+action:
+  apiName: addKnowledge
+  description: Give an agent something to know
+  targetObjectType: Knowledge
+  operation: create
+  parameters:
+    - { name: knowledgeId, type: string }
+    - { name: agent, type: string }
+    - { name: text, type: string }
+    - { name: addedBy, type: string }
+  validation:
+    - { rule: "len(text) > 0", message: There has to be a text }
+  effects:
+    - createObject:
+        set:
+          knowledgeId: "{{ knowledgeId }}"
+          agent: "{{ agent }}"
+          text: "{{ text }}"
+          addedBy: "{{ addedBy }}"
+          addedAt: "now()"
