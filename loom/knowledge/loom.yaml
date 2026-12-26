@@ -31,7 +31,8 @@ governance:
   # No change without a record of it.
   edit_log: required
   policies:
-    # Holds for reading and for removing. What an agent adds carries its id, which loop's code sets.
+    # "rows" holds for reading and for removing, "writes" for what is added.
     - name: own-knowledge
       objectType: Knowledge
       rows: "object.agent == principal.agent"
+      writes: "object.agent == principal.agent"

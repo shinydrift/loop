@@ -263,7 +263,7 @@ and daily sales.
   before it changes your notes. An agent that someone else made asks before it uses your access. In a
   channel, others still see the answers.
 - **Only the worker can reach Loom**, and Loom can reach neither the database nor the internet.
-- **Loom answers one question at a time**, so a slow one holds up the others.
+- **Loom answers up to four questions at a time**, and further ones wait.
 - What an agent reads goes to the model provider, and is kept in the database like the rest of the
   conversation.
 
@@ -488,7 +488,8 @@ uses it. Your personal [notes](#memory) and the conversations stay in loop's dat
 - **Only the agent's owner or an admin can add or remove something**, and each time they approve the
   text. Everyone can use what the agent knows, so leave out what not everyone should read.
 - **An agent sees only its own knowledge.** loop signs which agent is asking, for one minute and for
-  each call, and Loom shows and removes only what belongs to that agent. A model has no say in it.
+  each call, and Loom shows, adds and removes only what belongs to that agent. A model has no say in
+  it.
 - **What someone else added counts like a new version of the agent.** From then on, it no longer sees
   your notes, and asks again before it uses your access. So if an admin adds something to your agent,
   that holds for you too, until it is removed.
