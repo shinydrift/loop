@@ -2,7 +2,7 @@
 x-server: &server
   image: loop-server
   build: .
-  environment:
+  environment: &environment
     LOOP_CONFIG_FILE: /config/.env
     LOOP_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/loop
   depends_on:
@@ -44,6 +44,39 @@ services:
   worker:
     <<: *server
     command: loop-server worker
+    environment:
+      <<: *environment
+      LOOP_SANDBOX_SOCKET: /run/sandbox/socket
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      # Only for the order. Without the sandbox, everything but running code still works.
+      sandbox:
+        condition: service_started
+    volumes: [".:/config:ro", "sandbox:/run/sandbox:ro"]
+
+  # Runs the code that agents write. It is cut off from everything: no network, no settings and no
+  # secrets. The worker reaches it through a socket in a folder that only the two share.
+  sandbox:
+    image: loop-sandbox
+    build: sandbox
+    network_mode: none
+    volumes: ["sandbox:/run/sandbox"]
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges
+      - seccomp=./sandbox/seccomp.json
+      # Only matters on Linux, where Docker's profile would keep gVisor from building its walls.
+      - apparmor=unconfined
+    # For all the code that runs at the same time, together.
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2
+    pids_limit: 512
+    restart: unless-stopped
 
   # Needs the Slack tokens in .env: docker compose --profile slack up --build
   slack:
@@ -66,3 +99,4 @@ services:
 
 volumes:
   postgres:
+  sandbox:

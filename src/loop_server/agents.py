@@ -4,7 +4,7 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 
-from loop_server import custom, email, memory, pulls, services
+from loop_server import custom, email, memory, pulls, sandbox, services
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue
@@ -18,21 +18,30 @@ cannot connect it for them, and never ask anyone for a password, code or token."
 
 
 def build_agents(
-    model: BaseChatModel, queue: RunQueue, sign_ins: SignIns | None = None
+    model: BaseChatModel,
+    queue: RunQueue,
+    sign_ins: SignIns | None = None,
+    sandbox_socket: str = "",
 ) -> dict[str, CompiledStateGraph]:
     saver = AsyncPostgresSaver(queue.pool)
     email_tools = email.email_tools(queue)
-    # Without sign-in set up, the assistant would only waste words on tools that never work.
+    # Without sign-in or the sandbox set up, the assistant would only waste words on their tools.
     ready = sign_ins and sign_ins.github
     github = services.github_tools(queue.pool, sign_ins) if ready else []
+    code = sandbox.sandbox_tools(sandbox_socket) if sandbox_socket else []
+    instructions = INSTRUCTIONS
+    if code:
+        instructions += sandbox.INSTRUCTIONS
+    if github:
+        instructions += GITHUB_INSTRUCTIONS
     agents = {
         "assistant": build_agent(
             model,
             saver,
             queue,
-            [*make_tools(queue.pool), *github],
+            [*make_tools(queue.pool), *code, *github],
             {**ACCESS, **services.ACCESS} if github else ACCESS,
-            INSTRUCTIONS + GITHUB_INSTRUCTIONS if github else INSTRUCTIONS,
+            instructions,
             refusal=CustomAgents(queue.pool).refusal,
         ),
         email.AGENT: build_agent(
@@ -54,12 +63,17 @@ class CustomBuilder:
     """Builds the agents that people made, from what the database says about them."""
 
     def __init__(
-        self, model: BaseChatModel, queue: RunQueue, sign_ins: SignIns | None = None
+        self,
+        model: BaseChatModel,
+        queue: RunQueue,
+        sign_ins: SignIns | None = None,
+        sandbox_socket: str = "",
     ) -> None:
         self.model = model
         self.queue = queue
         self.agents = CustomAgents(queue.pool)
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
+        self.tools["run_python"] = sandbox.sandbox_tools(sandbox_socket)
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
 
     async def build(self, key: str, person: str | None) -> CompiledStateGraph:

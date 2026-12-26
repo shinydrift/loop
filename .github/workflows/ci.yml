@@ -30,6 +30,9 @@ jobs:
           sed -e 's/^LOOP_API_KEY=$/LOOP_API_KEY=only-for-this-check/' \
               -e 's/^ANTHROPIC_API_KEY=$/ANTHROPIC_API_KEY=made-up/' .env.example > .env
           echo ANTHROPIC_BASE_URL=http://localhost:9 >> .env
+      # Ubuntu keeps programs from making namespaces of their own, which gVisor's walls are built
+      # with. "Running code" in the README has more on this.
+      - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - run: docker compose up --build --detach
       - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       # So a failed attempt shows that the worker took the run.
@@ -42,6 +45,9 @@ jobs:
             sleep 1
           done
           exit 1
+      - run: |
+          for _ in $(seq 40); do docker compose logs sandbox | grep ready && break; sleep 1; done
+          docker compose exec -T worker python /config/sandbox/attack.py
       # Saving .env is enough to change the key. A broken file changes nothing.
       - run: |
           works() { curl --silent --fail localhost:8000/threads/$1/runs -H "Authorization: Bearer $2"; }

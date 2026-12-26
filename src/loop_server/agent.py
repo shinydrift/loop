@@ -11,7 +11,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server import custom
+from loop_server import custom, sandbox
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
@@ -84,6 +84,7 @@ ACCESS: dict[str, Access] = {
     "search_conversations": Access.ALLOW,
     "read_conversation": Access.ALLOW,
     **custom.ACCESS,
+    **sandbox.ACCESS,
     **FILE_ACCESS,
 }
 
@@ -99,8 +100,8 @@ def build_agent(
 ) -> CompiledStateGraph:
     if unlisted := {tool.name for tool in tools} - set(access):
         raise ValueError(f"Tools without an access rule: {', '.join(sorted(unlisted))}")
-    # The default file backend keeps the agent's files inside its saved state. It has
-    # no shell: do not switch to a local one without an isolated sandbox.
+    # The default file backend keeps the agent's files inside its saved state. It has no shell, and
+    # must not get one here, next to the secrets. Code runs in the sandbox part: see sandbox.py.
     return create_deep_agent(
         model=model,
         tools=tools,

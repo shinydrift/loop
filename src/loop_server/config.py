@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     # Graph steps allowed in one attempt, so a looping agent stops.
     max_steps: int = Field(default=200, ge=1)
 
+    # Where the sandbox part listens. Empty means that agents cannot run code.
+    sandbox_socket: str = ""
+
     # For people's own sign-ins. The key encrypts them. To change it, put the new key in front of
     # the old one, with a comma between them.
     encryption_key: SecretStr = SecretStr("")
