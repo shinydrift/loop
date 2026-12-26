@@ -136,13 +136,36 @@ services:
     restart: unless-stopped
     profiles: [loom]
 
+  # Documents that agents can search. Needs LOOP_DOCUMENTS_URL in .env, and the profile documents.
+  documents:
+    image: loop-loom
+    build: loom
+    command: >-
+      sh -c "python /load_documents.py /files /documents/ontology
+      && exec python /serve.py /documents/ontology"
+    volumes:
+      - "loom-public:/run/loom-public:ro"
+      - "${LOOP_DOCUMENTS_FOLDER:-./loom/documents/example}:/files:ro"
+    networks: [loom]
+    read_only: true
+    # Filled again at each start.
+    tmpfs: ["/tmp:size=256m,mode=1777", "/data:size=256m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 1g
+    depends_on:
+      loom-key:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    profiles: [documents]
+
   loom-key:
     image: loop-server
     build: .
     command: loop-server loom-key /run/loom-key/private.pem /run/loom-public/jwks.json
     volumes: ["loom-key:/run/loom-key", "loom-public:/run/loom-public"]
     network_mode: none
-    profiles: [loom]
+    profiles: [loom, documents]
 
 networks:
   default:

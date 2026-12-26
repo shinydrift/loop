@@ -5,15 +5,12 @@ exact text, as it reaches everyone who uses the agent, like its instructions. Th
 agent, so Loom shows and removes only what belongs to it. A model never says which agent it is.
 """
 
-import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_OID, UUID, uuid5
 
-from fastmcp import Client
-from fastmcp.client.auth import BearerAuth
 from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 from psycopg_pool import AsyncConnectionPool
@@ -22,7 +19,7 @@ from loop_server.config import Settings
 from loop_server.custom import CHANGES_KNOWLEDGE, CustomAgent, CustomAgents, Refused
 from loop_server.db import clean
 from loop_server.guard import current_run_id
-from loop_server.loom import sign
+from loop_server.loom import Unavailable, ask_loom
 
 # As in loom/knowledge/loom.yaml.
 AUDIENCE = "knowledge"
@@ -49,10 +46,6 @@ Only its owner or an admin can add to it, by telling that agent."""
 UNKNOWN = """
 
 What you know could not be loaded right now. If that may matter for the answer, say so."""
-
-
-class Unavailable(Exception):
-    """Loom did not answer, or not as expected."""
 
 
 @dataclass(frozen=True)
@@ -100,14 +93,16 @@ class Knowledge:
     async def _call(
         self, name: str, arguments: dict[str, Any], agent: UUID, person: str | None
     ) -> dict[str, Any]:
-        try:
-            token = sign(self.key_file, AUDIENCE, person or "api", agent=str(agent))
-            async with Client(self.url, auth=BearerAuth(token), timeout=CALL_SECONDS) as client:
-                result = await client.call_tool(name, arguments)
-            return json.loads(result.content[0].text)
-        except Exception as error:
-            # Whatever it is, agents have to go on without. The token is in none of these errors.
-            raise Unavailable(f"{type(error).__name__}: {error}") from error
+        return await ask_loom(
+            self.url,
+            self.key_file,
+            AUDIENCE,
+            person,
+            name,
+            arguments,
+            CALL_SECONDS,
+            agent=str(agent),
+        )
 
 
 def make_knowledge(settings: Settings) -> Knowledge | None:

@@ -105,6 +105,8 @@ class Settings(BaseSettings):
     loom_url: str = ""
     # Where the Loom answers that keeps what agents know. Empty means that they cannot keep any.
     knowledge_url: str = ""
+    # Where the Loom answers that has the team's documents. Empty means that agents have none.
+    documents_url: str = ""
     # The key that tells Loom who is asking, from "loop-server loom-key".
     loom_key_file: Path = Path("loom-key.pem")
     # The tools that agents may use, from "loop-server loom-tools".

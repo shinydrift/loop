@@ -1,0 +1,30 @@
+# How Loom serves the documents that agents can search. They are read from a folder at each start and
+# kept in memory, so nothing here has to be backed up.
+version: 0
+
+catalogs:
+  local:
+    type: iceberg-sql
+    uri: sqlite:////data/catalog.db
+    warehouse: file:///data
+
+engine:
+  type: duckdb
+
+mcp:
+  name: loop-documents
+  transport: http
+  host: 0.0.0.0
+  port: 8765
+  allowed_hosts: ["documents:8765"]
+  writes: false
+  auth:
+    issuer: loop
+    audience: documents
+    jwks_uri: http://127.0.0.1:8930/jwks.json
+
+governance:
+  ingest: allowed
+
+ingest:
+  - { name: documents, objectType: Document, mode: append, format: ndjson }
