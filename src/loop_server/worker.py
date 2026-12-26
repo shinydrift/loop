@@ -15,10 +15,11 @@ from psycopg import AsyncConnection
 
 from loop_server import pulls
 from loop_server.agents import Built
+from loop_server.asking import whom_to_ask
 from loop_server.config import Settings
 from loop_server.conversations import Conversations, Part
 from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
-from loop_server.db import Run, RunQueue
+from loop_server.db import Run, RunQueue, note_outside_text
 from loop_server.guard import HANDOVER, PURPOSE_KEY, RUN_KEY, SpendCapReached, SpendMeter
 from loop_server.memory import Memory, owner_of
 from loop_server.retention import delete_old
@@ -49,7 +50,7 @@ async def execute(
 ) -> str | None:
     """Start the run, or continue it from its last saved step.
 
-    Returns the agent's answer, or None if the run now waits for an approval.
+    Returns the agent's answer, or None if the run now waits for an approval or another agent.
     """
     # The notes, and what the agent knows, are for this run alone. They are never saved in the
     # conversation, because others may go on with it. See context.py.
@@ -202,10 +203,16 @@ class Worker:
         if self.build_custom and run.agent.startswith(PREFIX):
             built = await self.build_custom(run.agent, run.requested_by)
             agent, is_own, knows = built.graph, built.is_own, built.knows
+            if run.asked_by and not is_own:
+                # Its answer goes to the assistant, which can do more than this agent.
+                async with self.queue.pool.connection() as conn:
+                    await note_outside_text(conn, run.id)
         else:
             # A run whose agent is missing fails. It must not reach the general one, which has
             # more tools.
             agent = self.agents.get(run.agent)
+            if run.agent == "assistant" and self.build_custom:
+                knows = await whom_to_ask(self.custom)
         # Notes are private to a person. A pull request could talk its agent into repeating them,
         # and so could the instructions that someone else wrote for one.
         strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)
@@ -221,7 +228,7 @@ class Worker:
             answer = work.result()
             if answer is None:
                 await self.queue.wait(run)
-                log.info("run %s: waiting for approval", run.id)
+                log.info("run %s: waiting for approval or another agent", run.id)
             elif run.purpose == HANDOVER:
                 if answer.strip():
                     await self.conversations.hand_over(run, answer)

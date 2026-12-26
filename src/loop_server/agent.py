@@ -11,7 +11,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server import custom, sandbox
+from loop_server import asking, custom, sandbox
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
@@ -35,6 +35,13 @@ something, save it with remember, and use forget on a note it replaces.
 You see only this conversation, and of a long one only the latest part. When someone refers to
 something that is not here, look for it with search_conversations before you say you do not know.
 
+A message may also end with agents that you can ask, each made for one job. When one of them may
+know or do what someone wants and you cannot, ask it with ask_agent at once. Never tell the person
+to ask it. People need not know that there are agents: give the answer as your own, with the source
+if it names one, and mention the agent only if they want to know. If none fits, or it does not know,
+say so plainly instead of guessing. A message that begins with an agent's name and a colon is for
+that agent, so pass it on.
+
 People can have agents of their own, each with one job. When someone wants one, find out what it
 should do and when, then call save_agent. They see exactly what you wrote and approve it, so do
 not ask for a yes yourself. To change one, look at it with show_agent first, as save_agent
@@ -54,12 +61,14 @@ def current_time(timezone: str = "UTC") -> str:
 
 
 def make_tools(pool: AsyncConnectionPool) -> list[BaseTool]:
+    agents = custom.CustomAgents(pool)
     return [
         current_time,
         *schedule_tools(Schedules(pool)),
         *person_tools(Memory(pool)),
         *conversation_tools(Conversations(pool)),
-        *custom.custom_agent_tools(custom.CustomAgents(pool)),
+        *custom.custom_agent_tools(agents),
+        *asking.asking_tools(RunQueue(pool), agents),
     ]
 
 
@@ -84,6 +93,7 @@ ACCESS: dict[str, Access] = {
     "search_conversations": Access.ALLOW,
     "read_conversation": Access.ALLOW,
     **custom.ACCESS,
+    **asking.ACCESS,
     **sandbox.ACCESS,
     **FILE_ACCESS,
 }

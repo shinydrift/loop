@@ -71,18 +71,24 @@ async def person_of(pool: AsyncConnectionPool, run_id: UUID) -> str:
 
 
 async def make_private(pool: AsyncConnectionPool, run_id: UUID, person: str) -> None:
-    """The conversation becomes this person's alone, as it will hold what they can read."""
-    async with pool.connection() as conn:
+    """The conversation becomes this person's alone, as it will hold what they can read.
+
+    So does the one that the question came from, if the assistant asked, as the answer goes there.
+    """
+    async with pool.connection() as conn, conn.transaction():
+        cur = await conn.execute("select asked_by from runs where id = %s", (run_id,))
+        asker = (await cur.fetchone())["asked_by"]
+        runs = [run_id, asker] if asker else [run_id]
         # What others wrote earlier could be meant to steer the agent, now that it has access.
         # Once the conversation is private, their messages do not reach the agent.
         cur = await conn.execute(
             "update threads t set private_to = %s from runs r "
-            "where r.id = %s and t.id = r.thread_id and (t.private_to = %s "
+            "where r.id = any(%s) and t.id = r.thread_id and (t.private_to = %s "
             "or not t.others_wrote and not exists (select 1 from runs o where o.thread_id = t.id "
             "and o.seq < r.seq and o.requested_by is distinct from %s))",
-            (person, run_id, person, person),
+            (person, runs, person, person),
         )
-        if cur.rowcount == 0:
+        if cur.rowcount < len(runs):
             raise ToolException(
                 "Other people have written in this conversation, so nobody's own access can be "
                 "used in it. Ask them to start a new conversation for this, best in a direct "

@@ -164,9 +164,12 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     @app.post("/runs/{run_id}/actions/{action_id}/decision")
     async def decide(run: Allowed, action_id: UUID, body: Decision, person: Caller) -> ActionView:
+        # It can belong to an agent that this run asked.
+        actions = await queue.list_actions(run.id)
+        asking = next((a.run_id for a in actions if a.id == action_id), run.id)
         try:
             action = await queue.decide(
-                run.id, action_id, body.approve, body.note, person or "API key"
+                asking, action_id, body.approve, body.note, person or "API key"
             )
         except NotPending:
             raise HTTPException(409, "This action is no longer waiting for a decision") from None
