@@ -378,6 +378,7 @@ async def evaluate(
     model, judge = make_model(settings), make_model(judge_settings)
     async with scratch_database(settings.database_url) as url:
         limits = {"database_url": url, "max_day_usd": max_usd, "max_attempts": 3}
+        limits |= {"max_outside_day_usd": max_usd, "max_person_day_usd": max_usd}
         settings = settings.model_copy(update=limits)
         judge_settings = judge_settings.model_copy(update=limits)
         async with open_pool(url, settings.concurrency + 10) as pool:

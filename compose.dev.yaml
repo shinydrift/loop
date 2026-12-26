@@ -1,0 +1,5 @@
+# For running the parts or the tests without containers. It lets every program on this computer read
+# the database: docker compose -f compose.yaml -f compose.dev.yaml up -d --wait postgres
+services:
+  postgres:
+    ports: ["127.0.0.1:5432:5432"]

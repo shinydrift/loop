@@ -23,6 +23,8 @@ SCRIPTED = {
     "model": "scripted",
     "prices": {"scripted": PRICE},
     "max_run_usd": 50,
+    "max_person_day_usd": 50,
+    "max_outside_day_usd": 50,
     "conversation_tokens": 5_000_000,
 }
 

@@ -100,6 +100,9 @@ class ToolGuard(AgentMiddleware):
         if action.status == "rejected":
             reason = f" They said: {action.note}" if action.note else ""
             return _reply(call, f"Not done: the person declined this.{reason}", error=True)
+        if action.status == "expired":
+            text = "Not done: nobody answered in time. Do not ask again now, but say so."
+            return _reply(call, text, error=True)
         if action.status in ("done", "failed"):
             return _reply(call, action.result, error=action.status == "failed")
         if action.status == "approved" and await self.queue.begin_action(action):
@@ -187,6 +190,16 @@ class SpendMeter(AsyncCallbackHandler):
             raise SpendCapReached(
                 f"Today's runs have spent ${day:.2f} of the ${self.settings.max_day_usd} daily "
                 "limit, which resets at midnight UTC."
+            )
+
+        share, spent = await self.queue.spent_share(self.loop_run_id)
+        outside = share == "outside"
+        limit = self.settings.max_outside_day_usd if outside else self.settings.max_person_day_usd
+        if share and spent >= limit:
+            whose = "Emails and new pull requests have" if outside else f"{share} has"
+            raise SpendCapReached(
+                f"{whose} spent ${spent:.2f} of a ${limit} share of the daily limit, which resets "
+                "at midnight UTC."
             )
 
     async def on_llm_end(self, response: LLMResult, **kwargs) -> None:

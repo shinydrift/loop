@@ -18,6 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 from loop_server.google import GoogleSignIn
+from loop_server.people import as_person
 
 GITHUB, GMAIL = "github", "gmail"
 # Where Google sends people back to, on this server.
@@ -52,10 +53,12 @@ class GitHubSignIn:
         client_id: str,
         site: str = "https://github.com",
         api: str = "https://api.github.com",
+        check_email: bool = False,
     ) -> None:
         self.client_id = client_id
         self.site = site
         self.api = api
+        self.check_email = check_email
 
     async def begin(self) -> Code:
         # The scope asks for a token that ends after some hours, and one to renew it with.
@@ -109,6 +112,26 @@ class GitHubSignIn:
         async with _session() as session, session.get(f"{self.api}/user", headers=headers) as reply:
             reply.raise_for_status()
             return (await reply.json())["login"]
+
+    async def check_owner(self, token: str, person: str) -> None:
+        """Else someone could have another person enter their code, and use that person's access."""
+        if not self.check_email:
+            return
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+        url = f"{self.api}/user/emails?per_page=100"
+        async with _session() as session, session.get(url, headers=headers) as reply:
+            if reply.status in (403, 404):
+                raise SignInFailed(
+                    "GitHub does not let me see the email addresses of that account, so nothing "
+                    'was connected. The GitHub App needs the permission "Email addresses".'
+                )
+            reply.raise_for_status()
+            found = await reply.json()
+        if person not in {as_person(item["email"]) for item in found if item["verified"]}:
+            raise SignInFailed(
+                f"That GitHub account does not have the confirmed address {person}, so nothing was "
+                "connected. If it is yours, add the address at https://github.com/settings/emails."
+            )
 
     async def _token(self, **values: str) -> dict[str, Any]:
         found = await self._post("login/oauth/access_token", **values)
@@ -276,7 +299,7 @@ def make_sign_ins(pool: AsyncConnectionPool, settings: Settings) -> SignIns | No
     if not key:
         return None
     client_id = settings.github_client_id
-    github = GitHubSignIn(client_id) if client_id else None
+    github = GitHubSignIn(client_id, check_email=settings.github_check_email) if client_id else None
     has_google = settings.gmail_client_id and settings.gmail_client_secret
     google = GoogleSignIn(settings, settings.public_url + GMAIL_PATH) if has_google else None
     return SignIns(pool, key, github, google)

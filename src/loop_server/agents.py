@@ -73,6 +73,7 @@ class CustomBuilder:
         # Only from the list for custom agents, whatever the database says.
         names = [name for name in agent.tools if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]
+        trusted = await self.agents.is_trusted(key, person)
         return build_agent(
             self.model,
             AsyncPostgresSaver(self.queue.pool),
@@ -80,7 +81,7 @@ class CustomBuilder:
             tools,
             {
                 **FILE_ACCESS,
-                **{tool.name: custom.access(agent, tool.name, person) for tool in tools},
+                **{tool.name: custom.access(agent, tool.name, person, trusted) for tool in tools},
             },
             custom.INSTRUCTIONS.format(name=agent.name, job=agent.instructions),
         )

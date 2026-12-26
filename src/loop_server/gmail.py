@@ -148,6 +148,7 @@ class Gmail:
     async def save_draft(self, conversation: str, message_id: str, body: str) -> None:
         thread = await self._thread(conversation)
         original = next(message for message in thread if message["id"] == message_id)
+        body = with_warning(original, body)
         for later in after(thread, original):
             labels = later.get("labelIds", [])
             if "DRAFT" in labels and same_text(body_text(later["payload"]), body):
@@ -308,12 +309,25 @@ def header(message: dict[str, Any], name: str) -> str:
     return ""
 
 
+def reply_address(original: dict[str, Any]) -> str:
+    return parseaddr(header(original, "Reply-To") or header(original, "From"))[1]
+
+
+def with_warning(original: dict[str, Any], body: str) -> str:
+    """The sender picks where a reply goes. Point it out if that is somewhere else altogether."""
+    sender, to = parseaddr(header(original, "From"))[1], reply_address(original)
+    if sender.lower().rpartition("@")[2] == to.lower().rpartition("@")[2]:
+        return body
+    warning = f"[Check this before you send: it goes to {to}, but the email came from {sender}.]"
+    return f"{warning}\n\n{body}"
+
+
 def make_reply(original: dict[str, Any], address: str, body: str) -> EmailMessage:
     subject = header(original, "Subject")
     message_id = header(original, "Message-ID")
     reply = EmailMessage(policy=SMTP)
     reply["From"] = address
-    reply["To"] = parseaddr(header(original, "Reply-To") or header(original, "From"))[1]
+    reply["To"] = reply_address(original)
     reply["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
     if message_id:
         reply["In-Reply-To"] = message_id

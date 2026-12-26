@@ -20,6 +20,7 @@ from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
 from loop_server.db import Run, RunQueue
 from loop_server.guard import HANDOVER, PURPOSE_KEY, RUN_KEY, SpendCapReached, SpendMeter
 from loop_server.memory import Memory, owner_of
+from loop_server.retention import delete_old
 from loop_server.schedules import Schedules
 from loop_server.services import OthersAccess, check_private
 
@@ -159,6 +160,9 @@ class Worker:
         while await self.schedules.fire_due() or await self.custom.fire_due():
             pass
         if time.monotonic() - self._tidied_at > TIDY_CHECK_SECONDS:
+            await self.queue.expire_actions(self.settings.approval_hours)
+            if self.settings.keep_days:
+                await delete_old(self.queue.pool, self.settings.keep_days)
             await self.memory.queue_tidying()
             self._tidied_at = time.monotonic()
 
