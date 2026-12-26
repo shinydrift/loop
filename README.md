@@ -309,9 +309,10 @@ example, it can set the status of a support ticket, move a customer to silver or
 order. Give both tools to an agent that should do both: "Give my agent sales loom_changes too". Then
 ask loop: "Set ticket t3 to waiting".
 
-- **Every change needs a yes to exactly that change**, whoever made the agent. The question shows what
-  is there now and what would be there, as Loom works it out, not as the model puts it. Only the
-  person who asked can approve it, also when loop asked the agent for them.
+- **Every change needs a yes to exactly that change**, whoever made the agent. The question shows
+  each value that changes, before and after, as Loom works it out, not as the model puts it. Of the
+  rest it shows only what helps to recognise the entry, without ids and times. Only the person who
+  asked can approve it, also when loop asked the agent for them.
 - **Nobody is asked about what cannot be done**, such as an order for a customer who does not exist.
   The agent says why instead.
 - **If the data changed after the question**, nothing is done, and the agent has to ask again.

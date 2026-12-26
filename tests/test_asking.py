@@ -150,7 +150,7 @@ async def test_its_question_for_a_yes_comes_to_the_same_thread(
         await slack.event("UBOB", "<@UBOT> remember that", "C1", ts="5.0")
         await slack.said("C1")
         [question] = slack.calls["chat.postMessage"]
-        assert question["thread_ts"] == "5.0" and "`remember`" in question["text"]
+        assert question["thread_ts"] == "5.0" and "remember this about you" in question["text"]
         assert "Only the person" in (await slack.click("UALICE", question, "approve"))["text"]
         assert await Memory(queue.pool).notes(BOB) == []
         await slack.click("UBOB", question, "approve")

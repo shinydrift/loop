@@ -249,10 +249,10 @@ async def test_the_question_says_whose_agent_changes_and_how(queue, agents, slac
     await agents.roles.give("alice@acme.test", "builder", "test")
     old = await agents.save(await ask(queue), {**JOB, "instructions": "one\ntwo"})
     shown = what_changes(old, "save_agent", {**DAILY, "instructions": "one\nthree"})
-    assert "alice@acme.test made" in shown and "cron: none -> 0 9 * * 1-5" in shown
+    assert "made by alice@acme.test" in shown and 'Cron: none → "0 9 * * 1-5"' in shown
     assert "-two" in shown and "+three" in shown
-    assert "tools:" not in shown and "watch" not in shown
-    assert "nothing" in what_changes(old, "save_agent", {**JOB, "instructions": "one\ntwo"})
+    assert "Tools:" not in shown and "Watch" not in shown
+    assert "Nothing changes" in what_changes(old, "save_agent", {**JOB, "instructions": "one\ntwo"})
     assert "for everyone" in what_changes(old, "remove_agent", {})
     run = await ask(queue)
     await queue.propose_action(run, "c", "remove_agent", {"name": "haiku"})

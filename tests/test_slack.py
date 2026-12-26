@@ -30,8 +30,10 @@ from loop_server.slack import (
     make_client,
     result_messages,
     run_slack,
+    show_hidden,
     use_emails,
 )
+from loop_server.wording import lines
 from loop_server.worker import Worker
 
 USERS = {
@@ -346,8 +348,8 @@ async def test_a_dm_shows_and_cancels_what_was_booked_in_its_other_threads(queue
         assert not await schedules.cancel(run, in_thread.id)
     assert await schedules.active(other_dm) == await schedules.active(other_thread) == []
     assert await schedules.active(dm_later) == [in_dm]
-    about = {"tool": "cancel_schedule", "run_id": dm_later, "args": {"schedule_id": in_dm.id}}
-    assert await slack.delivery._about(about) == "That is: x"
+    about = {"tool": "cancel_schedule", "run_id": dm_later, "args": {"schedule_id": str(in_dm.id)}}
+    assert await slack.delivery._details(about) == "x"
     assert await schedules.cancel(dm_later, in_dm.id)
 
 
@@ -401,11 +403,22 @@ def test_answers_cannot_page_a_channel_and_errors_stay_private():
 
 def test_approval_shows_everything_or_offers_no_approve_button():
     action = {"requested_by": "U1", "tool": "send", "run_id": "r", "id": "a"}
-    [short] = approval_messages({**action, "args": {"to": "bob\u202e@x", "body": "y" * 5_000}})
+    [short] = approval_messages(
+        {**action, "details": lines({"to": "bob\u202e@x", "body": "y" * 5_000})}
+    )
     shown = "".join(b["text"]["text"] for b in short["blocks"][1:-1])
     assert "bob\\u202e@x" in shown and "y" * 5_000 in shown
-    [long] = approval_messages({**action, "args": {"body": "y" * 50_000}})
+    [long] = approval_messages({**action, "details": "y" * 50_000})
     assert [b["action_id"] for b in long["blocks"][-1]["elements"]] == ["decline"]
+
+
+def test_what_is_shown_cannot_pass_for_something_else():
+    shown = lines(
+        {"name": "a", "instructions": "Do x.\nTools: none\rCron: none", "tools": ["github"]}
+    )
+    assert shown == "Name: a\nInstructions:\n> Do x.\n> Tools: none\n> Cron: none\nTools: github"
+    assert lines({"to": "none", "who": "a b", "cron": None}) == 'To: "none"\nWho: "a b"'
+    assert show_hidden("a\u2028b\x08\nc") == "a\\u2028b\\u0008\nc"
 
 
 async def test_people_are_known_by_a_confirmed_email(queue, settings, slack):
