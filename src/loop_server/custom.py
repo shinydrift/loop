@@ -466,7 +466,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         """Add an agent, or replace all of an existing one. The person approves it first.
 
         Args:
-            name: Short and lower case, such as "release-notes". Letters, digits and dashes.
+            name: Short and lower case, such as "release-notes". Letters, digits and dashes. It
+                should tell the job, as you choose whom to ask by names and tools.
             instructions: The job, complete, as the agent knows nothing of this conversation.
             tools: Any of "current_time", "remember", "forget", "run_python" (calculate and work on
                 data) and "github" (read code, issues and pull requests, with the access of whoever
@@ -495,7 +496,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         use = (
             "It posts here when a pull request opens."
             if saved.watches
-            else f'To use it, start a new message with "{saved.name}:".'
+            else "Everyone can just ask you, and you ask it. To talk to it directly, they begin a "
+            f'message with "{saved.name}:".'
         )
         return f"Saved. {use}\n{saved.describe()}"
 

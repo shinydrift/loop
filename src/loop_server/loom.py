@@ -44,9 +44,9 @@ READS = re.compile(r"traverse|(get|search|list|match)_\w+")
 
 INSTRUCTIONS = """
 
-Business data is in Loom, which has: {kinds}. You cannot read it yourself, but an agent can. When
-someone wants to know something from it, tell them which agent of list_agents can look it up, or
-offer to make one with "loom" in its tools."""
+Business data is in Loom, which has: {kinds}. You cannot read it yourself. When someone wants to
+know something from it, ask an agent that has "loom" in its tools. If there is none, say that you
+cannot look it up, and that an agent can be made for it."""
 
 
 @dataclass(frozen=True)

@@ -22,10 +22,12 @@ from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetry
 from slack_sdk.web.async_client import AsyncWebClient
 
 from loop_server import leavers, pulls
+from loop_server.asking import TOLD
 from loop_server.config import SlackSettings
 from loop_server.conversations import Conversations
 from loop_server.custom import (
     CHANGES_KNOWLEDGE,
+    PREFIX,
     AgentRemoved,
     CustomAgent,
     CustomAgents,
@@ -352,6 +354,16 @@ def make_app(
                 if not await queue.stop_thread(thread_id):
                     await client.chat_postMessage(**place, text="Nothing is running here.")
                 return
+            if agent != "assistant" and event.get("thread_ts") and (parts := addressed(text)):
+                # The assistant passes such a message on by itself. Another agent cannot, so the
+                # one that is named takes over, without seeing what was said before.
+                if found := await custom.named(parts[0]):
+                    if not await is_version_of(custom, agent, found):
+                        if not await hand_to(queue, thread_id, found.key):
+                            await client.chat_postMessage(**place, text=STILL_BUSY)
+                            return
+                        agent = found.key
+                    text = parts[1]
             # In a DM, every message comes here by itself.
             in_thread = event.get("thread_ts") and not channel.startswith("D")
             unread = Unread()
@@ -541,6 +553,26 @@ async def conversation(
         return row["thread_id"], row["agent"]
 
 
+async def is_version_of(agents: CustomAgents, key: str, agent: CustomAgent) -> bool:
+    if not key.startswith(PREFIX):
+        return False
+    try:
+        return (await agents.of_run(key)).id == agent.id
+    except AgentRemoved:
+        return False
+
+
+async def hand_to(queue: RunQueue, thread_id: UUID, agent: str) -> bool:
+    """Go on with another agent in a Slack thread, from nothing. Not while something runs."""
+    if not await Conversations(queue.pool).start_new(thread_id):
+        return False
+    async with queue.pool.connection() as conn:
+        await conn.execute(
+            "update slack_conversations set agent = %s where thread_id = %s", (agent, thread_id)
+        )
+    return True
+
+
 class Delivery:
     """Posts what the database says Slack has not been told yet.
 
@@ -580,7 +612,9 @@ class Delivery:
             select a.id, a.run_id, a.tool, a.args, r.requested_by, r.agent, c.channel,
                    c.thread_ts
             from actions a join runs r on r.id = a.run_id
-                           join slack_conversations c on c.thread_id = r.thread_id
+                           left join runs asker on asker.id = r.asked_by
+                           join slack_conversations c
+                                on c.thread_id = coalesce(asker.thread_id, r.thread_id)
             where a.status = 'pending' and a.announced_at is null
             order by a.created_at limit 1 for update of a skip locked
             """,
@@ -795,10 +829,14 @@ class Delivery:
                        exists (select 1 from run_events e
                                where e.run_id = r.id and e.kind = 'started') as started
                 from runs r join slack_conversations c on c.thread_id = r.thread_id
-                where r.finished_at is null and r.status <> 'waiting' and not r.stop_requested
+                where r.finished_at is null and not r.stop_requested
+                  and (r.status <> 'waiting' or not exists (
+                      select 1 from actions a join runs o on o.id = a.run_id
+                      where r.id in (o.id, o.asked_by) and a.status = 'pending'))
                   and r.purpose is null and r.idempotency_key like 'slack:%%'
-                  and greatest(r.created_at, (select max(a.decided_at) from actions a
-                                              where a.run_id = r.id))
+                  and greatest(r.created_at, (select max(a.decided_at)
+                                              from actions a join runs o on o.id = a.run_id
+                                              where r.id in (o.id, o.asked_by)))
                       < now() - make_interval(secs => %s)
                   and not exists (select 1 from run_events e
                                   where e.run_id = r.id and e.kind = 'slow_told')
@@ -864,7 +902,7 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
         error = run["error"] or ""
         # Other errors can hold internal details, which belong in the log and not in a channel.
         kind, _, text = error.partition(": ")
-        reason = text if kind in ("SpendCapReached", "AgentRemoved", "OthersAccess") else ""
+        reason = text if kind in TOLD else ""
         reason = reason or f"The log of run {run['run_id']} has the details."
         return [{"text": f"I could not finish this. {reason}"}]
     # "<!" starts a mention of a whole channel. The invisible space turns it into plain text.

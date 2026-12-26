@@ -18,6 +18,7 @@ from langchain_core.exceptions import (
 )
 from langchain_core.messages import ToolMessage
 from langchain_core.outputs import LLMResult
+from langgraph.errors import GraphBubbleUp
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import interrupt
 
@@ -140,6 +141,8 @@ class ToolGuard(AgentMiddleware):
         await self.queue.log(run_id, "tool_started", tool=call["name"], args=_short(call["args"]))
         try:
             reply = await handler(request)
+        except GraphBubbleUp:
+            raise  # Not a failure. The tool waits for something, and will be called again.
         except Exception as error:
             await self.queue.log(run_id, "tool_failed", tool=call["name"], error=_short(error))
             raise

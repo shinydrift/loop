@@ -34,7 +34,7 @@ safely, send the same `Idempotency-Key` header with it.
 | `POST /runs` | Queue a message for the agent |
 | `GET /runs/{id}` | Status and answer |
 | `GET /threads/{id}/runs` | Every run in a conversation |
-| `GET /runs/{id}/actions` | Tool calls that need, or needed, a person's yes |
+| `GET /runs/{id}/actions` | Tool calls that need, or needed, a person's yes, also those of an agent that loop asked |
 | `POST /runs/{id}/actions/{action_id}/decision` | `{"approve": true}`, or `false` with a `note` |
 | `POST /runs/{id}/stop` | Stop the run |
 | `GET /runs/{id}/events` | The run log: attempts, tool calls, decisions and model costs |
@@ -152,8 +152,13 @@ People with the right role can add an agent by asking loop for one, in Slack: "M
 called release-notes that turns a list of changes into a short announcement". loop writes the
 instructions, shows exactly what it will save, and saves it after you press Approve.
 
-- **To use one, begin a new message with its name**: `release-notes: <the changes>`. In a channel,
-  mention the app first. The rest of that Slack thread goes to the same agent.
+- **To use one, just ask loop.** It picks the agent by its name and tools, asks it, and answers in
+  the same thread, so nobody has to know which agents there are. Give an agent a name that tells its
+  job. See [How loop asks an agent](#how-loop-asks-an-agent).
+- **To talk to one directly, begin a new message with its name**: `release-notes: <the changes>`. In a
+  channel, mention the app first. The rest of that Slack thread goes to the same agent. In a thread
+  with loop, loop passes such a message on. In a thread with another agent, the one you name takes
+  over from there, and sees nothing that was said before.
 - **It can also run on a schedule**, at most once an hour. Each time, the answer starts a new
   thread in the channel where you set it up.
 - Ask loop to list, show, change or remove agents. Everyone can see and use every agent.
@@ -187,6 +192,24 @@ those agents. `loop-server memory restore` brings notes back.
 Roles are checked in code, before anyone is asked to approve and again when the change is made. An
 agent stays when its owner loses their role, until an admin removes it. A new version applies to
 new conversations.
+
+### How loop asks an agent
+
+- **The agent works for the person who asked loop**, with its own tools and rules, and nobody gets
+  more access this way. When it needs a yes, the question comes to the same Slack thread, and only
+  that person can answer it.
+- **It sees only the question**, as loop words it, and not the rest of the conversation. Your notes
+  it sees only if you saved the agent yourself.
+- **The conversation with loop takes on what the agent read.** If it used your own access, only you can
+  go on with that conversation, and in one where others wrote it cannot use it. After text from
+  documents, or an answer from an agent that someone else saved, loop asks before it changes your
+  notes or schedules, and its answers keep no links except to GitHub.
+- **It costs two more model calls by loop**, one to ask and one to answer, on top of what the agent
+  itself needs. The limit for one run covers all of it. Talking to the agent directly saves them.
+- **Agents cannot ask each other**, and loop asks at most five times for one message. "stop" ends the
+  agent too.
+- loop is told only the names and tools of the agents, as their instructions are what other people
+  wrote.
 
 ## Your own GitHub access
 
@@ -249,7 +272,7 @@ and daily sales.
    `docker compose --profile slack --profile loom up --build`.
 3. Someone with the builder role asks loop: "Make me an agent called sales that answers questions
    about our customers, orders and support tickets, with loom and run_python."
-4. Then ask it: `sales: which gold customers have an open ticket?`
+4. Then ask loop: "Which gold customers have an open ticket?"
 
 - **Only agents made for it can read the data**, not loop itself, as its 13 tools make every message
   a bit more expensive.
@@ -527,7 +550,7 @@ hold the words of a question, read on from there, and say which document the ans
 3. Start it together with the other parts you use, such as
    `docker compose --profile slack --profile documents up --build`.
 4. Ask loop: "Make me an agent called handbook that answers questions about our policies, with
-   documents". Then ask it: `handbook: how long can customers return something?`
+   documents". Then anyone can ask loop: "How long can customers return something?"
 
 - **Everyone who can talk to loop can read all of the folder**, through any agent with "documents". So
   put only documents there that all of them may see.

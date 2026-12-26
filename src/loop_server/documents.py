@@ -35,9 +35,10 @@ instead of guessing."""
 # For the assistant.
 ABOUT = """
 
-An agent can search the team's documents, such as policies and handbook pages. You cannot read them
-yourself. When someone wants to know something that may be in one, tell them which agent of
-list_agents can look it up, or offer to make one with "documents" in its tools."""
+The team has documents, such as policies and handbook pages, which you cannot read yourself. When a
+question may be answered there, such as about rules, limits or how things are done here, first ask
+an agent that has "documents" in its tools. If there is none, say that you cannot look it up, and
+that an agent can be made for it."""
 
 
 @dataclass(frozen=True)

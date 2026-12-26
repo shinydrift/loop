@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from importlib.resources import files
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import AsyncConnection
@@ -28,6 +28,10 @@ class IdempotencyConflict(Exception):
 
 class BecamePrivate(Exception):
     """Someone's own access was used in the conversation, so others' words may not enter it."""
+
+
+class CannotAsk(Exception):
+    """No agent can be asked in this run. The message is meant for the assistant."""
 
 
 class NotPending(Exception):
@@ -60,6 +64,7 @@ class Run:
     purpose: str | None
     notes: str | None
     outside_text: bool
+    asked_by: UUID | None
 
 
 @dataclass(frozen=True)
@@ -170,6 +175,31 @@ async def insert_run(
         (uuid4(), thread_id, clean(message), idempotency_key, requested_by, schedule_id, agent),
     )
     return await cur.fetchone()
+
+
+# How many agents one run may ask.
+MAX_ASKED = 5
+
+# Whether a run has to wait for a person, or for an agent that it asked.
+_HELD = """(exists (select 1 from actions where run_id = runs.id and status = 'pending')
+            or exists (select 1 from runs asked
+                       where asked.asked_by = runs.id and asked.finished_at is null))"""
+
+
+async def _wake_asker(conn: AsyncConnection, run_id: UUID) -> None:
+    """Let the run go on that asked this one, which is over now, if there is one."""
+    # The lock first, so that this and wait(), or the end of another run that it asked, see what
+    # the other did. Always the asked run before the one that asked.
+    cur = await conn.execute(
+        "select id from runs where id = (select asked_by from runs where id = %s) for update",
+        (run_id,),
+    )
+    if asker := await cur.fetchone():
+        await conn.execute(
+            "update runs set status = 'queued', available_at = now() "
+            f"where id = %s and status = 'waiting' and not {_HELD}",
+            (asker["id"],),
+        )
 
 
 _SHARE = """case when r.agent = 'email'
@@ -295,6 +325,7 @@ class RunQueue:
             for row in await cur.fetchall():
                 await self._cancel_actions(conn, row["id"])
                 await log_event(conn, row["id"], row["status"], error=row["error"])
+                await _wake_asker(conn, row["id"])
 
     async def renew(self, run: Run, lease_seconds: float) -> str:
         """Extend the lease. Says "held", "stop" when asked to stop, or "lost"."""
@@ -320,13 +351,16 @@ class RunQueue:
         )
 
     async def fail(self, run: Run, error: str) -> bool:
-        return await self._give_up_lease(
+        failed = await self._give_up_lease(
             run,
             "status = 'failed', error = %s, finished_at = now()",
             (clean(error),),
             "failed",
             error=error,
         )
+        if failed:
+            await self._stop_asked(run.id)
+        return failed
 
     async def retry(self, run: Run, error: str, delay_seconds: float) -> bool:
         return await self._give_up_lease(
@@ -345,12 +379,13 @@ class RunQueue:
         )
 
     async def wait(self, run: Run) -> bool:
-        """Park the run until a person has decided on every pending action."""
+        """Park the run until a person has decided on every pending action, and every agent that it
+        asked is done."""
         # The attempt count starts over: getting this far was progress, not a failure.
         return await self._give_up_lease(
             run,
-            "attempt = 0, available_at = now(), status = case when exists (select 1 from actions "
-            "where run_id = runs.id and status = 'pending') then 'waiting' else 'queued' end",
+            "attempt = 0, available_at = now(), "
+            f"status = case when {_HELD} then 'waiting' else 'queued' end",
             (),
             "waiting",
         )
@@ -391,12 +426,68 @@ class RunQueue:
             if event == "stopped":
                 await self._cancel_actions(conn, run.id)
             await log_event(conn, run.id, event, **detail)
+            if event in ("succeeded", "failed", "stopped"):
+                await _wake_asker(conn, run.id)
             if also:
                 await also(conn)
             return True
 
+    async def asked(self, run_id: UUID, call_id: str, name: str, question: str) -> Run | None:
+        """The run that this call made, if it was made before."""
+        async with self.pool.connection() as conn:
+            cur = conn.cursor(row_factory=class_row(Run))
+            await cur.execute(
+                "select * from runs where idempotency_key = %s",
+                (_asking_key(run_id, call_id, name, question),),
+            )
+            return await cur.fetchone()
+
+    async def ask(
+        self, run_id: UUID, call_id: str, name: str, question: str, message: str, agent: str
+    ) -> Run:
+        """Have an agent answer a question for a run, which then has to wait() for it."""
+        async with self.pool.connection() as conn, conn.transaction():
+            cur = conn.cursor(row_factory=class_row(Run))
+            # The lock makes stop() come before this, or find the new run.
+            await cur.execute("select * from runs where id = %s for update", (run_id,))
+            asker = await cur.fetchone()
+            if asker.stop_requested or asker.finished_at:
+                raise CannotAsk("this run was stopped.")
+            if asker.asked_by:
+                raise CannotAsk("an agent that was asked cannot ask another one.")
+            before = await conn.execute(
+                "select count(*) as n from runs where asked_by = %s", (run_id,)
+            )
+            if (await before.fetchone())["n"] >= MAX_ASKED:
+                raise CannotAsk(f"at most {MAX_ASKED} questions for one message.")
+            key = _asking_key(run_id, call_id, name, question)
+            # In a conversation of its own, so that it sees nothing but the question.
+            made = await insert_run(conn, uuid4(), message, key, asker.requested_by, agent=agent)
+            await conn.execute("update runs set asked_by = %s where id = %s", (run_id, made.id))
+            if asker.outside_text:
+                # It could have talked the assistant into the question.
+                await note_outside_text(conn, made.id)
+            await log_event(conn, run_id, "agent_asked", agent=name, asked=str(made.id))
+            return made
+
+    async def _stop_asked(self, run_id: UUID) -> None:
+        """Stop what a run asked for that nobody waits for any more."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select id from runs where asked_by = %s and finished_at is null", (run_id,)
+            )
+            rows = await cur.fetchall()
+        for row in rows:
+            await self.stop(row["id"])
+
     async def stop(self, run_id: UUID) -> Run | None:
-        """Stop a run. One that is running stops when its worker next checks in."""
+        """Stop a run, and the agents that it asked. One that is running stops when its worker
+        next checks in."""
+        run = await self._stop(run_id)
+        await self._stop_asked(run_id)
+        return run
+
+    async def _stop(self, run_id: UUID) -> Run | None:
         async with self.pool.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=class_row(Run))
             await cur.execute("select * from runs where id = %s for update", (run_id,))
@@ -416,7 +507,9 @@ class RunQueue:
                 "where id = %s returning *",
                 (run_id,),
             )
-            return await cur.fetchone()
+            stopped = await cur.fetchone()
+            await _wake_asker(conn, run_id)
+            return stopped
 
     async def stop_thread(self, thread_id: UUID) -> int:
         """Stop everything unfinished in a thread. Returns how many runs people see of that."""
@@ -530,8 +623,7 @@ class RunQueue:
             )
             await conn.execute(
                 "update runs set status = 'queued', available_at = now() "
-                "where id = %s and status = 'waiting' and not exists "
-                "(select 1 from actions where run_id = runs.id and status = 'pending')",
+                f"where id = %s and status = 'waiting' and not {_HELD}",
                 (run_id,),
             )
             return action
@@ -555,10 +647,13 @@ class RunQueue:
             )
 
     async def list_actions(self, run_id: UUID) -> list[Action]:
+        """Those of a run, and of the agents that it asked."""
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Action))
             await cur.execute(
-                "select * from actions where run_id = %s order by created_at, id", (run_id,)
+                "select a.* from actions a join runs r on r.id = a.run_id "
+                "where %s in (r.id, r.asked_by) order by a.created_at, a.id",
+                (run_id,),
             )
             return await cur.fetchall()
 
@@ -625,12 +720,18 @@ class RunQueue:
             return row["share"], row["spent"]
 
     async def spent(self, run_id: UUID) -> tuple[Decimal, Decimal]:
-        """US dollars spent by this run, and by all runs since midnight UTC."""
+        """US dollars spent by this run, and by all runs since midnight UTC.
+
+        A run counts together with the agents that it asked.
+        """
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 """
+                with first as (select coalesce(asked_by, id) as id from runs where id = %s)
                 select
-                    (select coalesce(sum(cost_usd), 0) from run_events where run_id = %s) as run,
+                    (select coalesce(sum(cost_usd), 0) from run_events where run_id in (
+                        select r.id from runs r, first where first.id in (r.id, r.asked_by)
+                    )) as run,
                     (select coalesce(sum(cost_usd), 0) from run_events
                      where cost_usd is not null
                        and created_at >= date_trunc('day', now(), 'UTC')) as day
@@ -639,3 +740,8 @@ class RunQueue:
             )
             row = await cur.fetchone()
             return row["run"], row["day"]
+
+
+def _asking_key(run_id: UUID, call_id: str, name: str, question: str) -> str:
+    # With the question, as a model could use the id of a call twice.
+    return f"ask:{run_id}:{uuid5(NAMESPACE_OID, clean(f'{call_id}:{name}:{question}'))}"
