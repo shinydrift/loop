@@ -33,6 +33,8 @@ class FakeProviders:
     def __init__(self):
         self.requests = []
         self.stalls = 0
+        self.failures = 0
+        self.drops = 0
 
     async def handle(self, request):
         body = await request.json()
@@ -40,6 +42,14 @@ class FakeProviders:
         if self.stalls:
             self.stalls -= 1
             await asyncio.sleep(3600)
+        if self.drops:
+            self.drops -= 1
+            request.transport.close()
+        if self.failures:
+            self.failures -= 1
+            status = 429 if self.failures else 503
+            error = {"code": status, "message": "busy"}
+            return web.json_response({"error": error}, status=status)
         if request.path.endswith("/messages"):
             return web.json_response(self.claude(body))
         if request.path.endswith("/responses"):
@@ -206,6 +216,29 @@ async def test_a_gemini_call_that_never_answers_is_tried_again(
     assert run.output == "gemini says noon"
     assert run.attempt == 1
     assert len(providers.requests) == 3  # The stalled call, its retry, and the answer.
+    failed = [e for e in await queue.list_events(run.id) if "failed" in e.kind]
+    [event] = failed
+    assert event.kind == "model_call_failed" and "Timeout" in event.detail["error"]
+    assert 0.4 < event.detail["seconds"] < 5
+
+
+async def test_a_dropped_gemini_connection_is_tried_again(queue, database_url, providers):
+    providers.drops = 1
+    run = await ask(queue, database_url, GEMINI, "What time is it?")
+    assert run.output == "gemini says noon" and run.attempt == 1
+    assert "model_call_failed" in [event.kind for event in await queue.list_events(run.id)]
+
+
+@pytest.mark.parametrize("model", [CLAUDE, GPT, GEMINI])
+async def test_a_call_that_the_provider_fails_is_logged_and_tried_again(
+    queue, database_url, providers, model
+):
+    providers.failures = 2
+    run = await ask(queue, database_url, model, "What time is it?")
+    assert run.output.endswith("says noon") and run.attempt == 1
+    assert len(providers.requests) == 4
+    kinds = [event.kind for event in await queue.list_events(run.id)]
+    assert kinds.count("model_call_failed") == 2 and kinds.count("model_call") == 2
 
 
 @pytest.mark.parametrize("model", [GPT, GEMINI])

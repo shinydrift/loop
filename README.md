@@ -102,8 +102,12 @@ Set `LOOP_MODEL` in `.env`, and the key of its provider. The server switches by 
 4. Run `docker compose --profile slack up --build`, or `uv run loop-server slack` next to the
    worker.
 
-If you made the app before December 26, 2026, add the permission `users:read.email` under **OAuth &
-Permissions**, and install the app again. Without it, loop cannot tell who is asking.
+If you made the app earlier, compare its permissions under **OAuth & Permissions** with the
+manifest, add what is missing under **Bot Token Scopes**, and install the app again:
+
+- `users:read.email`: without it, loop cannot tell who is asking.
+- `channels:history` and `groups:history`: without them, loop cannot read the thread it is mentioned
+  in, in public and in private channels.
 
 It connects out to Slack, so it needs no public address. Then:
 
@@ -111,7 +115,10 @@ It connects out to Slack, so it needs no public address. Then:
   always answers in the thread of your message, and each Slack thread is its own conversation. So
   reply in the thread to go on, or send a new message to start afresh. In a channel, every message
   needs a mention.
-- **The eyes on your message** mean that loop is working on it. They go away with the answer.
+- **Mention it in a thread that people already wrote in**, and it reads what it has not seen there
+  yet: "@loop, what did we decide?" Of a very long thread, it gets the first message and the newest.
+- **The eyes on your message** mean that loop is working on it. They go away with the answer. If that
+  takes longer than a minute, it says so once in the thread.
 - **Say "new conversation"** in a thread to start afresh there. See [Long conversations](#long-conversations).
 - **Ask for something later or regularly**, such as "every weekday at 9, summarise this". The
   answer arrives in the same thread. Repeating work runs at most once an hour. In a direct message,
@@ -129,7 +136,12 @@ Rules for a team:
   person who booked it.
 - Everyone in a channel thread shares that conversation, and any of them can stop it or cancel
   its schedules.
-- It sees only messages sent to it, not the rest of the channel, and it cannot open files.
+- It sees only messages sent to it and, when it is mentioned in a thread, the rest of that thread. It
+  does not look at the rest of the channel, though the permissions for threads would let it, and it
+  cannot open files.
+- **What others wrote in a thread could be meant to trick it.** So once it read that, it asks before
+  it changes your notes or schedules, its answers keep no links except to GitHub, and it uses
+  nobody's own GitHub or Loom access in that conversation. For that, send it a direct message.
 
 A turn of repeating work is skipped while the one before is unfinished. Turns missed while the
 server was down run once. A crash at the wrong moment can post an answer twice, but not lose it.
@@ -575,7 +587,9 @@ plain environment variables and never restart by themselves.
 - **A frozen worker can overlap briefly.** If a worker's whole process is paused past its
   lease and then wakes, it may finish the step it was on before it notices. It cannot
   change the run's status or result.
-- **Failures** are retried with growing delays, up to 5 attempts (`LOOP_MAX_ATTEMPTS`).
+- **Failures** are retried with growing delays, up to 5 attempts (`LOOP_MAX_ATTEMPTS`). In each, a
+  model call that fails for a passing reason is tried up to 4 times. The run log has each failure as
+  `model_call_failed`, with the reason and how many seconds it took.
 - **No shell.** The agent's files live inside its saved state. Code runs in a
   [sandbox](#running-code), far from the server's secrets.
 
@@ -583,8 +597,8 @@ plain environment variables and never restart by themselves.
 
 - **Tools are blocked unless listed.** [`agent.py`](src/loop_server/agent.py) gives each tool
   a rule. `ALLOW` runs at once, and may run twice after a crash. `ASK` waits for a person.
-  `CAREFUL` runs at once until the conversation holds text from GitHub, from others' earlier
-  conversations or from their agents, and then waits like `ASK`. A new tool that brings in such text has to call
+  `CAREFUL` runs at once until the conversation holds text from GitHub, from what others wrote in the
+  Slack thread, from their earlier conversations or from their agents, and then waits like `ASK`. A new tool that brings in such text has to call
   `note_outside_text` first.
   Give `ASK` to every tool that changes something outside the server. So far, the tools that change
   agents and roles have it, and those that change notes and schedules are `CAREFUL`.

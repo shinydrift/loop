@@ -15,7 +15,7 @@ from loop_server import custom, sandbox
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
-from loop_server.guard import Access, Refusal, ToolGuard
+from loop_server.guard import Access, Refusal, ToolGuard, model_retries
 from loop_server.memory import Memory, person_tools
 from loop_server.schedules import Schedules, schedule_tools
 
@@ -106,6 +106,6 @@ def build_agent(
         model=model,
         tools=tools,
         system_prompt=instructions,
-        middleware=[ToolGuard(queue, access, refusal), Context(queue.pool)],
+        middleware=[model_retries(), ToolGuard(queue, access, refusal), Context(queue.pool)],
         checkpointer=checkpointer,
     )
