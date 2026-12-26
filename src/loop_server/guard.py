@@ -1,20 +1,28 @@
 """Guardrails that hold whatever the model says: tool access, approvals and spend caps."""
 
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from decimal import Decimal
 from enum import Enum
 from typing import Any
 from uuid import UUID
 
-from langchain.agents.middleware import AgentMiddleware
+import aiohttp
+from langchain.agents.middleware import AgentMiddleware, ModelRetryMiddleware
 from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.exceptions import (
+    ModelAPIError,
+    ModelConnectionError,
+    ModelRateLimitError,
+    ModelTimeoutError,
+)
 from langchain_core.messages import ToolMessage
 from langchain_core.outputs import LLMResult
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import interrupt
 
 from loop_server.config import Price, Settings
-from loop_server.db import Action, RunQueue
+from loop_server.db import Action, RunQueue, clean
 
 # Saved with each checkpoint, to tell which run it came from.
 RUN_KEY = "loop_run_id"
@@ -160,12 +168,28 @@ def _short(value: object) -> str:
     return text if len(text) <= LOGGED_CHARACTERS else text[:LOGGED_CHARACTERS] + "…"
 
 
+# When the same model call could work a little later. The last two come from Google's client.
+PASSING = (
+    ModelRateLimitError,
+    ModelAPIError,
+    ModelConnectionError,
+    ModelTimeoutError,
+    TimeoutError,
+    aiohttp.ClientError,
+)
+
+
+def model_retries() -> ModelRetryMiddleware:
+    """Tries a failed model call again. SpendMeter logs each failure."""
+    return ModelRetryMiddleware(max_retries=3, retry_on=PASSING, on_failure="error")
+
+
 class SpendCapReached(Exception):
     pass
 
 
 class SpendMeter(AsyncCallbackHandler):
-    """Records what each model call costs, and refuses new calls once a cap is reached.
+    """Records what each model call costs or why it failed, and refuses new calls at a cap.
 
     It listens to the model itself, so it also counts calls the harness makes on its own,
     such as summaries.
@@ -179,8 +203,10 @@ class SpendMeter(AsyncCallbackHandler):
         self.settings = settings
         self.price = price
         self.loop_run_id = run_id
+        self.began: dict[UUID, float] = {}
 
-    async def on_chat_model_start(self, serialized, messages, **kwargs) -> None:
+    async def on_chat_model_start(self, serialized, messages, *, run_id: UUID, **kwargs) -> None:
+        self.began[run_id] = time.monotonic()
         run, day = await self.queue.spent(self.loop_run_id)
         if run >= self.settings.max_run_usd:
             raise SpendCapReached(
@@ -202,7 +228,21 @@ class SpendMeter(AsyncCallbackHandler):
                 "at midnight UTC."
             )
 
-    async def on_llm_end(self, response: LLMResult, **kwargs) -> None:
+    async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs) -> None:
+        seconds = self._seconds(run_id)
+        # A run that is stopped ends its call too, which is no failure.
+        if isinstance(error, Exception) and not isinstance(error, SpendCapReached):
+            text = _short(f"{type(error).__name__}: {error}")
+            await self.queue.log(
+                self.loop_run_id, "model_call_failed", error=clean(text), seconds=seconds
+            )
+
+    def _seconds(self, run_id: UUID) -> float | None:
+        began = self.began.pop(run_id, None)
+        return None if began is None else round(time.monotonic() - began, 1)
+
+    async def on_llm_end(self, response: LLMResult, *, run_id: UUID, **kwargs) -> None:
+        seconds = self._seconds(run_id)
         for generations in response.generations:
             usage = getattr(generations[0].message, "usage_metadata", None)
             if not usage:
@@ -214,6 +254,7 @@ class SpendMeter(AsyncCallbackHandler):
                 input_tokens=usage["input_tokens"],
                 cached_tokens=(usage.get("input_token_details") or {}).get("cache_read") or 0,
                 output_tokens=usage["output_tokens"],
+                seconds=seconds,
             )
 
 

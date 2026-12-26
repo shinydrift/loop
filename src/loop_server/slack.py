@@ -4,7 +4,6 @@ It connects out to Slack (Socket Mode), so it needs no public address.
 """
 
 import asyncio
-import html
 import json
 import logging
 import re
@@ -45,6 +44,7 @@ from loop_server.signin import (
     SignIns,
     make_sign_ins,
 )
+from loop_server.slack_threads import SlackThreads, Unread, text_of
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,11 @@ FRESH = (
 )
 STILL_BUSY = 'I am still working on something here. Wait for it or say "stop", then ask again.'
 STOPPED_ALL = "I stopped everything that was running in our direct messages."
+
+# A person's message without an answer for this long gets a note, once.
+SLOW_SECONDS = 60
+WORKING = "This is taking a while. I am still working on it, and will answer here."
+NOT_STARTED = "I have not started on this yet. It is waiting for its turn, and I will answer here."
 
 LEAVERS_SECONDS = 3600
 MAX_NAMED = 10
@@ -92,7 +97,7 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     me = await client.auth_test()
     sign_ins = make_sign_ins(queue.pool, settings)
     await use_emails(queue, client)
-    app = make_app(queue, client, me["team_id"], sign_ins, settings.is_local)
+    app = make_app(queue, client, me["team_id"], sign_ins, settings.is_local, me["user_id"])
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
     watching = asyncio.create_task(forget_leavers(queue, Members(client, me["team_id"])))
@@ -115,12 +120,17 @@ class Members:
     async def find(self, user_id: str) -> dict[str, Any] | None:
         """The person's profile, or None if they may not use the agent."""
         # Asked every time, so that someone who leaves loses access at once.
-        user = (await self.client.users_info(user=user_id))["user"]
-        outsider = user.get("team_id") != self.team_id or any(
+        user = await self.profile(user_id)
+        return user if self.may_use(user) else None
+
+    async def profile(self, user_id: str) -> dict[str, Any]:
+        return (await self.client.users_info(user=user_id))["user"]
+
+    def may_use(self, user: dict[str, Any]) -> bool:
+        return user.get("team_id") == self.team_id and not any(
             user.get(flag)
             for flag in ("deleted", "is_bot", "is_restricted", "is_ultra_restricted", "is_stranger")
         )
-        return None if outsider else user
 
     async def with_email(self, email: str) -> dict[str, Any] | None:
         """The member with this address, or None if there is none now."""
@@ -287,11 +297,13 @@ def make_app(
     team_id: str,
     sign_ins: SignIns | None = None,
     is_local: bool = False,
+    my_id: str = "",
 ) -> AsyncApp:
     app = AsyncApp(client=client, request_verification_enabled=False)
     members = Members(client, team_id)
     custom = CustomAgents(queue.pool)
     connecting = Connecting(client, sign_ins, is_local)
+    threads = SlackThreads(queue.pool, client)
 
     async def receive(event: dict[str, Any]) -> None:
         channel, ts = event["channel"], event["ts"]
@@ -332,20 +344,33 @@ def make_app(
             thread_id, agent = await conversation(queue, channel, thread_ts, chosen)
             if re.fullmatch(r"(start (a )?)?new (conversation|chat)[ .!]*", text, re.I):
                 fresh = await Conversations(queue.pool).start_new(thread_id)
+                if fresh:
+                    await threads.mark_read(thread_id, ts)
                 await client.chat_postMessage(**place, text=FRESH if fresh else STILL_BUSY)
                 return
             if is_stop:
                 if not await queue.stop_thread(thread_id):
                     await client.chat_postMessage(**place, text="Nothing is running here.")
                 return
+            # In a DM, every message comes here by itself.
+            in_thread = event.get("thread_ts") and not channel.startswith("D")
+            unread = Unread()
+            if in_thread:
+                unread = await threads.unread(
+                    thread_id, event, my_id, Authors(members, my_id).describe
+                )
+            request = f"{sender_line(user, person)}\n{text}"
             # Slack can deliver an event twice. The key makes the second one do nothing.
             run = await queue.enqueue(
-                f"{sender_line(user, person)}\n{text}",
+                f"{request}\n\n{unread.text}" if unread.text else request,
                 thread_id,
                 message_key(channel, ts),
                 person,
                 agent,
+                others_wrote=unread.by_others,
             )
+            if in_thread and unread.is_read:
+                await threads.mark_read(thread_id, ts)
         except IdempotencyConflict:
             return
         except Exception:
@@ -414,10 +439,7 @@ def make_app(
 
 def read_text(event: dict[str, Any]) -> str:
     text = re.sub(r"^\s*<@[A-Z0-9]+>", "", event.get("text") or "")
-    text = html.unescape(text).strip()
-    if files := event.get("files"):
-        text += f"\n[{len(files)} attached file(s), which you cannot open]"
-    return text.strip()
+    return text_of({"text": text, "files": event.get("files")})
 
 
 async def name_mentions(members: Members, text: str) -> str:
@@ -430,6 +452,34 @@ async def name_mentions(members: Members, text: str) -> str:
         if user and (person := person_of(user)):
             text = re.sub(rf"<@{user_id}(?:\|[^>]*)?>", f"@{shown_name(user)} ({person})", text)
     return text
+
+
+class Authors:
+    """Says who wrote the messages of a thread. Looks each person up once."""
+
+    def __init__(self, members: Members, my_id: str) -> None:
+        self.members = members
+        self.names = {my_id: "You"} if my_id else {}
+
+    async def describe(self, message: dict[str, Any], text: str) -> tuple[str, str]:
+        user_id = message.get("user") or message.get("bot_id") or ""
+        if user_id not in self.names:
+            self.names[user_id] = await self._name(message)
+        return self.names[user_id], await name_mentions(self.members, text)
+
+    async def _name(self, message: dict[str, Any]) -> str:
+        if message.get("bot_id") or not message.get("user"):
+            profile = message.get("bot_profile") or {}
+            name = shown_name({"name": message.get("username") or profile.get("name")})
+            return f"{name or 'Unknown'} (an app)"
+        try:
+            user = await self.members.profile(message["user"])
+        except SlackApiError:
+            return f"Unknown person {message['user']}"
+        if not self.members.may_use(user):
+            return f"{shown_name(user)} (not a full member of this workspace)"
+        person = person_of(user)
+        return f"{shown_name(user)} ({person})" if person else shown_name(user)
 
 
 def shown_name(user: dict[str, Any]) -> str:
@@ -511,6 +561,7 @@ class Delivery:
                     or await self.post_scheduled()
                     or await self.post_pull_request()
                     or await self.tell_trouble()
+                    or await self.tell_slow()
                 ):
                     pass
                 pause = poll_seconds
@@ -733,6 +784,45 @@ class Delivery:
                 "update custom_agents set trouble_told = true where id = %s", (row["id"],)
             )
             return True
+
+    async def tell_slow(self) -> bool:
+        """Say once that an answer takes long, to a person who waits for it."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            # The time that a question waited for a person does not count.
+            cur = await conn.execute(
+                """
+                select r.id, c.channel, c.thread_ts,
+                       exists (select 1 from run_events e
+                               where e.run_id = r.id and e.kind = 'started') as started
+                from runs r join slack_conversations c on c.thread_id = r.thread_id
+                where r.finished_at is null and r.status <> 'waiting' and not r.stop_requested
+                  and r.purpose is null and r.idempotency_key like 'slack:%%'
+                  and greatest(r.created_at, (select max(a.decided_at) from actions a
+                                              where a.run_id = r.id))
+                      < now() - make_interval(secs => %s)
+                  and not exists (select 1 from run_events e
+                                  where e.run_id = r.id and e.kind = 'slow_told')
+                order by r.created_at limit 1
+                """,
+                (SLOW_SECONDS,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            # Noted before it is posted: missing one matters less than repeating it. And the row is
+            # not locked meanwhile, as the worker needs it.
+            await log_event(conn, row["id"], "slow_told")
+        in_dm = row["channel"].startswith("D")
+        how = 'say "stop" in this thread' if in_dm else 'mention me with "stop" in this thread'
+        place = {"channel": row["channel"]}
+        if row["thread_ts"]:
+            place["thread_ts"] = row["thread_ts"]
+        text = f"{WORKING if row['started'] else NOT_STARTED} To end it, {how}."
+        try:
+            await self.client.chat_postMessage(**place, text=text)
+        except (SlackApiError, aiohttp.ClientError, TimeoutError):
+            log.warning("could not say that run %s takes long", row["id"], exc_info=True)
+        return True
 
     async def _post_next(
         self,

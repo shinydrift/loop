@@ -26,6 +26,10 @@ class IdempotencyConflict(Exception):
     """The idempotency key was already used for a different request."""
 
 
+class BecamePrivate(Exception):
+    """Someone's own access was used in the conversation, so others' words may not enter it."""
+
+
 class NotPending(Exception):
     """The action was already decided, or its run is over."""
 
@@ -184,13 +188,26 @@ class RunQueue:
         idempotency_key: str | None = None,
         requested_by: str | None = None,
         agent: str = "assistant",
+        others_wrote: bool = False,
     ) -> Run:
-        """Add a run. Repeating an idempotency key returns the first run."""
+        """Add a run. Repeating an idempotency key returns the first run.
+
+        others_wrote says that the message quotes people who did not ask for anything.
+        """
         new_thread = thread_id or uuid4()
         async with self.pool.connection() as conn, conn.transaction():
             run = await insert_run(
                 conn, new_thread, message, idempotency_key, requested_by, agent=agent
             )
+            if run and others_wrote:
+                # insert_run locked the thread, so services.make_private sees this or comes first.
+                cur = await conn.execute(
+                    "update threads set others_wrote = true where id = %s and private_to is null",
+                    (new_thread,),
+                )
+                if cur.rowcount == 0:
+                    raise BecamePrivate
+                await note_outside_text(conn, run.id)
             if run:
                 return run
             cur = conn.cursor(row_factory=class_row(Run))

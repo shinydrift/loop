@@ -77,15 +77,16 @@ async def make_private(pool: AsyncConnectionPool, run_id: UUID, person: str) -> 
         # Once the conversation is private, their messages do not reach the agent.
         cur = await conn.execute(
             "update threads t set private_to = %s from runs r "
-            "where r.id = %s and t.id = r.thread_id and (t.private_to = %s or not exists "
-            "(select 1 from runs o where o.thread_id = t.id and o.seq < r.seq "
-            "and o.requested_by is distinct from %s))",
+            "where r.id = %s and t.id = r.thread_id and (t.private_to = %s "
+            "or not t.others_wrote and not exists (select 1 from runs o where o.thread_id = t.id "
+            "and o.seq < r.seq and o.requested_by is distinct from %s))",
             (person, run_id, person, person),
         )
         if cur.rowcount == 0:
             raise ToolException(
                 "Other people have written in this conversation, so nobody's own access can be "
-                "used in it. Ask them to start a new conversation for this."
+                "used in it. Ask them to start a new conversation for this, best in a direct "
+                "message."
             )
         # Before the call, so that a crash cannot leave the text without the mark.
         await note_outside_text(conn, run_id)

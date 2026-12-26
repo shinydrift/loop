@@ -29,7 +29,7 @@ from loop_server import email, memory, pulls
 from loop_server.agents import build_agents
 from loop_server.config import Settings
 from loop_server.db import Run, RunQueue, insert_run, migrate, open_pool
-from loop_server.guard import SpendMeter
+from loop_server.guard import PASSING, SpendMeter
 from loop_server.memory import Memory
 from loop_server.roles import Role, Roles
 from loop_server.worker import Worker
@@ -217,7 +217,7 @@ class Evaluation:
     def __init__(self, queue: RunQueue, judge: BaseChatModel, judge_settings: Settings) -> None:
         self.queue = queue
         self.notes = Memory(queue.pool)
-        self.judge = judge
+        self.judge = judge.with_retry(retry_if_exception_type=PASSING)
         self.judge_settings = judge_settings
 
     async def run(self, name: str, case: Case) -> Result:
