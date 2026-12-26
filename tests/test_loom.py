@@ -64,7 +64,11 @@ async def loom(tmp_path, settings):
         return f"order {key} for {fake.asked_by[-1]}"
 
     @server.tool
-    def run_delete_order(key: str) -> str:
+    def run_delete_order(parameters: dict, dryRun: bool) -> str:
+        raise AssertionError
+
+    @server.tool
+    def admin(key: str) -> str:
         raise AssertionError
 
     running = uvicorn.Server(uvicorn.Config(server.http_app(), port=0, log_level="error"))
@@ -107,11 +111,12 @@ async def sales(queue):
     return made
 
 
-async def test_only_reading_tools_are_kept(settings, loom):
-    [tool] = json.loads(loom.tools.read_text())
+async def test_only_known_tools_are_kept(settings, loom):
+    tool, change = json.loads(loom.tools.read_text())
     assert tool["name"] == "get_order" and tool["inputSchema"]["required"] == ["key"]
-    loom.tools.write_text(json.dumps([{**tool, "name": "run_delete_order"}]))
-    with pytest.raises(ValueError, match="run_delete_order"):
+    assert change["name"] == "run_delete_order"
+    loom.tools.write_text(json.dumps([{**tool, "name": "admin"}]))
+    with pytest.raises(ValueError, match="admin"):
         make_loom(using(settings, loom))
     loom.tools.write_text("{")
     with pytest.raises(ValueError, match="LOOP_LOOM_TOOLS"):
@@ -133,7 +138,10 @@ def test_a_key_is_kept_and_a_new_one_has_another_name(tmp_path):
 def test_the_example_that_comes_with_loop():
     settings = Settings(database_url="x", _env_file=None, loom_url="http://loom:8765/mcp")
     kinds = ["customer", "daily sales performance", "order", "support ticket"]
-    assert make_loom(settings).kinds == kinds
+    loom = make_loom(settings)
+    assert loom.kinds == kinds
+    changes = [tool.name for tool in loom.changes]
+    assert changes == ["run_record_order", "run_set_ticket_status", "run_upgrade_tier"]
 
 
 async def test_an_agent_reads_as_the_person_and_the_conversation_is_theirs(
@@ -148,7 +156,7 @@ async def test_an_agent_reads_as_the_person_and_the_conversation_is_theirs(
     assert loom.asked_by == [ALICE]
     assert f"order o1 for {ALICE}" in (await tool_results(queue))[0]
     assert bob.status == "failed" and ALICE in bob.error
-    assert "loom_get_order" in model.offered
+    assert "loom_get_order" in model.offered and "change_delete_order" not in model.offered
 
 
 async def test_what_customers_wrote_cannot_change_notes(queue, settings, loom, sales):

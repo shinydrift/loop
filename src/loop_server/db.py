@@ -81,6 +81,8 @@ class Action:
     decided_at: datetime | None
     decided_by: str | None
     announced_at: datetime | None
+    # What it would do, if that can be known: "text" for the person, and what else the tool needs.
+    preview: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -542,6 +544,15 @@ class RunQueue:
             )
             return (await cur.fetchone())["can"]
 
+    async def preview_of(self, run_id: UUID, tool_call_id: str) -> dict[str, Any]:
+        """What the person was shown when they were asked about this call."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select preview from actions where run_id = %s and tool_call_id = %s",
+                (run_id, tool_call_id),
+            )
+            return (await cur.fetchone())["preview"]
+
     async def was_proposed(self, run_id: UUID, tool_call_id: str) -> bool:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
@@ -551,16 +562,16 @@ class RunQueue:
             return await cur.fetchone() is not None
 
     async def propose_action(
-        self, run_id: UUID, tool_call_id: str, tool: str, args: dict
+        self, run_id: UUID, tool_call_id: str, tool: str, args: dict, preview: dict | None = None
     ) -> Action:
         """Record a tool call that needs approval, or return the record it already has."""
         async with self.pool.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=class_row(Action))
             await cur.execute(
-                "insert into actions (id, run_id, tool_call_id, tool, args) "
-                "values (%s, %s, %s, %s, %s) on conflict (run_id, tool_call_id) do nothing "
+                "insert into actions (id, run_id, tool_call_id, tool, args, preview) "
+                "values (%s, %s, %s, %s, %s, %s) on conflict (run_id, tool_call_id) do nothing "
                 "returning *",
-                (uuid4(), run_id, tool_call_id, tool, Json(args)),
+                (uuid4(), run_id, tool_call_id, tool, Json(args), preview and Json(preview)),
             )
             if action := await cur.fetchone():
                 await log_event(

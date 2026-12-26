@@ -29,6 +29,8 @@ GITHUB_URL = "https://api.githubcopilot.com/mcp/readonly"
 CALL_SECONDS = 60
 # Before the names of the tools from loom.py, so that they cannot be taken for others.
 LOOM_PREFIX = "loom_"
+# And before those that change something. Their approval is for one change, never for reading.
+CHANGE_PREFIX = "change_"
 
 GITHUB_TOOLS = [
     Tool.model_validate(tool)

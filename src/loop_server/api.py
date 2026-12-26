@@ -47,6 +47,7 @@ class ActionView(BaseModel):
     run_id: UUID
     tool: str
     args: dict[str, Any]
+    preview: dict[str, Any] | None
     status: str
     note: str | None
     result: str | None

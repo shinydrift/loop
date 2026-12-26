@@ -15,7 +15,7 @@ from loop_server import asking, custom, sandbox
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
-from loop_server.guard import Access, Refusal, ToolGuard, model_retries
+from loop_server.guard import Access, Preview, Refusal, ToolGuard, model_retries
 from loop_server.memory import Memory, person_tools
 from loop_server.schedules import Schedules, schedule_tools
 
@@ -107,6 +107,7 @@ def build_agent(
     access: Mapping[str, Access] = ACCESS,
     instructions: str = INSTRUCTIONS,
     refusal: Refusal | None = None,
+    preview: Preview | None = None,
 ) -> CompiledStateGraph:
     if unlisted := {tool.name for tool in tools} - set(access):
         raise ValueError(f"Tools without an access rule: {', '.join(sorted(unlisted))}")
@@ -116,6 +117,10 @@ def build_agent(
         model=model,
         tools=tools,
         system_prompt=instructions,
-        middleware=[model_retries(), ToolGuard(queue, access, refusal), Context(queue.pool)],
+        middleware=[
+            model_retries(),
+            ToolGuard(queue, access, refusal, preview),
+            Context(queue.pool),
+        ],
         checkpointer=checkpointer,
     )

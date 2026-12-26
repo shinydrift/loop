@@ -12,7 +12,11 @@ COPY requirements.txt /
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /requirements.txt
 ENV PYTHONPATH=/loom/src PYTHONUNBUFFERED=1
 COPY loom.yaml /loom/examples/retail/loom.yaml
-RUN python /loom/examples/retail/seed.py
+COPY retail /loom/examples/retail/ontology/actions
+# Its two actions that delete something for good are left out. The data goes into a volume, which
+# takes its first content and its owner from here.
+RUN cd /loom/examples/retail && rm ontology/actions/delete-ticket.yaml \
+    ontology/actions/forget-customer.yaml && python seed.py && chown -R 1002:1002 .warehouse
 COPY knowledge /knowledge
 COPY documents /documents
 COPY serve.py load_documents.py /

@@ -26,7 +26,7 @@ from loop_server.guard import Access, current_run_id
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
-from loop_server.services import service_of
+from loop_server.services import CHANGE_PREFIX, service_of
 
 PREFIX = "custom:"
 MAX_PER_PERSON = 20
@@ -51,6 +51,7 @@ TOOLS = {
     "run_python": "calculate and work on data with Python code, in a sandbox without internet",
     "github": "read code, issues and pull requests on GitHub, as the person it works for",
     "loom": "look up business data in Loom, as the person it works for, if the server has it",
+    "loom_changes": "change business data in Loom, each time after a yes to exactly that change",
     "documents": "search the team's documents, such as policies, if the server has them",
     "knowledge": "keep facts and rules for its job, the same for everyone who uses it",
 }
@@ -421,7 +422,7 @@ def access(tool_name: str, is_own: bool, trusted: Collection[str | None] = ()) -
     trusted: the services that this person let this version read with their access before."""
     if service := service_of(tool_name):
         return Access.ALLOW if service in trusted or is_own else Access.ASK
-    if tool_name in CHANGES_KNOWLEDGE:
+    if tool_name in CHANGES_KNOWLEDGE or tool_name.startswith(CHANGE_PREFIX):
         return Access.ASK
     if tool_name not in CHANGES_NOTES:
         return Access.ALLOW

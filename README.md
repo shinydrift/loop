@@ -258,7 +258,7 @@ To set it up, once per server:
 
 ## Business data
 
-Agents can look things up in [Loom](https://github.com/shinydrift/loom-ontology), which describes a
+Agents can look things up, and change them after your yes, in [Loom](https://github.com/shinydrift/loom-ontology), which describes a
 company's data as objects, such as customers and orders, and the links between them. It runs as a
 part of its own. For now it holds Loom's retail example: made-up customers, orders, support tickets
 and daily sales.
@@ -276,8 +276,8 @@ and daily sales.
 
 - **Only agents made for it can read the data**, not loop itself, as its 13 tools make every message
   a bit more expensive.
-- **It can only read.** Loom serves nothing else here, and loop does not offer tools that change
-  something.
+- **With "loom" alone, an agent can only read.** To let it change something, see [Changing business
+  data](#changing-business-data).
 - **Loom knows who is asking.** loop signs the email address of the person that the agent works for,
   for one minute and for each call. Rules in [`loom.yaml`](loom/loom.yaml) can then show each person
   only some rows. The example has no such rule, so everyone sees all of it.
@@ -290,8 +290,8 @@ and daily sales.
 - What an agent reads goes to the model provider, and is kept in the database like the rest of the
   conversation.
 
-The data is put in when the image is built, from [`loom/Dockerfile`](loom/Dockerfile). After a change
-to what Loom serves, save its list of tools, look through the change, and restart the worker. Agents
+The data is put in when the image is built, from [`loom/Dockerfile`](loom/Dockerfile), and copied into
+a volume at the first start. After a change to what Loom serves, save its list of tools, look through the change, and restart the worker. Agents
 are only ever told what is in that file:
 
 ```bash
@@ -301,6 +301,48 @@ docker compose run --rm -T worker loop-server loom-tools > tools.json && mv tool
 The key that loop signs with is made at the first start and kept in a volume of its own. To replace
 it, run `docker compose --profile loom down`, delete the volume whose name ends in `loom-key` with
 `docker volume rm`, and start again.
+
+### Changing business data
+
+An agent with "loom_changes" in its tools can also carry out the actions that Loom offers. In the
+example, it can set the status of a support ticket, move a customer to silver or gold, and record an
+order. Give both tools to an agent that should do both: "Give my agent sales loom_changes too". Then
+ask loop: "Set ticket t3 to waiting".
+
+- **Every change needs a yes to exactly that change**, whoever made the agent. The question shows what
+  is there now and what would be there, as Loom works it out, not as the model puts it. Only the
+  person who asked can approve it, also when loop asked the agent for them.
+- **Nobody is asked about what cannot be done**, such as an order for a customer who does not exist.
+  The agent says why instead.
+- **If the data changed after the question**, nothing is done, and the agent has to ask again.
+- **An approved change is tried once.** If Loom stops answering in the middle, the agent says that it
+  may or may not have been done. Loom refuses to add the same order or set the same status twice.
+- **It is done in the name of the person who approved it**, and Loom records who changed what. In the
+  example, everyone who can use such an agent may change everything. Rules in
+  [`loom.yaml`](loom/loom.yaml) can limit that. An action says nothing about whom a change is for, so
+  data with an owner needs such a rule before people can change it.
+- **A scheduled run changes nothing**, as nobody is there to approve it.
+- The example's two actions that delete something for good are left out. The one for tickets is
+  loop's own, in [`loom/retail`](loom/retail).
+
+Changes are kept in the volume whose name ends in `loom-data`, **which a backup of Postgres does not
+include**. To save a copy, and to replace what is there with it:
+
+```bash
+docker compose stop loom
+docker compose run --rm -T loom tar -c -C /loom/examples/retail/.warehouse . > loom-data.tar
+docker compose start loom
+```
+
+```bash
+docker compose stop loom
+docker compose run --rm -T loom sh -c \
+    'cd /loom/examples/retail/.warehouse && find . -mindepth 1 -delete && tar -x' < loom-data.tar
+docker compose start loom
+```
+
+To go back to the example as it was, or to take over new example data from the image, run `docker
+compose rm --stop loom`, delete that volume with `docker volume rm`, and start again.
 
 ## Email drafts
 
