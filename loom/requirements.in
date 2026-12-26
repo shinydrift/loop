@@ -1,0 +1,7 @@
+pyiceberg[sql-sqlite]
+pyarrow
+duckdb
+pytz
+mcp
+pyjwt[crypto]
+pyyaml

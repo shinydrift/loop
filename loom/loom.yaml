@@ -1,0 +1,45 @@
+# How Loom serves its retail example to loop. Loom's own guide explains every setting:
+# https://github.com/shinydrift/loom-ontology/blob/main/docs/spec/06-project-config.md
+version: 0
+
+catalogs:
+  local:
+    type: iceberg-sql
+    uri: sqlite:///.warehouse/catalog.db
+    warehouse: file://.warehouse
+
+engine:
+  type: duckdb
+
+mcp:
+  name: loom-retail
+  transport: http
+  host: 0.0.0.0
+  port: 8765
+  allowed_hosts: ["loom:8765"]
+  # Reading only. loop would not offer the tools that change things either.
+  writes: false
+  # loop says who is asking, in a token that it signs. serve.py hands out the key to check it with.
+  auth:
+    issuer: loop
+    audience: loom
+    jwks_uri: http://127.0.0.1:8930/jwks.json
+
+governance:
+  ingest: allowed
+  # Everyone who uses loop sees all of the example. To show people only some rows, add a rule. The
+  # person's email address is principal.sub, so with a property "owner" on Customer it would be:
+  # policies:
+  #   - name: own-customers
+  #     objectType: Customer
+  #     rows: "object.owner == principal.sub"
+
+# Only for filling the example, when the image is built.
+ingest:
+  - { name: customers, objectType: Customer, mode: append, format: ndjson }
+  - { name: orders, objectType: Order, mode: append, format: ndjson }
+  - { name: tickets, objectType: SupportTicket, mode: append, format: ndjson }
+  - { name: daily-sales, objectType: DailySalesPerformance, mode: replace, format: parquet }
+
+sequences:
+  - { name: seed, loads: [customers, orders, tickets] }

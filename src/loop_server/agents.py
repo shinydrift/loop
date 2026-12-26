@@ -4,10 +4,11 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 
-from loop_server import custom, email, memory, pulls, sandbox, services
+from loop_server import custom, email, loom, memory, pulls, sandbox, services
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue
+from loop_server.loom import Loom
 from loop_server.signin import SignIns
 
 GITHUB_INSTRUCTIONS = """
@@ -22,6 +23,7 @@ def build_agents(
     queue: RunQueue,
     sign_ins: SignIns | None = None,
     sandbox_socket: str = "",
+    business: Loom | None = None,
 ) -> dict[str, CompiledStateGraph]:
     saver = AsyncPostgresSaver(queue.pool)
     email_tools = email.email_tools(queue)
@@ -34,6 +36,9 @@ def build_agents(
         instructions += sandbox.INSTRUCTIONS
     if github:
         instructions += GITHUB_INSTRUCTIONS
+    if business:
+        # Its many tools cost with every message, so only agents made for it get them.
+        instructions += loom.INSTRUCTIONS.format(kinds=", ".join(business.kinds))
     agents = {
         "assistant": build_agent(
             model,
@@ -68,6 +73,7 @@ class CustomBuilder:
         queue: RunQueue,
         sign_ins: SignIns | None = None,
         sandbox_socket: str = "",
+        business: Loom | None = None,
     ) -> None:
         self.model = model
         self.queue = queue
@@ -75,6 +81,7 @@ class CustomBuilder:
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
         self.tools["run_python"] = sandbox.sandbox_tools(sandbox_socket)
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
+        self.tools["loom"] = loom.loom_tools(queue.pool, business) if business else []
 
     async def build(self, key: str, person: str | None) -> CompiledStateGraph:
         """The agent, with the access it has when it works for this person."""
@@ -87,7 +94,7 @@ class CustomBuilder:
         # Only from the list for custom agents, whatever the database says.
         names = [name for name in agent.tools if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]
-        trusted = await self.agents.is_trusted(key, person)
+        trusted = await self.agents.trusted_with(key, person)
         return build_agent(
             self.model,
             AsyncPostgresSaver(self.queue.pool),

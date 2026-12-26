@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -27,6 +28,7 @@ from loop_server.config import (
 )
 from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.gmail import Gmail, Inboxes, login
+from loop_server.loom import Loom, make_loom, write_keys
 from loop_server.memory import BadNote, Memory
 from loop_server.models import make_model
 from loop_server.people import as_person
@@ -48,9 +50,9 @@ async def run_worker(settings: Settings) -> None:
     async with open_pool(settings.database_url, settings.concurrency + 4) as pool:
         queue = RunQueue(pool)
         model = make_model(settings)
-        sign_ins = make_sign_ins(pool, settings)
-        agents = build_agents(model, queue, sign_ins, settings.sandbox_socket)
-        custom = CustomBuilder(model, queue, sign_ins, settings.sandbox_socket)
+        sign_ins, loom = make_sign_ins(pool, settings), make_loom(settings)
+        agents = build_agents(model, queue, sign_ins, settings.sandbox_socket, loom)
+        custom = CustomBuilder(model, queue, sign_ins, settings.sandbox_socket, loom)
         await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)
 
 
@@ -209,6 +211,14 @@ async def save_eval(settings: Settings, args: argparse.Namespace) -> None:
             sys.exit(str(error))
 
 
+async def print_loom_tools(settings: Settings) -> None:
+    # The file may be what is missing or out of date, so it is not read.
+    if not settings.loom_url:
+        sys.exit("Set LOOP_LOOM_URL first.")
+    loom = Loom(settings.loom_url, settings.loom_key_file, [])
+    print(json.dumps(await loom.current_tools(), indent=1))
+
+
 async def check_settings(parts: list[str]) -> None:
     problems = [problem for part in parts if (problem := await problem_with(part))]
     print("\n".join(problems) or "The settings work.")
@@ -242,6 +252,10 @@ def main() -> None:
     notes.add_argument("values", nargs="*", help="the notes to add, or their numbers")
     notes.add_argument("--owner", help="whose notes; by default the one connected inbox")
     notes.add_argument("--all", action="store_true", help="show removed notes too")
+    keys = commands.add_parser("loom-key", help="make the key that tells Loom who is asking")
+    keys.add_argument("private", type=Path, help="where loop finds it, as LOOP_LOOM_KEY_FILE")
+    keys.add_argument("public", type=Path, help="where Loom finds what to check it with")
+    commands.add_parser("loom-tools", help="print Loom's tools, for the file LOOP_LOOM_TOOLS")
     roles = commands.add_parser("roles", help="show or change who may add agents")
     roles.add_argument("email", nargs="?", help="the address of their Slack account")
     roles.add_argument("role", nargs="?", choices=ROLES)
@@ -287,6 +301,10 @@ def main() -> None:
         asyncio.run(run_evals(Settings(), args))
     elif args.command == "eval-save":
         asyncio.run(save_eval(Settings(), args))
+    elif args.command == "loom-key":
+        write_keys(args.private, args.public)
+    elif args.command == "loom-tools":
+        asyncio.run(print_loom_tools(Settings()))
     elif args.command == "check":
         asyncio.run(check_settings(args.parts))
     elif args.command == "memory":

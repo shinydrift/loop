@@ -28,12 +28,13 @@ jobs:
       # The model is out of reach on purpose. A key that Anthropic refused would stop the worker.
       - run: |
           sed -e 's/^LOOP_API_KEY=$/LOOP_API_KEY=only-for-this-check/' \
-              -e 's/^ANTHROPIC_API_KEY=$/ANTHROPIC_API_KEY=made-up/' .env.example > .env
+              -e 's/^ANTHROPIC_API_KEY=$/ANTHROPIC_API_KEY=made-up/' \
+              -e 's|^LOOP_LOOM_URL=$|LOOP_LOOM_URL=http://loom:8765/mcp|' .env.example > .env
           echo ANTHROPIC_BASE_URL=http://localhost:9 >> .env
       # Ubuntu keeps programs from making namespaces of their own, which gVisor's walls are built
       # with. "Running code" in the README has more on this.
       - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-      - run: docker compose up --build --detach
+      - run: docker compose --profile loom up --build --detach
       - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       # So a failed attempt shows that the worker took the run.
       - run: |
@@ -48,6 +49,10 @@ jobs:
       - run: |
           for _ in $(seq 40); do docker compose logs sandbox | grep ready && break; sleep 1; done
           docker compose exec -T worker python /config/sandbox/attack.py
+      # Loom accepts loop's token, and its tools are the ones that agents are told about.
+      - run: |
+          for _ in $(seq 40); do docker compose logs loom | grep listening && break; sleep 1; done
+          docker compose run --rm -T worker loop-server loom-tools | diff - loom/tools.json
       # Saving .env is enough to change the key. A broken file changes nothing.
       - run: |
           works() { curl --silent --fail localhost:8000/threads/$1/runs -H "Authorization: Bearer $2"; }

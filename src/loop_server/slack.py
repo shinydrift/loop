@@ -29,7 +29,7 @@ from loop_server.custom import AgentRemoved, CustomAgent, CustomAgents, addresse
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
 from loop_server.schedules import IN_REACH
-from loop_server.services import ACCESS as GITHUB_ACCESS
+from loop_server.services import service_of
 from loop_server.signin import (
     GITHUB,
     GMAIL,
@@ -549,14 +549,15 @@ class Delivery:
         if action["tool"] in ("save_agent", "remove_agent"):
             existing = await agents.named(str(action["args"].get("name", "")))
             return existing and what_changes(existing, action["tool"], action["args"])
-        if action["tool"] in GITHUB_ACCESS:
+        if service := service_of(action["tool"]):
             try:
                 maker = (await agents.of_run(action["agent"])).saved_by
             except AgentRemoved:
                 return "This agent was removed in the meantime."
             return (
                 f"The agent that asks follows instructions from {maker}. If you approve, it can "
-                "read GitHub with your access whenever you use it, until its instructions change."
+                f"read {service} with your access whenever you use it, until its instructions "
+                "change."
             )
         async with self.queue.pool.connection() as conn:
             if action["tool"] == "cancel_schedule":

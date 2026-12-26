@@ -150,8 +150,8 @@ instructions, shows exactly what it will save, and saves it after you press Appr
   not, and asks before it changes a note.
 - **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
   summaries](#pull-request-summaries).
-- It can get these tools: the time, saving and removing notes, running Python code, and reading
-  GitHub. None can make or change agents.
+- It can get these tools: the time, saving and removing notes, running Python code, reading GitHub,
+  and looking up [business data](#business-data). None can make or change agents.
 
 | Role | What it adds |
 |---|---|
@@ -219,6 +219,52 @@ To set it up, once per server:
   of the old one with a comma between them, and remove the old one after six months.
 - The model never sees a code or a token. What an agent reads goes to the model provider, and is
   kept in the database like the rest of the conversation.
+
+## Business data
+
+Agents can look things up in [Loom](https://github.com/shinydrift/loom-ontology), which describes a
+company's data as objects, such as customers and orders, and the links between them. It runs as a
+part of its own. For now it holds Loom's retail example: made-up customers, orders, support tickets
+and daily sales.
+
+1. Set this in `.env`:
+
+   ```bash
+   LOOP_LOOM_URL=http://loom:8765/mcp
+   ```
+2. Start it together with the other parts you use, such as
+   `docker compose --profile slack --profile loom up --build`.
+3. Someone with the builder role asks loop: "Make me an agent called sales that answers questions
+   about our customers, orders and support tickets, with loom and run_python."
+4. Then ask it: `sales: which gold customers have an open ticket?`
+
+- **Only agents made for it can read the data**, not loop itself, as its 13 tools make every message
+  a bit more expensive.
+- **It can only read.** Loom serves nothing else here, and loop does not offer tools that change
+  something.
+- **Loom knows who is asking.** loop signs the email address of the person that the agent works for,
+  for one minute and for each call. Rules in [`loom.yaml`](loom/loom.yaml) can then show each person
+  only some rows. The example has no such rule, so everyone sees all of it.
+- **The rest is as with GitHub.** Once an agent looked something up, only you can go on with that
+  conversation. What customers wrote could be meant to trick the agent, so from then on it asks
+  before it changes your notes. An agent that someone else made asks before it uses your access. In a
+  channel, others still see the answers.
+- **Only the worker can reach Loom**, and Loom can reach neither the database nor the internet.
+- **Loom answers one question at a time**, so a slow one holds up the others.
+- What an agent reads goes to the model provider, and is kept in the database like the rest of the
+  conversation.
+
+The data is put in when the image is built, from [`loom/Dockerfile`](loom/Dockerfile). After a change
+to what Loom serves, save its list of tools, look through the change, and restart the worker. Agents
+are only ever told what is in that file:
+
+```bash
+docker compose run --rm -T worker loop-server loom-tools > tools.json && mv tools.json loom/
+```
+
+The key that loop signs with is made at the first start and kept in a volume of its own. To replace
+it, run `docker compose --profile loom down`, delete the volume whose name ends in `loom-key` with
+`docker volume rm`, and start again.
 
 ## Email drafts
 
@@ -452,7 +498,9 @@ settings are environment variables.
 | `loop-server email` | A background service, one copy |
 | `loop-server github` | A background service, one copy |
 
-The sandbox is an image of its own: see [Running code](#running-code).
+The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
+data](#business-data). loop's messages to Loom are not encrypted, so run it in the worker's pod, or
+put https in front of it.
 
 Workers hand their runs back when the host sends `SIGTERM`.
 
@@ -469,6 +517,7 @@ computer, all parts read the same `.env`.
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
 | `LOOP_GITHUB_TOKEN` | github |
+| The file `LOOP_LOOM_KEY_FILE`, from `loop-server loom-key` | worker |
 
 To have settings reload there too, mount a Kubernetes Secret with a `.env` file as a folder, not
 with `subPath`, and set `LOOP_CONFIG_FILE` to the file. Without that variable, the parts read
