@@ -19,6 +19,19 @@ MAX_PER_THREAD = 20
 MIN_GAP = timedelta(hours=1)
 MAX_MINUTES = 366 * 24 * 60
 
+# The schedules that a run may see and cancel: those of its own conversation, so that a channel
+# never shows another's. A DM belongs to one person, who may book in one thread of it and cancel in
+# the next, so there it is the whole DM.
+IN_REACH = """
+thread_id in (
+    select thread_id from runs where id = %(run)s
+    union
+    select other.thread_id from runs r
+    join slack_conversations here on here.thread_id = r.thread_id and here.channel like 'D%%'
+    join slack_conversations other on other.channel = here.channel
+    where r.id = %(run)s)
+"""
+
 
 class BadSchedule(Exception):
     """The request cannot be booked. The message is meant for the agent."""
@@ -128,22 +141,20 @@ class Schedules:
             raise BadSchedule(f"This conversation already has {MAX_PER_THREAD} schedules.")
 
     async def active(self, run_id: UUID) -> list[Schedule]:
-        """The schedules of a run's own thread, so one conversation never shows another's."""
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Schedule))
             await cur.execute(
-                "select * from schedules where ended_at is null "
-                "and thread_id = (select thread_id from runs where id = %s) order by next_at",
-                (run_id,),
+                f"select * from schedules where ended_at is null and {IN_REACH} order by next_at",
+                {"run": run_id},
             )
             return await cur.fetchall()
 
     async def cancel(self, run_id: UUID, schedule_id: UUID) -> bool:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "update schedules set ended_at = now() where id = %s and ended_at is null "
-                "and thread_id = (select thread_id from runs where id = %s)",
-                (schedule_id, run_id),
+                "update schedules set ended_at = now() "
+                f"where id = %(id)s and ended_at is null and {IN_REACH}",
+                {"id": schedule_id, "run": run_id},
             )
             return cur.rowcount == 1
 
@@ -213,7 +224,7 @@ def schedule_tools(schedules: Schedules) -> list[BaseTool]:
 
     @tool
     async def list_schedules(runtime: ToolRuntime) -> str:
-        """List the work booked in this conversation."""
+        """List the work booked in this conversation, or in all of a person's direct messages."""
         active = await schedules.active(current_run_id(runtime))
         return "\n".join(schedule.describe() for schedule in active) or "Nothing is booked."
 
@@ -224,6 +235,6 @@ def schedule_tools(schedules: Schedules) -> list[BaseTool]:
             cancelled = await schedules.cancel(current_run_id(runtime), UUID(schedule_id))
         except ValueError:
             cancelled = False
-        return "Cancelled." if cancelled else "No such schedule in this conversation."
+        return "Cancelled." if cancelled else "No such schedule here."
 
     return [schedule_task, list_schedules, cancel_schedule]

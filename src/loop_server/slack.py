@@ -28,6 +28,7 @@ from loop_server.conversations import Conversations
 from loop_server.custom import AgentRemoved, CustomAgent, CustomAgents, addressed
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
+from loop_server.schedules import IN_REACH
 from loop_server.services import ACCESS as GITHUB_ACCESS
 from loop_server.signin import (
     GITHUB,
@@ -50,6 +51,7 @@ FRESH = (
     "earlier conversations when you refer to them."
 )
 STILL_BUSY = 'I am still working on something here. Wait for it or say "stop", then ask again.'
+STOPPED_ALL = "I stopped everything that was running in our direct messages."
 
 LEAVERS_SECONDS = 3600
 MAX_NAMED = 10
@@ -285,10 +287,11 @@ def make_app(
     custom = CustomAgents(queue.pool)
     connecting = Connecting(client, sign_ins, is_local)
 
-    async def receive(event: dict[str, Any], thread_ts: str) -> None:
+    async def receive(event: dict[str, Any]) -> None:
         channel, ts = event["channel"], event["ts"]
-        # An empty thread_ts means the top level of a DM.
-        place = {"channel": channel, **({"thread_ts": thread_ts} if thread_ts else {})}
+        # A message outside any thread begins one, in a DM as well.
+        thread_ts = event.get("thread_ts") or ts
+        place = {"channel": channel, "thread_ts": thread_ts}
         try:
             user = await members.find(event["user"])
             if user is None:
@@ -311,22 +314,29 @@ def make_app(
             # "name: message" starts a conversation with an agent that someone made.
             if not event.get("thread_ts") and (parts := addressed(text)):
                 if found := await custom.named(parts[0]):
-                    chosen, text, thread_ts = found.key, parts[1], ts
-                    place["thread_ts"] = ts
+                    chosen, text = found.key, parts[1]
+            is_stop = text.lower().strip(" .!") == "stop"
+            if is_stop and channel.startswith("D") and not event.get("thread_ts"):
+                # Nothing runs in a thread that only begins here, so it means the whole DM.
+                stopped = await stop_channel(queue, channel)
+                await client.chat_postMessage(
+                    **place, text=STOPPED_ALL if stopped else "Nothing is running here."
+                )
+                return
             thread_id, agent = await conversation(queue, channel, thread_ts, chosen)
             if re.fullmatch(r"(start (a )?)?new (conversation|chat)[ .!]*", text, re.I):
                 fresh = await Conversations(queue.pool).start_new(thread_id)
                 await client.chat_postMessage(**place, text=FRESH if fresh else STILL_BUSY)
                 return
-            if text.lower().strip(" .!") == "stop":
+            if is_stop:
                 if not await queue.stop_thread(thread_id):
                     await client.chat_postMessage(**place, text="Nothing is running here.")
                 return
             # Slack can deliver an event twice. The key makes the second one do nothing.
-            await queue.enqueue(
+            run = await queue.enqueue(
                 f"{sender_line(user, person)}\n{text}",
                 thread_id,
-                f"slack:{channel}:{ts}",
+                message_key(channel, ts),
                 person,
                 agent,
             )
@@ -338,7 +348,10 @@ def make_app(
                 **place, text="Something went wrong and I did not get that. Please send it again."
             )
             return
-        await acknowledge(client, channel, ts)
+        await react(client, "add", channel, ts)
+        # The answer can be out already, if it was quick or if Slack sent this event twice.
+        if (await queue.get(run.id)).delivered_at:
+            await react(client, "remove", channel, ts)
 
     @app.event("message")
     async def on_message(event: dict[str, Any]) -> None:
@@ -349,12 +362,12 @@ def make_app(
             and event.get("user")
             and not event.get("bot_id")
         ):
-            await receive(event, event.get("thread_ts", ""))
+            await receive(event)
 
     @app.event("app_mention")
     async def on_mention(event: dict[str, Any]) -> None:
         if event.get("user") and not event.get("bot_id") and not event["channel"].startswith("D"):
-            await receive(event, event.get("thread_ts") or event["ts"])
+            await receive(event)
 
     @app.action(re.compile("^(approve|decline)$"))
     async def on_decision(
@@ -422,12 +435,32 @@ def sender_line(user: dict[str, Any], person: str) -> str:
     return f"From {shown_name(user)} ({person}, timezone {user.get('tz') or 'UTC'}):"
 
 
-async def acknowledge(client: AsyncWebClient, channel: str, ts: str) -> None:
+def message_key(channel: str, ts: str) -> str:
+    """The idempotency key of the run for a Slack message. It also says which message that was."""
+    return f"slack:{channel}:{ts}"
+
+
+async def react(client: AsyncWebClient, change: str, channel: str, ts: str) -> None:
+    """Add or remove the eyes that say a message is being worked on."""
     try:
-        await client.reactions_add(channel=channel, timestamp=ts, name="eyes")
+        call = client.reactions_add if change == "add" else client.reactions_remove
+        await call(channel=channel, timestamp=ts, name="eyes")
     except (SlackApiError, aiohttp.ClientError, TimeoutError):
-        # Only a courtesy, and it fails when Slack sends the same event twice.
-        log.debug("could not add a reaction", exc_info=True)
+        # Only a courtesy, and it fails if the reaction is there, or gone, already.
+        log.debug("could not %s a reaction", change, exc_info=True)
+
+
+async def stop_channel(queue: RunQueue, channel: str) -> int:
+    """Stop everything unfinished in all conversations of a DM."""
+    async with queue.pool.connection() as conn:
+        cur = await conn.execute(
+            "select distinct c.thread_id from slack_conversations c "
+            "join runs r on r.thread_id = c.thread_id "
+            "where c.channel = %s and r.finished_at is null",
+            (channel,),
+        )
+        rows = await cur.fetchall()
+    return sum([await queue.stop_thread(row["thread_id"]) for row in rows])
 
 
 async def conversation(
@@ -485,7 +518,7 @@ class Delivery:
                 pass
 
     async def announce_action(self) -> bool:
-        return await self._post_next(
+        action = await self._post_next(
             """
             select a.id, a.run_id, a.tool, a.args, r.requested_by, r.agent, c.channel,
                    c.thread_ts
@@ -497,6 +530,7 @@ class Delivery:
             "update actions set announced_at = now() where id = %s",
             self._approval,
         )
+        return action is not None
 
     async def _approval(self, action: dict[str, Any]) -> list[dict[str, Any]]:
         person = action["requested_by"]
@@ -527,9 +561,11 @@ class Delivery:
         async with self.queue.pool.connection() as conn:
             if action["tool"] == "cancel_schedule":
                 cur = await conn.execute(
-                    "select s.task as text from schedules s "
-                    "join runs r on r.thread_id = s.thread_id where r.id = %s and s.id::text = %s",
-                    (action["run_id"], str(action["args"].get("schedule_id")).lower()),
+                    f"select task as text from schedules where {IN_REACH} and id::text = %(id)s",
+                    {
+                        "run": action["run_id"],
+                        "id": str(action["args"].get("schedule_id")).lower(),
+                    },
                 )
             elif action["tool"] == "forget":
                 if not action["channel"].startswith("D"):
@@ -544,10 +580,10 @@ class Delivery:
         return f"That is: {row['text']}" if row else "There is no such entry."
 
     async def deliver_run(self) -> bool:
-        return await self._post_next(
+        run = await self._post_next(
             """
             select r.id, r.id as run_id, r.agent, r.status, r.output, r.error, r.outside_text,
-                   c.channel, c.thread_ts,
+                   r.idempotency_key, c.channel, c.thread_ts,
                    exists (select 1 from pull_requests p join runs f on f.id = p.run_id
                            where f.thread_id = r.thread_id) as about_pull_request
             from runs r join slack_conversations c on c.thread_id = r.thread_id
@@ -557,6 +593,12 @@ class Delivery:
             "update runs set delivered_at = now() where id = %s",
             self._answer,
         )
+        # Only once the answer is noted as delivered, as receive() checks that after it reacts.
+        key = (run and run["idempotency_key"]) or ""
+        if key.startswith("slack:"):
+            _, channel, ts = key.split(":")
+            await react(self.client, "remove", channel, ts)
+        return run is not None
 
     async def _answer(self, run: dict[str, Any]) -> list[dict[str, Any]]:
         return result_messages(run)
@@ -685,12 +727,14 @@ class Delivery:
         find: str,
         mark: str,
         compose: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
-    ) -> bool:
+    ) -> dict[str, Any] | None:
+        """Post what is next, and return it."""
         async with self.queue.pool.connection() as conn, conn.transaction():
             row = await (await conn.cursor(row_factory=dict_row).execute(find)).fetchone()
             if row is None:
-                return False
+                return None
             place = {"channel": row["channel"]}
+            # Empty for a DM from when all of it was one conversation, which can have schedules.
             if row["thread_ts"]:
                 place["thread_ts"] = row["thread_ts"]
             try:
@@ -708,7 +752,7 @@ class Delivery:
                 # On this connection, because another one would wait for the row locked here.
                 await log_event(conn, row["run_id"], "slack_refused", error=reason)
             await conn.execute(mark, (row["id"],))
-            return True
+            return row
 
 
 def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:

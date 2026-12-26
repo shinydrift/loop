@@ -171,19 +171,42 @@ async def runs(queue):
         return await (await conn.execute("select * from runs order by seq")).fetchall()
 
 
-async def test_a_dm_is_one_conversation_and_gets_answers(queue, settings, slack):
+def eyes(slack, method):
+    return [(call["channel"], call["timestamp"]) for call in slack.calls[method]]
+
+
+async def test_a_dm_is_answered_in_its_thread(queue, settings, slack):
     async with serving(make_worker(queue, settings)):
-        await slack.event("UALICE", "hello &amp; hi")
+        await slack.event("UALICE", "hello &amp; hi", ts="5.0")
         await slack.said("D1", 1)
-        await slack.event("UALICE", "again")
-        answers = await slack.said("D1", 2)
+        await slack.event("UALICE", "again", ts="6.0", thread_ts="5.0")
+        await slack.said("D1", 2)
+        await slack.event("UALICE", "something else", ts="7.0")
+        answers = await slack.said("D1", 3)
     line = "(alice@acme.test, timezone Asia/Kolkata):"
     assert answers == [
         f"answer 1: From Alice {line}\nhello & hi",
         f"answer 2: From Alice {line}\nagain",
+        f"answer 1: From Alice {line}\nsomething else",
     ]
-    assert all("thread_ts" not in m for m in slack.calls["chat.postMessage"])
-    assert len(slack.calls["reactions.add"]) == 2
+    assert [m["thread_ts"] for m in slack.calls["chat.postMessage"]] == ["5.0", "5.0", "7.0"]
+
+
+async def test_the_reaction_goes_away_with_the_answer(queue, settings, slack):
+    await slack.event("UALICE", "hi", ts="5.0")
+    assert eyes(slack, "reactions.add") == [("D1", "5.0")]
+    assert slack.calls["reactions.remove"] == []
+    async with serving(make_worker(queue, settings)):
+        await slack.said("D1", 1)
+
+        async def removed():
+            return eyes(slack, "reactions.remove") == [("D1", "5.0")]
+
+        await until(removed, 10)
+    # Slack sends the event again after the answer. The reaction must not come back to stay.
+    await slack.event("UALICE", "hi", ts="5.0")
+    assert len(slack.calls["reactions.add"]) == len(slack.calls["reactions.remove"]) == 2
+    assert len(slack.texts("D1")) == 1
 
 
 async def test_a_channel_mention_is_answered_in_its_thread(queue, settings, slack):
@@ -264,12 +287,44 @@ async def test_stop_ends_a_live_run(queue, settings, slack):
         queue, settings, ScriptedModel(steps=["wait"]), [wait], {"wait": Access.ALLOW}
     )
     async with serving(worker):
-        await slack.event("UALICE", "long job")
+        await slack.event("UALICE", "long job", ts="5.0")
         await asyncio.wait_for(started.wait(), 10)
-        await slack.event("UALICE", "Stop.")
+        await slack.event("UALICE", "Stop.", ts="6.0", thread_ts="5.0")
         assert await slack.said("D1", 1) == ["Stopped."]
-        await slack.event("UALICE", "stop")
+        await slack.event("UALICE", "stop", ts="7.0", thread_ts="5.0")
         assert (await slack.said("D1", 2))[1] == "Nothing is running here."
+
+
+async def test_stop_as_a_new_dm_ends_all_that_runs_in_the_dm(queue, slack):
+    await slack.event("UALICE", "one", ts="5.0")
+    await slack.event("UALICE", "two", ts="6.0")
+    await slack.event("UBOB", "mine", "D2", ts="7.0")
+    await slack.event("UALICE", "stop", ts="8.0")
+    await slack.said("D1", 3)
+    posts = {m["thread_ts"]: m["text"] for m in slack.calls["chat.postMessage"]}
+    assert posts.pop("8.0").startswith("I stopped everything")
+    assert posts == {"5.0": "Stopped.", "6.0": "Stopped."}
+    assert [run["status"] for run in await runs(queue)] == ["stopped", "stopped", "queued"]
+
+
+async def test_a_dm_shows_and_cancels_what_was_booked_in_its_other_threads(queue, slack):
+    schedules = Schedules(queue.pool)
+    for user, channel in (("UALICE", "D1"), ("UALICE", "D1"), ("UBOB", "D2")):
+        await slack.event(user, "hi", channel)
+    for ts in ("50.0", "51.0"):
+        await slack.event("UALICE", "<@UBOT> hi", "C1", ts=ts)
+    dm, dm_later, other_dm, thread, other_thread = [run["id"] for run in await runs(queue)]
+    in_dm = await schedules.book(dm, "a", "x", 5, None, "UTC")
+    in_thread = await schedules.book(thread, "b", "y", 5, None, "UTC")
+    for run in (other_dm, thread, other_thread):
+        assert not await schedules.cancel(run, in_dm.id)
+    for run in (dm, other_dm, other_thread):
+        assert not await schedules.cancel(run, in_thread.id)
+    assert await schedules.active(other_dm) == await schedules.active(other_thread) == []
+    assert await schedules.active(dm_later) == [in_dm]
+    about = {"tool": "cancel_schedule", "run_id": dm_later, "args": {"schedule_id": in_dm.id}}
+    assert await slack.delivery._about(about) == "That is: x"
+    assert await schedules.cancel(dm_later, in_dm.id)
 
 
 async def test_a_booked_follow_up_arrives_in_the_same_place(queue, settings, slack):
