@@ -379,7 +379,9 @@ async def test_someone_elses_agent_asks_once_before_it_reads_github_as_me(
         await sql(queue, "update custom_agents set removed_at = now()")
         await sql(queue, "update actions set announced_at = null where status = 'pending'")
         await chat.said("D1", 5)
-        assert "was removed" in str(chat.calls["chat.postMessage"][-1])
+        # The answer to Bob, in another channel, can come before or after it.
+        to_alice = [post for post in chat.calls["chat.postMessage"] if post["channel"] == "D1"]
+        assert "was removed" in str(to_alice[-1])
 
 
 def test_settings_need_a_good_key():
