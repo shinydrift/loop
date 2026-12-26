@@ -363,7 +363,8 @@ async def test_someone_elses_agent_asks_once_before_it_reads_github_as_me(
         await chat.event("UALICE", "triage: look", "D1", ts="5.0")
         [question] = await chat.said("D1")
         [shown] = chat.calls["chat.postMessage"]
-        assert "list_issues" in question and "instructions from bob@acme.test" in str(shown)
+        assert "in GitHub with your access" in question
+        assert "bob@acme.test wrote the instructions" in str(shown)
         assert mcp == []
         await chat.click("UALICE", shown, "approve")
         await chat.said("D1", 2)
@@ -373,7 +374,7 @@ async def test_someone_elses_agent_asks_once_before_it_reads_github_as_me(
         # A new version has to ask again.
         await agents.save(await ask(queue, BOB, "C9"), {**job, "instructions": "y"})
         await chat.event("UALICE", "triage: again", "D1", ts="7.0")
-        assert "list_issues" in (await chat.said("D1", 4))[-1]
+        assert "in GitHub with your access" in (await chat.said("D1", 4))[-1]
         assert len(mcp) == 2
         # One that was removed before the question got to Slack does not hold up the others.
         await sql(queue, "update custom_agents set removed_at = now()")

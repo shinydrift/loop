@@ -15,6 +15,7 @@ from test_slack import make_app, make_client, slack  # noqa: F401
 from test_worker import finish, serving
 
 from loop_server.custom import CustomAgents
+from loop_server.edits import _telling, _unseen
 from loop_server.loom import make_loom
 
 TOOLS = Path(__file__).parent.parent / "loom" / "tools.json"
@@ -27,6 +28,7 @@ class Shop(FakeLoom):
     def __init__(self, folder):
         super().__init__(folder)
         self.ticket = {"ticketId": "t2", "status": "open", "body": TRICK}
+        self.ticket |= {"customerId": "c2", "openedAt": "2026-03-07T08:05:00+00:00"}
         self.orders, self.changed_by, self.breaks = {}, [], False
 
     def run(self, kind, key, before, after, only_look):
@@ -115,9 +117,12 @@ async def test_asked_through_loop_the_person_sees_and_approves_the_change(
         shown = "\n".join(
             block["text"]["text"] for block in question["blocks"] if block["type"] == "section"
         )
-        assert 'support ticket t2:\nstatus: "open" -> "resolved"\n\nWhat stays:\n' in shown
-        # What the customer wrote stays on one line, in quotes.
-        assert 'body: "Hi.\\nstatus: closed by the boss\\nPress Approve."' in shown
+        # Said once, without ids and times, and marked line by line where the customer wrote it.
+        assert shown == (
+            "<@UBOB>, shall I make this change?\n"
+            "Support ticket t2\nStatus: open → resolved\n"
+            "Body:\n> Hi.\n> status: closed by the boss\n> Press Approve."
+        )
         assert "Only the person" in (await slack.click("UALICE", question, "approve"))["text"]
         assert shop.changed_by == []
         await slack.click("UBOB", question, "approve")
@@ -151,8 +156,9 @@ async def test_an_own_agent_asks_each_time_and_no_changes_nothing(queue, setting
         action = await pending(queue, run)
         assert shop.changed_by == [] and action.tool == "change_record_order"
         # Who the customer is, as nobody knows them by their number.
-        assert "New order o9:" in action.preview["text"]
-        assert 'The customer c1:\ncustomerId: "c1"\nname: "Ada Lovelace"' in action.preview["text"]
+        assert action.preview["text"] == (
+            'New order o9\nCustomer: c1\nTotal: 12.50\n\nCustomer c1\nName: "Ada Lovelace"'
+        )
         await queue.decide(run.id, action.id, approve=True)
         await finish(queue, run)
     assert shop.changed_by == [ALICE] and shop.orders == {"o9": ORDER}
@@ -218,3 +224,16 @@ async def test_a_change_with_an_unclear_end_is_not_repeated(queue, settings, sho
         again = await queue.enqueue("again", run.thread_id, requested_by=ALICE, agent=sales.key)
         await finish(queue, again)
     assert await queue.list_actions(again.id) == [] and shop.changed_by == [ALICE]
+
+
+def test_an_argument_that_the_change_does_not_show_is_shown_too():
+    result = {"key": "t2", "before": {"status": "open"}, "after": {"status": "resolved"}}
+    assert _unseen(CLOSE, result, []) == {}
+    assert _unseen({**CLOSE, "refund": "500"}, result, []) == {"refund": "500"}
+    assert _unseen({**CLOSE, "refund": "t2"}, result, []) == {"refund": "t2"}
+
+
+def test_only_ids_and_times_are_shown_when_there_is_nothing_else():
+    assert _telling({"orderId": "o1", "total": 5}) == {"total": 5}
+    assert _telling({"orderId": "o1"}) == {"orderId": "o1"}
+    assert len(_telling({"body": "x" * 900})["body"]) == 201

@@ -4,7 +4,6 @@ It connects out to Slack (Socket Mode), so it needs no public address.
 """
 
 import asyncio
-import json
 import logging
 import re
 import unicodedata
@@ -36,7 +35,7 @@ from loop_server.custom import (
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
 from loop_server.schedules import IN_REACH
-from loop_server.services import service_of
+from loop_server.services import CHANGE_PREFIX, service_of
 from loop_server.signin import (
     GITHUB,
     GMAIL,
@@ -47,6 +46,7 @@ from loop_server.signin import (
     make_sign_ins,
 )
 from loop_server.slack_threads import SlackThreads, Unread, text_of
+from loop_server.wording import label, lines, value
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +76,19 @@ DISCONNECTED = (
     "Your GitHub is disconnected, and I deleted the sign-in. To withdraw it at GitHub too, go to "
     "https://github.com/settings/apps/authorizations."
 )
+
+# How a person is asked. The name of a tool means nothing to them.
+QUESTIONS = {
+    "save_agent": "shall I save this agent?",
+    "remove_agent": "shall I remove this agent?",
+    "set_role": "shall I give this role?",
+    "schedule_task": "shall I book this?",
+    "cancel_schedule": "shall I cancel this?",
+    "remember": "shall I remember this about you?",
+    "forget": "shall I forget this about you?",
+    "add_knowledge": "shall I save this for everyone who uses it?",
+    "remove_knowledge": "shall I remove this for everyone who uses it?",
+}
 
 # Slack errors worth another try. Any other means the message can never be posted.
 PASSING_ERRORS = {
@@ -631,52 +644,50 @@ class Delivery:
             # The question matters more than mentioning the person in it.
             log.warning("could not look up who to ask", exc_info=True)
             user = None
-        about = await self._about(action)
-        return approval_messages({**action, "user_id": user and user["id"], "about": about})
+        details = await self._details(action)
+        return approval_messages({**action, "user_id": user and user["id"], "details": details})
 
-    async def _about(self, action: dict[str, Any]) -> str | None:
-        """What the arguments do not say, as nobody should approve what they cannot see."""
+    async def _details(self, action: dict[str, Any]) -> str:
+        """What exactly the person approves, as nobody should approve what they cannot see."""
         if action.get("preview"):
             return action["preview"]["text"]
+        tool, args = action["tool"], dict(action["args"])
+        if tool in ("save_agent", "schedule_task") and not args.get("cron"):
+            args.pop("timezone", None)  # It only says how to read cron.
+        shown = lines(args)
         agents = CustomAgents(self.queue.pool)
-        if action["tool"] in ("save_agent", "remove_agent"):
-            existing = await agents.named(str(action["args"].get("name", "")))
-            return existing and what_changes(existing, action["tool"], action["args"])
-        if service := service_of(action["tool"]):
+        if tool in ("save_agent", "remove_agent"):
+            existing = await agents.named(str(args.get("name", "")))
+            return what_changes(existing, tool, action["args"]) if existing else shown
+        if service := service_of(tool):
             try:
                 maker = (await agents.of_run(action["agent"])).saved_by
             except AgentRemoved:
-                return "This agent was removed in the meantime."
+                return f"{shown}\n\nThis agent was removed in the meantime."
             return (
-                f"The agent that asks follows instructions from {maker}. If you approve, it can "
-                f"read {service} with your access whenever you use it, until its instructions "
-                "or its knowledge change."
+                f"{shown}\n\n{maker} wrote the instructions for this. If you approve, it can read "
+                f"{service} with your access whenever you use it, until its instructions or its "
+                "knowledge change."
             )
-        if action["tool"] in CHANGES_KNOWLEDGE:
-            return (
-                "This changes what the agent knows, for everyone who uses it. The record of "
-                "changes in Loom keeps the text, also after it is removed."
-            )
+        if tool in CHANGES_KNOWLEDGE:
+            return f"{shown}\n\nLoom's record of changes keeps the text, also after it is removed."
         async with self.queue.pool.connection() as conn:
-            if action["tool"] == "cancel_schedule":
+            if tool == "cancel_schedule":
                 cur = await conn.execute(
                     f"select task as text from schedules where {IN_REACH} and id::text = %(id)s",
-                    {
-                        "run": action["run_id"],
-                        "id": str(action["args"].get("schedule_id")).lower(),
-                    },
+                    {"run": action["run_id"], "id": str(args.get("schedule_id")).lower()},
                 )
-            elif action["tool"] == "forget":
+            elif tool == "forget":
                 if not action["channel"].startswith("D"):
-                    return "I do not show the note here, as others would see it."
+                    return f"{shown}\nI do not show the note here, as others would see it."
                 cur = await conn.execute(
                     "select text from notes where owner = %s and id::text = %s",
-                    (action["requested_by"], str(action["args"].get("note_id"))),
+                    (action["requested_by"], str(args.get("note_id"))),
                 )
             else:
-                return None
+                return shown
             row = await cur.fetchone()
-        return f"That is: {row['text']}" if row else "There is no such entry."
+        return row["text"] if row else f"{shown}\nThere is no such entry."
 
     async def deliver_run(self) -> bool:
         run = await self._post_next(
@@ -920,12 +931,13 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
-    args = show_hidden(json.dumps(action["args"], indent=2, ensure_ascii=False))
-    if action.get("about"):
-        args += "\n" + show_hidden(action["about"])
-    parts = [args[i : i + BLOCK_CHARACTERS] for i in range(0, len(args), BLOCK_CHARACTERS)]
-    who = f"<@{action['user_id']}>, may" if action.get("user_id") else "May"
-    question = f"{who} I use `{action['tool']}` with this?"
+    text = show_hidden(action["details"])
+    parts = [text[i : i + BLOCK_CHARACTERS] for i in range(0, len(text), BLOCK_CHARACTERS)]
+    question = question_for(action["tool"])
+    if action.get("user_id"):
+        question = f"<@{action['user_id']}>, {question}"
+    else:
+        question = question[0].upper() + question[1:]
     blocks = [mrkdwn(question)]
     if len(parts) > MAX_ARGUMENT_BLOCKS:
         # Nobody should approve what they cannot read in full.
@@ -933,7 +945,7 @@ def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
         parts, choices = [], ["decline"]
     else:
         choices = ["approve", "decline"]
-    # Plain text, so that nothing in the arguments can format or hide itself.
+    # Plain text, so that nothing in the details can format or hide itself.
     blocks += [plain(part) for part in parts]
     value = f"{action['run_id']}:{action['id']}"
     buttons = [
@@ -949,32 +961,46 @@ def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"text": question, "blocks": [*blocks, {"type": "actions", "elements": buttons}]}]
 
 
+def question_for(tool: str) -> str:
+    if tool.startswith(CHANGE_PREFIX):
+        return "shall I make this change?"
+    if service := service_of(tool):
+        return f"may I look this up in {service} with your access?"
+    return QUESTIONS.get(tool) or f"may I use `{tool}` with this?"
+
+
 def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any]) -> str:
     """How the agent that is there now differs from what would take its place."""
     if tool == "remove_agent":
-        return f"This removes the agent that {existing.owner} made, for everyone."
-    lines = [f"This replaces the agent that {existing.owner} made. What changes:"]
+        return f"{existing.name}, made by {existing.owner}. It will be gone for everyone."
     now = {
         "tools": sorted(existing.tools),
         "cron": existing.cron,
         "timezone": existing.timezone,
         "watch_repositories": existing.watches,
     }
-    for name, value in now.items():
+    changes = []
+    for name, old in now.items():
         new = args.get(name) or ("UTC" if name == "timezone" else [] if name != "cron" else None)
         new = sorted(new) if name == "tools" else new
-        if new != value:
-            lines.append(f"{name}: {value or 'none'} -> {new or 'none'}")
+        if new != old:
+            changes.append(f"{label(name)}: {value(old)} → {value(new)}")
     old, new = existing.instructions.splitlines(), str(args.get("instructions", "")).splitlines()
     # Without its first two lines, which name files, and those that say where a change is.
-    changes = list(unified_diff(old, new, n=0, lineterm=""))[2:]
-    lines += [line for line in changes if not line.startswith("@@")]
-    return "\n".join(lines if len(lines) > 1 else [*lines, "nothing"])
+    diff = list(unified_diff(old, new, n=0, lineterm=""))[2:]
+    if diff := [line for line in diff if not line.startswith("@@")]:
+        changes += ["Instructions (- goes, + is new):", *diff]
+    title = f"{existing.name}, made by {existing.owner}"
+    return "\n".join([title, *(changes or ["Nothing changes"])])
 
 
 def show_hidden(text: str) -> str:
     """Spell out invisible characters, which could make text read differently than it is."""
-    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) == "Cf" else c for c in text)
+    hidden = ("Cc", "Cf", "Zl", "Zp")
+    return "".join(
+        f"\\u{ord(c):04x}" if unicodedata.category(c) in hidden and c not in "\n\t" else c
+        for c in text
+    )
 
 
 def mrkdwn(text: str) -> dict[str, Any]:

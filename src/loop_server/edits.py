@@ -5,9 +5,7 @@ Loom, which works the change out without making it, and not from the model. Righ
 it is worked out again: if the data is different by then, nothing is changed.
 """
 
-import json
 import re
-from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -19,6 +17,7 @@ from loop_server.db import RunQueue, clean
 from loop_server.guard import NotPossible, current_run_id
 from loop_server.loom import AUDIENCE, CALL_SECONDS, Loom, Unavailable, ask_loom
 from loop_server.services import CHANGE_PREFIX, make_private, person_of
+from loop_server.wording import is_time, label, lines, value, words
 
 # Of what stays as it is, a person needs enough to recognise it.
 SHOWN_CHARACTERS = 200
@@ -57,9 +56,15 @@ class Edits:
             result = await self._run(tool_name, args, person, only_look=True)
             if result["status"] != "previewed":
                 raise NotPossible(_reasons(result))
+            others = self._others(tool_name, args, result)
             text = _describe(result)
-            for kind, key in self._others(tool_name, args, result):
-                text += f"\n\nThe {_words(kind)} {key}:\n{await self._look_up(kind, key, person)}"
+            if same := _recognise(result):
+                text += f"\n{same}"
+            if rest := _unseen(args, result, [key for _, key in others]):
+                text += f"\n\nAlso given:\n{lines(rest)}"
+            for kind, key in others:
+                found = await self._look_up(kind, key, person)
+                text += f"\n\n{label(kind)} {key}\n{found}"
         except ToolException as error:
             raise NotPossible(str(error)) from None
         except (Unavailable, KeyError, TypeError):
@@ -112,10 +117,10 @@ class Edits:
 
     async def _look_up(self, kind: str, key: str, person: str) -> str:
         """Loom does not check that there is one, and nobody knows a customer by their number."""
-        found = await self._ask(f"get_{_words(kind).replace(' ', '_')}", {"key": key}, person)
+        found = await self._ask(f"get_{words(kind).replace(' ', '_')}", {"key": key}, person)
         if not found["found"]:
-            raise NotPossible(f"There is no {_words(kind)} {key}.")
-        return _lines(found["object"])
+            raise NotPossible(f"There is no {words(kind)} {key}.")
+        return lines(_telling(found["object"]))
 
 
 def edit_tools(edits: Edits) -> list[BaseTool]:
@@ -161,43 +166,57 @@ def _reasons(result: dict[str, Any]) -> str:
 
 def _describe(result: dict[str, Any]) -> str:
     before, after = result["before"], result["after"]
-    name = f"{_words(result['objectType'])} {result['key']}"
+    name = f"{words(result['objectType'])} {result['key']}"
     if before is None:
-        return f"New {name}:\n{_lines(after, whole=True)}"
+        own_id = f"{words(result['objectType'])} id"
+        new = {key: one for key, one in after.items() if words(key) != own_id}
+        return f"New {name}\n{lines(new)}"
     if after is None:
-        return f"This deletes the {name}:\n{_lines(before)}"
+        return f"Delete {name}\n{lines(before)}"
     changed = [
-        f"{key}: {_value(before.get(key))} -> {_value(value)}"
-        for key, value in after.items()
-        if value != before.get(key)
+        f"{label(key)}: {value(before.get(key))} → {value(one)}"
+        for key, one in _changed(result).items()
     ]
-    same = {key: value for key, value in after.items() if value == before.get(key)}
-    lines = "\n".join(changed) or "nothing"
-    return f"What changes in the {name}:\n{lines}\n\nWhat stays:\n{_lines(same)}"
+    return "\n".join([name.capitalize(), *(changed or ["Nothing changes"])])
 
 
-def _lines(values: dict[str, Any], whole: bool = False) -> str:
-    lines = []
-    for key, value in values.items():
-        text = _value(value)
-        if not whole and len(text) > SHOWN_CHARACTERS:
-            text = f"{text[:SHOWN_CHARACTERS]}…"
-        lines.append(f"{key}: {text}")
-    return "\n".join(lines)
+def _changed(result: dict[str, Any]) -> dict[str, Any]:
+    before, after = result["before"] or {}, result["after"] or {}
+    return {key: one for key, one in after.items() if key not in before or one != before[key]}
 
 
-def _value(value: Any) -> str:
-    # The time of asking is not the time of the change.
-    if isinstance(value, str) and re.match(r"\d{4}-\d\d-\d\dT", value):
-        try:
-            if abs(datetime.now(UTC) - datetime.fromisoformat(value)) < timedelta(minutes=1):
-                return "the time of the change"
-        except (TypeError, ValueError):
-            pass
-    # In quotes and on one line, so that a customer's text cannot pass for one of these lines.
-    return "nothing" if value is None else json.dumps(value, ensure_ascii=False)
+def _recognise(result: dict[str, Any]) -> str:
+    """What stays as it is, as far as it tells a person which one this is."""
+    if result["before"] is None or result["after"] is None:
+        return ""
+    changed = _changed(result)
+    return lines(_telling({k: v for k, v in result["after"].items() if k not in changed}))
 
 
-def _words(kind: str) -> str:
-    """SupportTicket is a support ticket."""
-    return re.sub(r"(?<!^)(?=[A-Z])", " ", kind).lower()
+def _telling(values: dict[str, Any]) -> dict[str, Any]:
+    """Without ids and times, unless there is nothing else, and with long texts cut."""
+    telling = {
+        key: one
+        for key, one in values.items()
+        if words(key).split()[-1] != "id" and not is_time(one) and one is not None
+    }
+    return {
+        key: f"{one[:SHOWN_CHARACTERS]}…"
+        if isinstance(one, str) and len(one) > SHOWN_CHARACTERS
+        else one
+        for key, one in (telling or values).items()
+    }
+
+
+def _unseen(args: dict[str, Any], result: dict[str, Any], others: list[str]) -> dict[str, Any]:
+    """Arguments that the change does not show, as nobody should approve what they cannot see."""
+    seen = [str(one) for one in _changed(result).values()]
+    seen += [key for key in (str(result["key"]), *others) if key not in seen]
+    unseen = {}
+    for name, one in args.items():
+        # Each value counts once, so that two arguments with the same value do not hide each other.
+        if str(one) in seen:
+            seen.remove(str(one))
+        else:
+            unseen[name] = one
+    return unseen
