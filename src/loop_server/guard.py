@@ -35,6 +35,9 @@ class Access(Enum):
     ALLOW = "allow"
     # Waits for a person's yes, then runs at most once.
     ASK = "ask"
+    # Like ALLOW, until the conversation holds text that others wrote. From then on like ASK, as
+    # that text could have talked the agent into the call.
+    CAREFUL = "careful"
 
 
 # Says why a call should not even be put to a person, or None.
@@ -71,14 +74,21 @@ class ToolGuard(AgentMiddleware):
             await self.queue.log(run_id, "tool_blocked", tool=call["name"])
             return _reply(call, "This tool is not allowed.", error=True)
         if access is Access.ASK:
+            return await self._ask(run_id, request, handler, self.refusal)
+        if access is Access.CAREFUL and await self.queue.has_outside_text(run_id):
             return await self._ask(run_id, request, handler)
         return await self._run(run_id, request, handler)
 
-    async def _ask(self, run_id: UUID, request, handler) -> ToolMessage:
+    async def _ask(
+        self, run_id: UUID, request, handler, refusal: Refusal | None = None
+    ) -> ToolMessage:
         call = request.tool_call
         # Not for one that was asked already: its answer stands.
-        if self.refusal and not await self.queue.was_proposed(run_id, call["id"]):
-            if reason := await self.refusal(run_id, call["name"], call["args"]):
+        if not await self.queue.was_proposed(run_id, call["id"]):
+            reason = refusal and await refusal(run_id, call["name"], call["args"])
+            if not reason and not await self.queue.can_ask(run_id):
+                reason = "This needs a person's yes, and nobody is here to give it."
+            if reason:
                 await self.queue.log(run_id, "tool_refused", tool=call["name"], reason=reason)
                 return _reply(call, f"Not done: {reason}", error=True)
         action = await self.queue.propose_action(run_id, call["id"], call["name"], call["args"])

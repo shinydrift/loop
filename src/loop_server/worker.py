@@ -107,7 +107,7 @@ class Worker:
         agent: CompiledStateGraph,
         settings: Settings,
         others: Mapping[str, CompiledStateGraph] | None = None,
-        build_custom: Callable[[str], Awaitable[CompiledStateGraph]] | None = None,
+        build_custom: Callable[[str, str | None], Awaitable[CompiledStateGraph]] | None = None,
     ) -> None:
         self.queue = queue
         self.agents = {"assistant": agent, **(others or {})}
@@ -190,15 +190,19 @@ class Worker:
 
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
         await check_private(self.queue.pool, run.thread_id, run.requested_by)
+        is_own = True
         if self.build_custom and run.agent.startswith(PREFIX):
-            agent = await self.build_custom(run.agent)
+            agent = await self.build_custom(run.agent, run.requested_by)
+            is_own = (await self.custom.of_run(run.agent)).is_own(run.requested_by)
         else:
             # A run whose agent is missing fails. It must not reach the general one, which has
             # more tools.
             agent = self.agents.get(run.agent)
-        # Notes are private to a person. A pull request could talk its agent into repeating them.
+        # Notes are private to a person. A pull request could talk its agent into repeating them,
+        # and so could the instructions that someone else wrote for one.
         strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)
-        memory = None if strangers or run.agent == pulls.AGENT else self.memory
+        sees_notes = is_own and not strangers and run.agent != pulls.AGENT
+        memory = self.memory if sees_notes else None
         return await execute(agent, run, self.settings.max_steps, meter, self.conversations, memory)
 
     async def _record(self, run: Run, work: asyncio.Task) -> None:

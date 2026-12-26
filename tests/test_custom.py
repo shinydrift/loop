@@ -75,7 +75,8 @@ async def test_a_builder_makes_an_agent_in_slack_and_others_use_it(
         answer = (await slack.said("C1", 3))[-1]
         await slack.event("UBOB", "<@UBOT> another", "C1", ts="8.0", thread_ts="7.0")
         again = (await slack.said("C1", 4))[-1]
-    assert "about rain" in answer and "Haiku:" not in answer and "Bob likes frogs." in answer
+    # Bob did not write its instructions, so it does not get his notes.
+    assert "about rain" in answer and "Haiku:" not in answer and "Bob likes frogs." not in answer
     assert again.startswith("answer 2:")
     assert "current_time" in its_model.offered and "save_agent" not in its_model.offered
     assert "remember" not in its_model.offered

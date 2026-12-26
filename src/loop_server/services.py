@@ -18,6 +18,7 @@ from langgraph.config import get_config
 from mcp.types import Tool
 from psycopg_pool import AsyncConnectionPool
 
+from loop_server.db import note_outside_text
 from loop_server.guard import RUN_KEY, Access
 from loop_server.signin import NotConnected, SignIns
 
@@ -76,6 +77,8 @@ async def begin_private(pool: AsyncConnectionPool, run_id: UUID, sign_ins: SignI
                 "Other people have written in this conversation, so nobody's own access can be "
                 "used in it. Ask them to start a new conversation for this."
             )
+        # Before the call, so that a crash cannot leave the text without the mark.
+        await note_outside_text(conn, run_id)
     return token
 
 

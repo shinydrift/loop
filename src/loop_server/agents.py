@@ -8,7 +8,6 @@ from loop_server import custom, email, memory, pulls, services
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue
-from loop_server.guard import Access
 from loop_server.signin import SignIns
 
 GITHUB_INSTRUCTIONS = """
@@ -63,7 +62,8 @@ class CustomBuilder:
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
 
-    async def build(self, key: str) -> CompiledStateGraph:
+    async def build(self, key: str, person: str | None) -> CompiledStateGraph:
+        """The agent, with the access it has when it works for this person."""
         agent = await self.agents.of_run(key)
         if agent.watches:
             # It reads what strangers wrote, so it is the same as the built-in one: no tools.
@@ -78,6 +78,9 @@ class CustomBuilder:
             AsyncPostgresSaver(self.queue.pool),
             self.queue,
             tools,
-            {**FILE_ACCESS, **{tool.name: Access.ALLOW for tool in tools}},
+            {
+                **FILE_ACCESS,
+                **{tool.name: custom.access(agent, tool.name, person) for tool in tools},
+            },
             custom.INSTRUCTIONS.format(name=agent.name, job=agent.instructions),
         )

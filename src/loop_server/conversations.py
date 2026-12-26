@@ -14,7 +14,7 @@ from langgraph.prebuilt import ToolRuntime
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server.db import Run, clean, insert_run
+from loop_server.db import Run, clean, insert_run, note_outside_text
 from loop_server.guard import HANDOVER, current_run_id
 
 HANDOVER_REQUEST = """This is from the server, not from a person. This conversation has become
@@ -57,6 +57,7 @@ class Conversations:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "update runs r set part = coalesce(r.part, t.part), "
+                "outside_text = r.outside_text or t.outside_text, "
                 "notes = coalesce(r.notes, %s) from threads t "
                 "where r.id = %s and t.id = r.thread_id returning r.part, t.handover",
                 (notes, run.id),
@@ -69,7 +70,8 @@ class Conversations:
         async with self.pool.connection() as conn, conn.transaction():
             await conn.execute("select 1 from threads where id = %s for update", (thread_id,))
             cur = await conn.execute(
-                "update threads set part = part + 1, handover = null where id = %s and not exists "
+                "update threads set part = part + 1, handover = null, outside_text = false "
+                "where id = %s and not exists "
                 "(select 1 from runs where thread_id = threads.id and finished_at is null)",
                 (thread_id,),
             )
@@ -123,7 +125,7 @@ class Conversations:
         return await self._find(
             run_id,
             f"""
-            select id, created_at, channel, message, output, private_to from (
+            select id, created_at, channel, message, output, private_to, outside from (
                 select *, to_tsvector('english', message || ' ' || coalesce(output, '')) as words,
                        websearch_to_tsquery('english', %(query)s) as query
                 from visible) v
@@ -164,6 +166,8 @@ class Conversations:
                     "(select thread_id from runs where id = %s)",
                     (owner, run_id),
                 )
+            if any(row["outside"] for row in rows):
+                await note_outside_text(conn, run_id)
             return rows
 
 
@@ -176,7 +180,9 @@ with here as (
     from runs r join slack_conversations c on c.thread_id = r.thread_id
     where r.id = %(run)s and r.requested_by is not null
 ), visible as (
-    select r.id, r.seq, r.thread_id, r.created_at, r.message, r.output, c.channel, t.private_to
+    select r.id, r.seq, r.thread_id, r.created_at, r.message, r.output, c.channel, t.private_to,
+           r.outside_text or exists (select 1 from runs o where o.thread_id = r.thread_id
+                                     and o.requested_by is distinct from h.person) as outside
     from here h
     join runs r on r.thread_id <> h.thread_id or coalesce(r.part, 0) <> h.part
     join slack_conversations c on c.thread_id = r.thread_id

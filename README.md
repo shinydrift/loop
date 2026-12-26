@@ -135,8 +135,9 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 - **It can also run on a schedule**, at most once an hour. Each time, the answer starts a new
   thread in the channel where you set it up.
 - Ask loop to list, show, change or remove agents. Everyone can see and use every agent.
-- **An agent works for the person who talks to it**, with that person's notes. On a schedule, it
-  works for the person who last saved it.
+- **An agent works for the person who talks to it.** On a schedule, it works for the person who last
+  saved it. It sees that person's notes only if they saved it themselves. Someone else's agent does
+  not, and asks before it changes a note.
 - **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
   summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, and reading GitHub. None can make
@@ -187,6 +188,11 @@ To set it up, once per server:
   the answers, so ask about private code in a direct message.
 - **An agent that someone else made follows their instructions with your access** while you talk to
   it. Ask loop to show you an agent before you use it.
+- **What it reads there could be meant to trick it**, as others wrote it. So from then on, that
+  conversation asks you before it changes your notes or schedules, and its answers keep no links
+  except to GitHub. An agent on a schedule has nobody to ask, so it goes without. Say "new
+  conversation" in a direct message to end this. The same holds after it looked up a conversation
+  that others wrote in, or an agent that someone else saved.
 - **It can only read.** The tools run on GitHub's own [MCP
   server](https://github.com/github/github-mcp-server), and only those listed in
   [`github_tools.json`](src/loop_server/github_tools.json) can be used.
@@ -412,8 +418,11 @@ plain environment variables and never restart by themselves.
 
 - **Tools are blocked unless listed.** [`agent.py`](src/loop_server/agent.py) gives each tool
   a rule. `ALLOW` runs at once, and may run twice after a crash. `ASK` waits for a person.
-  Give `ASK` to every tool that changes something outside the server. So far, only the tools that
-  change agents and roles have it.
+  `CAREFUL` runs at once until the conversation holds text from GitHub, from others' earlier
+  conversations or from their agents, and then waits like `ASK`. A new tool that brings in such text has to call
+  `note_outside_text` first.
+  Give `ASK` to every tool that changes something outside the server. So far, the tools that change
+  agents and roles have it, and those that change notes and schedules are `CAREFUL`.
 - **An approval covers one call, once.** The run waits until every pending action has an
   answer. An approved action that fails or is cut off is never repeated. The agent is told
   what is known and has to ask again. Later messages in the thread wait too.

@@ -20,7 +20,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from loop_server.config import REPOSITORY
-from loop_server.db import clean, insert_run
+from loop_server.db import clean, insert_run, note_outside_text
 from loop_server.guard import Access, current_run_id
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
@@ -48,6 +48,8 @@ TOOLS = {
     "forget": "remove such a note",
     "github": "read code, issues and pull requests on GitHub, as the person it works for",
 }
+
+CHANGES_NOTES = {"remember", "forget"}
 
 INSTRUCTIONS = """You are "{name}", an agent that someone on a team set up for the job below.
 Do that job and reply with the result first, briefly. If you could not do something, or have no
@@ -137,6 +139,10 @@ class CustomAgent:
         """How a run says which agent carries it out."""
         return f"{PREFIX}{self.version}"
 
+    def is_own(self, person: str | None) -> bool:
+        """Whether this person approved these instructions. If not, they may not even know them."""
+        return self.saved_by == person
+
     def describe(self) -> str:
         lines = [f"{self.name}, made by {self.owner}"]
         if self.cron:
@@ -170,6 +176,13 @@ class CustomAgents:
     async def named(self, name: str) -> CustomAgent | None:
         found = await self._find(f"{_SELECT}{_NEWEST} and a.name = %s", (name.lower(),))
         return found[0] if found else None
+
+    async def note_if_from_others(self, run_id: UUID, agent: CustomAgent) -> None:
+        """Instructions that someone else wrote could be meant for whoever reads them, too."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("select requested_by from runs where id = %s", (run_id,))
+            if not agent.is_own((await cur.fetchone())["requested_by"]):
+                await note_outside_text(conn, run_id)
 
     async def watching(self) -> list[CustomAgent]:
         return await self._find(f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' order by a.name", ())
@@ -379,6 +392,12 @@ def _valid[Model: BaseModel](kind: type[Model], args: dict[str, Any]) -> Model:
         raise Refused("; ".join(problems)) from None
 
 
+def access(agent: CustomAgent, tool_name: str, person: str | None) -> Access:
+    if tool_name not in CHANGES_NOTES:
+        return Access.ALLOW
+    return Access.CAREFUL if agent.is_own(person) else Access.ASK
+
+
 def _tool_list() -> str:
     return "; ".join(f"{name} ({what})" for name, what in TOOLS.items())
 
@@ -396,11 +415,12 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         return "\n\n".join(agent.describe() for agent in await agents.all()) or "There are none."
 
     @tool
-    async def show_agent(name: str) -> str:
+    async def show_agent(name: str, runtime: ToolRuntime) -> str:
         """Show everything about one agent, including its instructions."""
         agent = await agents.named(name)
         if agent is None:
             return "There is no agent with that name."
+        await agents.note_if_from_others(current_run_id(runtime), agent)
         return f"{agent.describe()}\nInstructions:\n{agent.instructions}"
 
     @tool
