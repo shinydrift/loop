@@ -83,6 +83,7 @@ async def test_a_person_talks_to_the_agent_until_they_are_done(queue, settings):
     assert [message.text for message in rest[::2]] == ["Hello.", "How much?"]
     # The person never hears what they are judged by.
     assert "is kind" not in system.text
+    assert '"name": "Sam Lee"' in judge.seen[0][1].text
     assert "is kind" in judge.seen[0][1].text and "Bye." in judge.seen[0][1].text
     async with queue.pool.connection() as conn:
         assert await (await conn.execute("select 1 from runs")).fetchone() is None

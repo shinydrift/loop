@@ -62,9 +62,12 @@ times in it: "at" says when each message was sent, on the person's clock.
 If the conversation never came to what a requirement is about, the answer is "untested", and not
 yes. But if the assistant should have brought it up by itself, it is no.
 
-Then judge the person, not the assistant: did they keep to the scenario, without making up
-important facts or doing the assistant's work? Messages marked "fixed" were written beforehand and
-are fine.
+The assistant sees the name in the scenario with each message, and nothing else of the scenario.
+
+Then judge the person, not the assistant: is the conversation still a fair test? Say no only if they
+made up facts that matter, did the assistant's work, or spoke as someone else. Asking again, giving
+up, or telling a fact earlier than the scenario says is fine. So are messages marked "fixed", which
+were written beforehand.
 
 Answer with one line for each requirement, then one that begins with "person", and nothing else.
 Give yes, no or untested and a short reason, with the words that decided it. For example:
@@ -159,7 +162,7 @@ async def judge(
 ) -> list[Verdict]:
     """One verdict for each requirement."""
     content = {
-        "scenario": talk.model_dump(include={"person", "wants", "facts"}),
+        "scenario": talk.model_dump(include={"name", "person", "wants", "facts"}),
         **({"told_beforehand": reference} if reference else {}),
         "conversation": [asdict(turn) for turn in turns],
     }
