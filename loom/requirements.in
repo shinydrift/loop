@@ -1,4 +1,4 @@
-pyiceberg[sql-sqlite]
+pyiceberg[sql-sqlite]>=0.11,<0.13
 pyarrow
 duckdb
 pytz

@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 import uvicorn
 from fastmcp import FastMCP
@@ -29,7 +30,7 @@ class Shop(FakeLoom):
         super().__init__(folder)
         self.ticket = {"ticketId": "t2", "status": "open", "body": TRICK}
         self.ticket |= {"customerId": "c2", "openedAt": "2026-03-07T08:05:00+00:00"}
-        self.orders, self.changed_by, self.breaks = {}, [], False
+        self.orders, self.changed_by, self.breaks = {}, [], None
 
     def run(self, kind, key, before, after, only_look):
         """As Loom answers. after is the refusal, if it is a text."""
@@ -48,7 +49,10 @@ class Shop(FakeLoom):
         else:
             self.ticket = after
         if self.breaks:
-            raise RuntimeError("cut off")
+            if self.breaks == "cut off":
+                raise RuntimeError("cut off")
+            failures = [{"code": "write_unknown", "message": "'shop.tickets' did not confirm"}]
+            return json.dumps({**result, "status": "failed", "failures": failures})
         return json.dumps({**result, "status": "applied"})
 
 
@@ -220,9 +224,10 @@ async def test_what_changed_since_the_question_is_not_overwritten(queue, setting
     assert "has changed since the person was asked" in result and shop.changed_by == []
 
 
-async def test_a_change_with_an_unclear_end_is_not_repeated(queue, settings, shop):
+@pytest.mark.parametrize("breaks", ["cut off", "write_unknown"])
+async def test_a_change_with_an_unclear_end_is_not_repeated(queue, settings, shop, breaks):
     sales = await make_agent(queue, "sales", ["loom_changes"])
-    shop.breaks = True
+    shop.breaks = breaks
     async with working(queue, settings, shop, closer()):
         run = await in_slack(queue, ALICE, "close it", agent=sales.key)
         action = await asked(queue, run)
@@ -231,6 +236,7 @@ async def test_a_change_with_an_unclear_end_is_not_repeated(queue, settings, sho
         assert run.status == "succeeded" and run.attempt <= 2
         [action] = await queue.list_actions(run.id)
         assert action.status == "failed" and "may or may not have been done" in action.result
+        assert "shop.tickets" not in action.result
         # Asking for it once more does no harm either: Loom knows that it is done.
         again = await queue.enqueue("again", run.thread_id, requested_by=ALICE, agent=sales.key)
         await finish(queue, again)

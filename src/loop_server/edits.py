@@ -155,6 +155,7 @@ def _reasons(result: dict[str, Any]) -> str:
     known = {
         "not_permitted": "This person is not allowed to make this change.",
         "conflict": "Someone else changed the data at the same moment.",
+        "write_unknown": "Loom could not find out whether the change was saved.",
     }
     failures = result.get("failures") or [{}]
     reasons = [
