@@ -719,6 +719,27 @@ class RunQueue:
             row = await cur.fetchone()
             return row["share"], row["spent"]
 
+    async def works_for(self, run_id: UUID) -> tuple[str | None, bool]:
+        """Whom a run is for, and whether it is for whoever runs this server.
+
+        New pull requests start their runs without a person. Those of somebody's agent are for the
+        one it runs as, and the others for whoever put the repositories in the settings.
+        """
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                """
+                select case when p.run_id is null then r.requested_by
+                            else coalesce(v.runs_as, v.saved_by) end as person,
+                       p.run_id is not null and p.agent_id is null as from_settings
+                from runs r left join pull_requests p on p.run_id = r.id
+                            left join custom_agent_versions v on r.agent = 'custom:' || v.id
+                where r.id = %s
+                """,
+                (run_id,),
+            )
+            row = await cur.fetchone()
+            return row["person"], row["from_settings"]
+
     async def spent(self, run_id: UUID) -> tuple[Decimal, Decimal]:
         """US dollars spent by this run, and by all runs since midnight UTC.
 

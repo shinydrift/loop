@@ -99,6 +99,8 @@ on your Mac, within the limits of your Claude plan instead of with paid API cred
 on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for each answer.
 
 1. Sign in: run `claude`, then `/login`, and choose your Claude account, not the Console.
+   If the relay later says that this is not a plan although it is, the sign-in is an old one. Renew it
+   with `claude auth login --claudeai`.
 2. In your account's usage settings on claude.ai, turn off usage credits, also called extra usage.
    They cost money once the plan is used up.
 3. Set these in `.env`, but leave `LOOP_MODEL` as it is for now:
@@ -111,9 +113,13 @@ on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for e
 5. In `.env`, set `LOOP_MODEL=claude_plan:claude-sonnet-5-6`, or `claude_plan:claude-opus-5-6`, which
    uses up the plan faster. To go back, put the earlier model there.
 
-- **It works for you alone.** loop refuses to use the plan for messages, schedules and agents of anyone
-  but `LOOP_CLAUDE_PERSON`, for work that emails and new pull requests start, and for
-  requests with `LOOP_API_KEY`, which names nobody. Use a key from `LOOP_API_KEYS` instead.
+- **It works for you alone.** loop refuses to use the plan for messages, schedules, inboxes and agents
+  of anyone but `LOOP_CLAUDE_PERSON`, and for requests with `LOOP_API_KEY`, which names nobody. Use a
+  key from `LOOP_API_KEYS` instead.
+- **Drafts for your own inbox and summaries of new pull requests use it too.** That means the inbox
+  with the address in `LOOP_CLAUDE_PERSON` or that you connected in Slack, agents that run as you, and
+  the repositories in `LOOP_GITHUB_REPOS`. Others decide how many of those come in, so
+  they stop for the day at `LOOP_MAX_OUTSIDE_DAY_USD`. Lower it to keep more of the plan for yourself.
 - **Why:** Anthropic [lets you](https://code.claude.com/docs/en/legal-and-compliance) sign in to
   Claude Code with your own plan, and [counts](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
   what scripts do with it towards the plan. It does not let developers serve others through a plan,
@@ -128,7 +134,7 @@ on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for e
   counts towards the same limits. If usage credits are on, the relay stops after the first answer
   that used them.
 - **The spend caps still count**, with what the API would have cost. So `loop-server usage` shows more
-  than you pay.
+  than you pay, and a cap can stop loop although nothing was charged.
 - Claude gets the conversation as text, not in the API's own form, so it may do a little worse than
   with a key. [Scoring](#check-a-change) does not run on a plan.
 - Stopping a run does not stop an answer that Claude Code has begun.

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from uuid import uuid4
 
 import aiohttp
 import pytest
@@ -17,10 +18,12 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import SecretStr
 from test_worker import finish, serving
 
-from loop_server import cli
+from loop_server import cli, pulls
 from loop_server.agent import build_agent, current_time
 from loop_server.check import problem_with
 from loop_server.config import Settings
+from loop_server.custom import PREFIX
+from loop_server.db import insert_run
 from loop_server.guard import Access
 from loop_server.models import make_model
 from loop_server.plan import PlanProblem, RelayAway, entries
@@ -192,15 +195,69 @@ async def test_nobody_else_can_use_the_plan(queue, claude, plan_settings, person
     assert not claude.calls
 
 
-async def test_what_strangers_start_does_not_use_the_plan(queue, claude, plan_settings):
-    # An email to the owner's inbox has the owner's name on it.
+async def finished(queue, settings, run):
     agent = build_agent(
-        make_model(plan_settings), AsyncPostgresSaver(queue.pool), queue, [], {}, "Draft."
+        make_model(settings), AsyncPostgresSaver(queue.pool), queue, [], {}, "Draft."
     )
-    run = await queue.enqueue("An email", requested_by=OWNER, agent="email")
-    async with serving(Worker(queue, agent, plan_settings, {"email": agent})):
+    others = {name: agent for name in (run.agent, "email", pulls.AGENT)}
+    async with serving(Worker(queue, agent, settings, others)):
         [run] = await finish(queue, run)
-    assert run.error.startswith("NotTheirPlan: ") and not claude.calls
+    return run
+
+
+@pytest.mark.parametrize(("person", "works"), [(OWNER, True), ("ben@example.com", False)])
+async def test_drafts_are_only_for_the_owner_of_the_plan(
+    queue, claude, plan_settings, person, works
+):
+    run = await queue.enqueue("An email", requested_by=person, agent="email")
+    run = await finished(queue, plan_settings, run)
+    assert (run.status == "succeeded") is works and bool(claude.calls) is works
+
+
+@pytest.mark.parametrize(
+    ("saved_by", "runs_as", "works"),
+    [
+        (OWNER, None, True),
+        ("ben@example.com", OWNER, True),
+        ("ben@example.com", None, False),
+        (OWNER, "ben@example.com", False),
+        (None, None, True),  # The repositories in the settings.
+    ],
+)
+async def test_summaries_are_only_for_the_owner_of_the_plan(
+    queue, claude, plan_settings, saved_by, runs_as, works
+):
+    agent_id = version = None
+    async with queue.pool.connection() as conn:
+        if saved_by:
+            agent_id, version = uuid4(), uuid4()
+            await conn.execute(
+                "insert into custom_agents (id, name, owner) values (%s, 'prs', %s)",
+                (agent_id, saved_by),
+            )
+            await conn.execute(
+                "insert into custom_agent_versions "
+                "(id, agent_id, instructions, tools, timezone, saved_by, runs_as, runs_as_agreed) "
+                "values (%s, %s, '', '{}', 'UTC', %s, %s, true)",
+                (version, agent_id, saved_by, runs_as),
+            )
+        run = await insert_run(
+            conn, uuid4(), "A change", agent=f"{PREFIX}{version}" if version else pulls.AGENT
+        )
+        await conn.execute(
+            "insert into pull_requests (id, repository, number, title, author, run_id, agent_id) "
+            "values (%s, 'acme/shop', 1, 'T', 'eve', %s, %s)",
+            (uuid4(), run.id, agent_id),
+        )
+    run = await finished(queue, plan_settings, run)
+    assert (run.status == "succeeded") is works, run.error
+    assert bool(claude.calls) is works
+    # Someone else who asks about it in Slack is on their own.
+    run = await queue.enqueue(
+        "Safe?", run.thread_id, requested_by="ben@example.com", agent=run.agent
+    )
+    run = await finished(queue, plan_settings, run)
+    assert run.error.startswith("NotTheirPlan: ")
 
 
 async def test_claude_code_gets_no_tools_settings_or_api_key(
