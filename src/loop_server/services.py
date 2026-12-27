@@ -47,21 +47,6 @@ def service_of(tool: str) -> str | None:
     return "Loom" if tool.startswith(LOOM_PREFIX) else None
 
 
-class OthersAccess(Exception):
-    """The conversation holds what someone else's account could read."""
-
-
-async def check_private(pool: AsyncConnectionPool, thread_id: UUID, person: str | None) -> None:
-    async with pool.connection() as conn:
-        cur = await conn.execute("select private_to from threads where id = %s", (thread_id,))
-        owner = (await cur.fetchone())["private_to"]
-    if owner and owner != person:
-        raise OthersAccess(
-            f"I used {owner}'s own access in this conversation, so only they can go on with it. "
-            "Please start a new one."
-        )
-
-
 async def person_of(pool: AsyncConnectionPool, run_id: UUID) -> str:
     """Whom this run works for. From the run, so that no message can claim to be someone else."""
     async with pool.connection() as conn:
@@ -73,29 +58,28 @@ async def person_of(pool: AsyncConnectionPool, run_id: UUID) -> str:
 
 
 async def make_private(pool: AsyncConnectionPool, run_id: UUID, person: str) -> None:
-    """The conversation becomes this person's alone, as it will hold what they can read.
+    """This part of the conversation becomes this person's alone: it will hold what they can read.
 
-    So does the one that the question came from, if the assistant asked, as the answer goes there.
+    When someone else goes on with the conversation, Conversations.enter begins a new part. The same
+    goes for the one that the question came from, if the assistant asked, as the answer goes there.
     """
     async with pool.connection() as conn, conn.transaction():
-        cur = await conn.execute("select asked_by from runs where id = %s", (run_id,))
-        asker = (await cur.fetchone())["asked_by"]
-        runs = [run_id, asker] if asker else [run_id]
-        # What others wrote earlier could be meant to steer the agent, now that it has access.
-        # Once the conversation is private, their messages do not reach the agent.
+        # Not an asker that was stopped, as someone else may be going on there by now.
+        cur = await conn.execute(
+            "select id from runs where id = %s or finished_at is null "
+            "and id = (select asked_by from runs where id = %s)",
+            (run_id, run_id),
+        )
+        runs = [row["id"] for row in await cur.fetchall()]
         cur = await conn.execute(
             "update threads t set private_to = %s from runs r "
-            "where r.id = any(%s) and t.id = r.thread_id and (t.private_to = %s "
-            "or not t.others_wrote and not exists (select 1 from runs o where o.thread_id = t.id "
-            "and o.seq < r.seq and o.requested_by is distinct from %s))",
+            "where r.id = any(%s) and t.id = r.thread_id "
+            "and coalesce(t.private_to, %s) = %s",
             (person, runs, person, person),
         )
         if cur.rowcount < len(runs):
-            raise ToolException(
-                "Other people have written in this conversation, so nobody's own access can be "
-                "used in it. Ask them to start a new conversation for this, best in a direct "
-                "message."
-            )
+            # enter() prevents this. Better no answer than one that mixes two people's access.
+            raise ToolException("This conversation holds what someone else's access could read.")
         # Before the call, so that a crash cannot leave the text without the mark.
         await note_outside_text(conn, run_id)
 

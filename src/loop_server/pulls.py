@@ -197,8 +197,10 @@ class Watching:
 
     async def _check_for(self, agent: CustomAgent) -> str | None:
         """Take what is new for one agent. Returns why it cannot, if a person has to act."""
-        # The person who approved this version chose the repositories, and where answers go.
-        person = agent.saved_by
+        if agent.waits_for:
+            return None
+        # They approved this version, with its repositories and where the answers go.
+        person = agent.runner
         try:
             github = self.connect(await self.sign_ins.token(person))
         except NotConnected:

@@ -168,10 +168,10 @@ async def test_the_person_sees_which_skills_change(queue, agents):
     old = await save(queue, agents)
     assert "Skills: updates" in old.describe()
     more = {**JOB, "skills": ["updates", "refunds"]}
-    assert "Skills: updates → refunds, updates" in what_changes(old, "save_agent", more)
+    assert "Skills: updates → refunds, updates" in what_changes(old, "save_agent", more, old.owner)
     without = {**JOB, "skills": None}
-    assert "Skills: updates → none" in what_changes(old, "save_agent", without)
-    assert "Nothing changes" in what_changes(old, "save_agent", JOB)
+    assert "Skills: updates → none" in what_changes(old, "save_agent", without, old.owner)
+    assert "Nothing changes" in what_changes(old, "save_agent", JOB, old.owner)
 
 
 async def test_the_assistant_lists_gives_and_has_skills(queue, settings, agents, shared):

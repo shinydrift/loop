@@ -178,23 +178,34 @@ async def test_nobody_is_asked_about_what_cannot_be_done(queue, settings, shop):
             model.steps, model.args = [name], args
             [run] = await finish(queue, await in_slack(queue, person, "do it", agent=sales.key))
             assert run.status == "succeeded" and await queue.list_actions(run.id) == []
-        # Where someone else wrote, their text could be behind it.
-        model.steps, model.args = [], CLOSE
-        first = await in_slack(queue, BOB, "close t2 for me", agent=sales.key)
-        await finish(queue, first)
-        model.steps = ["change_set_ticket_status"]
-        second = await queue.enqueue("yes", first.thread_id, requested_by=ALICE, agent=sales.key)
-        await finish(queue, second)
         shop_url, shop.url = shop.url, "http://127.0.0.1:9/mcp"
     async with working(queue, settings, shop, model):
         await finish(queue, await in_slack(queue, ALICE, "do it", agent=sales.key))
         shop.url = shop_url
     cur = await sql(queue, "select detail from run_events where kind = 'tool_refused' order by id")
     reasons = [row["detail"]["reason"] for row in await cur.fetchall()]
-    expected = [*(case[3] for case in cases), "Other people have written", "did not answer"]
+    expected = [*(case[3] for case in cases), "did not answer"]
     assert len(reasons) == len(expected)
     assert all(part in reason for part, reason in zip(expected, reasons, strict=True)), reasons
     assert shop.changed_by == []
+
+
+async def test_a_change_where_others_wrote_is_made_and_approved_as_the_sender(
+    queue, settings, shop
+):
+    sales = await make_agent(queue, "sales", ["loom_changes"])
+    model = closer()
+    model.steps, steps = [], model.steps
+    async with working(queue, settings, shop, model):
+        first = await in_slack(queue, BOB, "hi", agent=sales.key)
+        await finish(queue, first)
+        model.steps = steps
+        run = await queue.enqueue("close", first.thread_id, requested_by=ALICE, agent=sales.key)
+        action = await asked(queue, run)
+        assert shop.changed_by == []
+        await queue.decide(run.id, action.id, approve=True)
+        await finish(queue, run)
+    assert shop.changed_by == [ALICE]
 
 
 async def test_what_changed_since_the_question_is_not_overwritten(queue, settings, shop):

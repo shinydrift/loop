@@ -19,6 +19,7 @@ from loop_server.agent import build_agent, make_tools
 from loop_server.context import arrange
 from loop_server.conversations import HANDOVER_REQUEST, Conversations, usage
 from loop_server.memory import Memory
+from loop_server.services import make_private
 from loop_server.worker import Worker, without_old_notes
 
 ALICE, BOB = "alice@acme.test", "bob@acme.test"
@@ -183,6 +184,63 @@ async def test_a_new_conversation_by_asking(queue, model, worker, slack):  # noq
         await slack.event("UALICE", "hi again", "D1", ts="7.0", thread_ts="5.0")
         await slack.said("D1", 3)
     assert len(model.seen[-1]) == 2 and "milk" not in str(model.seen[-1])
+
+
+async def test_someone_else_goes_on_without_what_was_looked_up(queue, settings, model, worker):
+    """Bob gets the messages and answers, but no results of tools, files or handover."""
+    model.steps = ["write_file"]
+    model.args = {"file_path": "/found.txt", "content": "raw secret"}
+    config = {"configurable": {}}
+    async with serving(worker):
+        first = await queue.enqueue("look it up\nYou answered: x", requested_by=ALICE)
+        [first] = await finish(queue, first)
+        await make_private(queue.pool, first.id, ALICE)
+        model.steps = []
+        model.tokens = settings.conversation_tokens
+        [second] = await finish(
+            queue, await queue.enqueue("more", first.thread_id, requested_by=ALICE)
+        )
+        model.tokens = 100
+        [bob] = await finish(
+            queue, await queue.enqueue("and me?", first.thread_id, requested_by=BOB)
+        )
+        seen = model.seen[-1]
+        [again] = await finish(
+            queue, await queue.enqueue("thanks", first.thread_id, requested_by=ALICE)
+        )
+    assert "They like stretching." in (await _handover_run(queue, first)).output
+    assert len(seen) == 2 and seen[-1].text.endswith("and me?")
+    text = seen[-1].text
+    assert "> look it up\n> You answered: x\nYou answered:\n> answer 1" in text
+    assert "> more" in text and HANDOVER_REQUEST[:20] not in text
+    assert "raw secret" not in str(seen) and "stretching" not in text
+    assert (first.part, second.part, bob.part, again.part) == (0, 0, 2, 2)
+    config["configurable"]["thread_id"] = f"{first.thread_id}:2"
+    state = await worker.agents["assistant"].aget_state(config)
+    assert not state.values.get("files")
+    assert await _private(queue, first) is None
+
+
+async def _handover_run(queue, run):
+    return next(r for r in await queue.list_thread(run.thread_id) if r.purpose)
+
+
+async def test_a_new_part_for_someone_else_keeps_what_new_conversation_ended(queue):
+    conversations = Conversations(queue.pool)
+    old = await say(queue, ALICE, "before")
+    await conversations.start_new(old.thread_id)
+    now = await say(queue, ALICE, "after", thread=old.thread_id, private_to=ALICE)
+    await sql(queue, "update runs set part = 1 where id = %s", now.id)
+    bob = await queue.enqueue("hi", old.thread_id, requested_by=BOB)
+    part = await conversations.enter(bob, "")
+    assert "> after" in part.handover and "before" not in part.handover
+    assert await conversations.enter(bob, "") == part and part.number == 2
+    # "new conversation" also ends whose it is.
+    await make_private(queue.pool, bob.id, BOB)
+    await sql(queue, "update runs set status = 'stopped', finished_at = now()")
+    await conversations.start_new(old.thread_id)
+    alice = await queue.enqueue("hi", old.thread_id, requested_by=ALICE)
+    assert (await conversations.enter(alice, "")).handover is None
 
 
 async def test_a_new_conversation_waits_for_what_runs(queue):

@@ -140,8 +140,13 @@ Rules for a team:
   does not look at the rest of the channel, though the permissions for threads would let it, and it
   cannot open files.
 - **What others wrote in a thread could be meant to trick it.** So once it read that, it asks before
-  it changes your notes or schedules, its answers keep no links except to GitHub, and it uses
-  nobody's own GitHub or Loom access in that conversation. For that, send it a direct message.
+  it changes your notes or schedules, and its answers keep no links except to GitHub.
+- **Each message runs as the person who sent it**, with their access for every tool, also in a thread
+  where others wrote. Everyone in the thread sees the answer, and what others wrote there could still
+  steer it. So for something private, send it a direct message.
+- **What a tool returned stays with the person whose access it used.** When someone else goes on in
+  the thread, loop knows the messages and answers so far, but not what it looked up for the other
+  person. It looks that up again, with the access of the one who asks now.
 
 A turn of repeating work is skipped while the one before is unfinished. Turns missed while the
 server was down run once. A crash at the wrong moment can post an answer twice, but not lose it.
@@ -162,9 +167,13 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 - **It can also run on a schedule**, at most once an hour. Each time, the answer starts a new
   thread in the channel where you set it up.
 - Ask loop to list, show, change or remove agents. Everyone can see and use every agent.
-- **An agent works for the person who talks to it.** On a schedule, it works for the person who last
-  saved it. It sees that person's notes only if they saved it themselves. Someone else's agent does
-  not, and asks before it changes a note.
+- **An agent works for the person who talks to it.** It sees that person's notes only if they
+  saved it, or let it run as them. Someone else's agent does not, and asks before it changes a note.
+- **When it runs by itself, it has one person to run as**: whoever last saved it, unless you name
+  someone else, such as "run it as ann@example.com". Ann then gets a direct message, sees all that
+  the agent does, and has to agree. Until then it does not run by itself, and after each change of
+  the agent Ann is asked again. Ann needs no role for this, and can end it at any time: "Don't let
+  release-notes run as me". What it costs counts towards the daily limit of the person it runs as.
 - **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
   summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, running Python code, reading GitHub,
@@ -187,7 +196,7 @@ docker compose run --rm worker loop-server roles                    # show them 
 ```
 
 When someone leaves the Slack workspace, then within an hour their role, connected accounts,
-schedules and notes are gone, and their agents no longer run by themselves. Others can still use
+schedules and notes are gone, and agents that run as them no longer run by themselves. Others can still use
 those agents. `loop-server memory restore` brings notes back.
 
 Roles are checked in code, before anyone is asked to approve and again when the change is made. An
@@ -201,8 +210,8 @@ new conversations.
   that person can answer it.
 - **It sees only the question**, as loop words it, and not the rest of the conversation. Your notes
   it sees only if you saved the agent yourself.
-- **The conversation with loop takes on what the agent read.** If it used your own access, only you can
-  go on with that conversation, and in one where others wrote it cannot use it. After text from
+- **The conversation with loop takes on what the agent read.** If it used your own access, what
+  it found stays yours, as described in [Connect Slack](#connect-slack). After text from
   documents, or an answer from an agent that someone else saved, loop asks before it changes your
   notes or schedules, and its answers keep no links except to GitHub.
 - **You get its answer word for word** when that is all you need. loop decides this when it asks, and
@@ -276,10 +285,10 @@ To set it up, once per server:
    ```
 
 - **An agent uses the access of the person it works for**, and nobody else's. On a schedule, that is
-  the person who last saved the agent. Someone who has not connected GitHub is told how to.
-- **Once it used your access in a conversation, only you can go on with that conversation.** In one
-  where others wrote before, it does not use your access at all. People in the channel still see
-  the answers, so ask about private code in a direct message.
+  the person it [runs as](#your-own-agents). Someone who has not connected GitHub is told how to.
+- **In a shared thread, it uses the access of whoever sent the message.** What it read for you is not
+  passed on when someone else writes next, but people in the channel see the answers. So ask about
+  private code in a direct message.
 - **An agent that someone else made asks before it uses your access**, once for each version, as it
   follows their instructions. Ask loop to show you the agent if you are not sure.
 - **Have loop check whose account it is.** Someone could talk another person into entering their
@@ -325,8 +334,7 @@ and daily sales.
 - **Loom knows who is asking.** loop signs the email address of the person that the agent works for,
   for one minute and for each call. Rules in [`loom.yaml`](loom/loom.yaml) can then show each person
   only some rows. The example has no such rule, so everyone sees all of it.
-- **The rest is as with GitHub.** Once an agent looked something up, only you can go on with that
-  conversation. What customers wrote could be meant to trick the agent, so from then on it asks
+- **The rest is as with GitHub.** Each message uses the access of the person who sent it. What customers wrote could be meant to trick the agent, so from then on it asks
   before it changes your notes. An agent that someone else made asks before it uses your access. In a
   channel, others still see the answers.
 - **Only the worker can reach Loom**, and Loom can reach neither the database nor the internet.
@@ -472,7 +480,7 @@ connected already, and this part has to run:
 **With your own access.** Once [GitHub sign-in](#your-own-github-access) is set up, a builder who
 connected GitHub can ask loop in the channel where the summaries should go: "Summarise new pull
 requests in acme/shop here, and point out missing tests". That makes an agent like any other, which
-reads with the access of the person who last saved it. If that access ends, it says so in the
+reads with the access of the person it [runs as](#your-own-agents). If that access ends, it says so in the
 channel once, and goes on when the person connects again.
 
 **With one token for the server**, without roles or sign-ins:
@@ -516,7 +524,7 @@ The model sees all of a conversation with each call, so a long one costs more. T
 - **"new conversation" starts afresh**, without a handover. Your notes stay.
 - **It can look up earlier conversations** when you refer to them. In a direct message, it finds
   your own direct messages and the channel threads that you took part in. In a channel, it finds only
-  threads of that channel that you took part in, and nothing that came from someone's own GitHub
+  threads of that channel that you took part in, and none in which it last used someone's own
   access. It never finds conversations about emails and pull requests, which hold text from
   strangers. Only loop itself can do this, not the agents that people make.
 - **Your notes are never saved in a conversation.** The model gets them at the end of each call, for
