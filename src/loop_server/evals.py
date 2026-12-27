@@ -18,7 +18,7 @@ from decimal import Decimal
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -35,6 +35,7 @@ from loop_server.config import Settings
 from loop_server.db import Run, RunQueue, insert_run, migrate, open_pool
 from loop_server.guard import PASSING, SpendMeter
 from loop_server.memory import Memory
+from loop_server.plan import PlanProblem
 from loop_server.roles import Role, Roles
 from loop_server.simulated import BrokenOff, Conversation, Part, Turn, Verdict
 from loop_server.skills import make_skills
@@ -166,7 +167,8 @@ class Result:
     problems: list[str] = field(default_factory=list)
     # What the agent produced. Empty if it did not get that far.
     text: str = ""
-    # Not the agent's fault, such as a played person who left their role. Says nothing about it.
+    # Not the agent's fault, such as a played person who left their role or a plan that is used up.
+    # Says nothing about it.
     void: bool = False
     # What the judge said about each requirement of a conversation.
     verdicts: list[tuple[str, Verdict]] = field(default_factory=list)
@@ -243,6 +245,13 @@ class CaseWorker(Worker):
         """Nothing but the cases may run: no booked work, and no tidying of notes."""
 
 
+class CaseQueue(RunQueue):
+    async def works_for(self, run_id: UUID) -> tuple[str | None, bool]:
+        """The people in the cases are made up. It all is for whoever runs this server, as only
+        they can start a scoring run. So it may use their own Claude plan."""
+        return None, True
+
+
 class Evaluation:
     def __init__(
         self,
@@ -258,6 +267,7 @@ class Evaluation:
         self.judge_settings = judge_settings
         self.person = person and person.with_retry(retry_if_exception_type=PASSING)
         self.person_settings = person_settings
+        self.plan_failed = False
 
     async def run(self, name: str, case: Case) -> Result:
         result = Result(name)
@@ -280,6 +290,23 @@ class Evaluation:
         except Exception as error:
             result.problems = [f"{type(error).__name__}: {error}"]
         return result
+
+    async def run_all(self, cases: Sequence[tuple[str, Case]], at_once: int | None):
+        """Each result as it comes. Once a Claude plan cannot answer, the other cases wait for
+        another time, as each of them would only run into the same."""
+        places = asyncio.Semaphore(at_once or len(cases))
+
+        async def one(name: str, case: Case) -> Result:
+            async with places:
+                if self.plan_failed:
+                    return Result(name, problems=["Not run, as the plan cannot answer."], void=True)
+                result = await self.run(name, case)
+                if any(f"{PlanProblem.__name__}: " in problem for problem in result.problems):
+                    result.void = self.plan_failed = True
+                return result
+
+        for next_result in asyncio.as_completed([one(*item) for item in cases]):
+            yield await next_result
 
     async def _finish(self, run: Run) -> Run:
         while (run := await self.queue.get(run.id)).finished_at is None:
@@ -527,6 +554,9 @@ async def evaluate(
     """Run every case, and say what went wrong in each and what it all cost."""
     person_settings = person_settings or settings
     check_skills(cases, settings)
+    # The relay starts a Claude Code for each answer, and also has to serve the live server.
+    on_plan = any(used.uses_plan for used in (settings, judge_settings, person_settings))
+    at_once = 1 if on_plan else None
     model, judge = make_model(settings), make_model(judge_settings)
     talks = any(case.conversation for case in cases.values())
     person = make_model(person_settings) if talks else None
@@ -541,15 +571,15 @@ async def evaluate(
         judge_settings = judge_settings.model_copy(update=limits)
         person_settings = person_settings.model_copy(update=limits)
         async with open_pool(url, settings.concurrency + 10) as pool:
-            queue = RunQueue(pool)
+            queue = CaseQueue(pool)
             evaluation = Evaluation(queue, judge, judge_settings, person, person_settings)
             results = []
             for skills, group in groups.items():
                 async with working(queue, model, settings, skills):
-                    work = [evaluation.run(*item) for item in group.items() for _ in range(repeat)]
-                    for next_result in asyncio.as_completed(work):
-                        results.append(await next_result)
-                        tell(results[-1])
+                    work = [item for item in group.items() for _ in range(repeat)]
+                    async for result in evaluation.run_all(work, at_once):
+                        results.append(result)
+                        tell(result)
             async with pool.connection() as conn:
                 cur = await conn.execute(
                     "select coalesce(sum(cost_usd) filter (where r.agent <> %(it)s), 0) as agents, "

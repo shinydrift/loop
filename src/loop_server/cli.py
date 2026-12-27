@@ -178,10 +178,6 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
     settings = settings.model_copy(update={"model": args.model or settings.model})
     judge = settings.model_copy(update={"model": args.judge or settings.model})
     person = settings.model_copy(update={"model": args.person or settings.model})
-    if any(used.uses_plan for used in (settings, judge, person)):
-        sys.exit(
-            "Scoring needs a model with an API key, as a Claude plan is for a person's own use."
-        )
     found = defaultdict(list)
 
     def tell(result: evals.Result) -> None:
@@ -225,7 +221,7 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
     if costs.simulation:
         print(f"${costs.simulation:.2f} of it was for the played people and their judge.")
     if void:
-        print(f"{void} void: the person or the judge went wrong, not the agent. Run them again.")
+        print(f"{void} void: something else went wrong, not the agent. Run them again.")
     if passed < len(found):
         sys.exit(1)
 
