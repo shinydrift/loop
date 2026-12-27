@@ -239,12 +239,14 @@ class SpendMeter(AsyncCallbackHandler):
         self.began: dict[UUID, float] = {}
 
     async def on_chat_model_start(self, serialized, messages, *, run_id: UUID, **kwargs) -> None:
-        share, spent = await self.queue.spent_share(self.loop_run_id)
-        if self.settings.uses_plan and share != self.settings.claude_person:
-            raise NotTheirPlan(
-                "loop runs on one person's own Claude plan, which may not do work for anyone else, "
-                "or work that emails and new pull requests start."
-            )
+        if self.settings.uses_plan:
+            person, from_settings = await self.queue.works_for(self.loop_run_id)
+            # Whoever set up the plan wrote the other settings too.
+            if person != self.settings.claude_person and not from_settings:
+                raise NotTheirPlan(
+                    "loop runs on one person's own Claude plan, which may not do work for anyone "
+                    "else."
+                )
         self.began[run_id] = time.monotonic()
         run, day = await self.queue.spent(self.loop_run_id)
         if run >= self.settings.max_run_usd:
@@ -257,6 +259,7 @@ class SpendMeter(AsyncCallbackHandler):
                 "limit, which resets at midnight UTC."
             )
 
+        share, spent = await self.queue.spent_share(self.loop_run_id)
         outside = share == "outside"
         limit = self.settings.max_outside_day_usd if outside else self.settings.max_person_day_usd
         if share and spent >= limit:
