@@ -261,6 +261,9 @@ update. You write it once, and any number of agents can share it.
 - An agent can have up to 10 skills, and a `SKILL.md` up to 40,000 characters. Everyone who can talk to
   loop can read all skills.
 - **Agents that read email or watch pull requests get none**, as strangers write what they read.
+- **To practise selling**, give loop itself the skill [`uber-eats-seller`](skills/uber-eats-seller/SKILL.md)
+  with `LOOP_ASSISTANT_SKILLS`, and write "Let's practise. I own a pizza place and want to know what
+  Uber Eats costs." It then plays the seller in that thread until you write "end practice".
 - To keep the skills somewhere else, set `LOOP_SKILLS_FOLDER` to the full path of that folder and run
   `docker compose up -d worker`.
 
