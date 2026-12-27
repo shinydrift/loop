@@ -109,7 +109,8 @@ on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for e
    LOOP_CLAUDE_PERSON=<your email address in Slack>
    LOOP_CLAUDE_RELAY_KEY=<the output of: openssl rand -hex 32>
    ```
-4. Start the relay, and leave its window open: `python3 relay/claude_relay.py`
+4. Start the relay in the background: `python3 relay/claude_relay.py install`. macOS tells you that
+   something was added to the login items. Keep it allowed there.
 5. In `.env`, set `LOOP_MODEL=claude_plan:claude-sonnet-5-6`, or `claude_plan:claude-opus-5-6`, which
    uses up the plan faster. To go back, put the earlier model there.
 
@@ -137,6 +138,19 @@ on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for e
   than you pay, and a cap can stop loop although nothing was charged.
 - Claude gets the conversation as text, not in the API's own form, so it may do a little worse than
   with a key. [Scoring](#check-a-change) does not run on a plan.
+- **The relay looks after itself.** It starts when you log in to the Mac, and again if it ends. It
+  takes over a new sign-in, a new `LOOP_CLAUDE_RELAY_KEY` and updates of Claude Code without a restart. If
+  something is wrong, begin with `status`:
+
+  ```bash
+  python3 relay/claude_relay.py status       # does it work, with which plan, and where is its log
+  python3 relay/claude_relay.py restart      # after an update of loop
+  python3 relay/claude_relay.py install      # again, if you move this folder, Claude Code or Python
+  python3 relay/claude_relay.py uninstall
+  python3 relay/claude_relay.py              # without the service, in this window
+  ```
+
+  Its log has one line for each answer, without what was asked or said.
 - Stopping a run does not stop an answer that Claude Code has begun.
 - The relay listens only on the Mac itself. `host.docker.internal`, where loop looks for it, works in
   Docker Desktop. Set `LOOP_CLAUDE_RELAY_URL` if yours is somewhere else.

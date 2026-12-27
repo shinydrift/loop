@@ -126,7 +126,7 @@ def claude(tmp_path):
 def relay(script, claude, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
-    with script.make_server(script.Claude(str(claude.program), work), KEY, 0) as server:
+    with script.make_server(script.Claude(str(claude.program), work), lambda: KEY, 0) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{server.server_port}"
         server.shutdown()
@@ -344,7 +344,7 @@ async def test_the_relay_wants_the_key_and_the_right_form(claude, relay, plan_se
 
 async def test_a_relay_that_is_off_is_named(plan_settings):
     away = plan_settings.model_copy(update={"claude_relay_url": "http://127.0.0.1:9"})
-    with pytest.raises(RelayAway, match="running"):
+    with pytest.raises(RelayAway, match="status says more"):
         await make_model(away).ainvoke("hi")
 
 

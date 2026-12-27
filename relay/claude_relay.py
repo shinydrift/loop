@@ -1,6 +1,8 @@
 """Lets loop, in Docker, ask the Claude Code that you signed in to on this computer.
 
-    python3 relay/claude_relay.py
+    python3 relay/claude_relay.py install      in the background, from each login on
+    python3 relay/claude_relay.py status       and restart, or uninstall: see service.py
+    python3 relay/claude_relay.py              in this window, until you close it
 
 For each question it starts Claude Code as Anthropic publishes it, with your own sign-in, and
 passes on what it answers. It never reads that sign-in. It serves only loop on this computer, and
@@ -17,6 +19,7 @@ import hmac
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,6 +29,7 @@ from pathlib import Path
 
 PORT = 8787
 KEY = "LOOP_CLAUDE_RELAY_KEY"
+SHORTEST_KEY = 16
 # Shorter than loop waits, so that loop hears what went wrong.
 CALL_SECONDS = 280
 MAX_BYTES = 20_000_000
@@ -70,7 +74,6 @@ class Claude:
         self.folder = Path(folder)
         # Always the same and always empty, as Claude Code looks at where it is started.
         self.empty = self.folder / "empty"
-        self.empty.mkdir()
         # Set once the plan is used up and a call was paid for as extra usage.
         self.paused_until = 0.0
 
@@ -80,6 +83,8 @@ class Claude:
 
     def check_plan(self):
         """Refuse unless Claude Code is signed in with a Claude plan, and not with an API key."""
+        # Each time, as macOS clears away temporary folders that are some days old.
+        self.empty.mkdir(parents=True, exist_ok=True)
         try:
             done = subprocess.run(
                 [self.program, NO_SETTINGS, "auth", "status", "--json"],
@@ -150,7 +155,7 @@ class Claude:
                 continue
         if not events:
             print(done.stderr[-2000:], file=sys.stderr, flush=True)
-            raise Problem(REFUSED, "Claude Code did not start. The relay's window shows why.")
+            raise Problem(REFUSED, "Claude Code did not start. The relay's log shows why.")
         return events
 
     def _read(self, events):
@@ -222,7 +227,9 @@ def checked(question):
     return question
 
 
-def make_server(claude, key, port):
+def make_server(claude, find_key, port):
+    """find_key is asked each time, so that a new key in .env counts at once."""
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self._answer(lambda: {"plan": claude.check_plan()})
@@ -242,7 +249,9 @@ def make_server(claude, key, port):
         def _answer(self, work):
             began, status, wrong = time.monotonic(), 200, ""
             try:
-                given = self.headers.get("Authorization") or ""
+                key, given = find_key(), self.headers.get("Authorization") or ""
+                if len(key) < SHORTEST_KEY:
+                    raise Problem(401, f"The relay finds no {KEY} of {SHORTEST_KEY} characters.")
                 if not hmac.compare_digest(given.encode(), f"Bearer {key}".encode()):
                     raise Problem(401, f"The relay has another {KEY}.")
                 body = work()
@@ -251,10 +260,10 @@ def make_server(claude, key, port):
                 body = {"error": wrong}
             except Exception as error:
                 status, wrong = 500, f"{type(error).__name__}: {error}"
-                body = {"error": "The relay failed. Its window shows why."}
+                body = {"error": "The relay failed. Its log shows why."}
             # What was asked and answered is loop's, and private. So only how it went is shown.
             seconds = time.monotonic() - began
-            print(time.strftime("%H:%M:%S"), status, f"{seconds:.1f}s", wrong, flush=True)
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), status, f"{seconds:.1f}s", wrong, flush=True)
             data = json.dumps(body).encode()
             try:
                 self.send_response(status)
@@ -304,6 +313,8 @@ def key_in(path):
 
 def main():
     parser = argparse.ArgumentParser(description="Lets loop use the Claude Code on this computer.")
+    choices = ["run", "install", "status", "restart", "uninstall"]
+    parser.add_argument("command", nargs="?", default="run", choices=choices)
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--claude", default="claude", help="where Claude Code is")
     beside = Path(__file__).resolve().parent.parent / ".env"
@@ -313,21 +324,43 @@ def main():
     if args.tools:
         play_server(json.loads(args.tools.read_text()))
         return
-    key = os.environ.get(KEY) or key_in(args.env)
-    if len(key) < 16:
-        sys.exit(f"Set {KEY} in {args.env} first, to at least 16 characters.")
+
+    def find_key():
+        return os.environ.get(KEY) or key_in(args.env)
+
+    if args.command != "run":
+        manage(args, find_key())
+        return
+    if len(find_key()) < SHORTEST_KEY:
+        sys.exit(f"Set {KEY} in {args.env} first, to at least {SHORTEST_KEY} characters.")
+    # How macOS ends a service. Like this, the folder below is still cleared away.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with tempfile.TemporaryDirectory(prefix="loop-claude-") as folder:
         claude = Claude(args.claude, folder)
-        try:
-            plan = claude.check_plan()
-        except Problem as problem:
-            sys.exit(str(problem))
-        with make_server(claude, key, args.port) as server:
-            print(f"Ready on port {args.port}, with your Claude plan ({plan}).", flush=True)
+        with make_server(claude, find_key, args.port) as server:
+            try:
+                state = f"with your Claude plan ({claude.check_plan()})"
+            except Problem as problem:
+                # It is asked again for each answer, so signing in is enough.
+                state = f"but it cannot answer yet: {problem}"
+            print(f"Ready on port {args.port}, {state}", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
+
+
+def manage(args, key):
+    if sys.platform != "darwin":
+        sys.exit("Only a Mac can run it in the background this way.")
+    import service
+
+    if args.command == "install":
+        service.install(args.claude, args.env, args.port, key)
+    elif args.command == "uninstall":
+        service.uninstall()
+    else:
+        getattr(service, args.command)(args.port, key)
 
 
 if __name__ == "__main__":

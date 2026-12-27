@@ -96,7 +96,8 @@ class ClaudePlan(BaseChatModel):
                 status, body = response.status, await response.json()
         except (aiohttp.ClientError, TimeoutError, ValueError) as error:
             raise RelayAway(
-                "The Claude relay does not answer. Is relay/claude_relay.py running?"
+                "The Claude relay does not answer. On the computer where it runs, "
+                "python3 relay/claude_relay.py status says more."
             ) from error
         if status == 200:
             return body
