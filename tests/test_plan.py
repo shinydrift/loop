@@ -3,6 +3,8 @@
 import asyncio
 import importlib.util
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -126,7 +128,9 @@ def claude(tmp_path):
 def relay(script, claude, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
-    with script.make_server(script.Claude(str(claude.program), work), lambda: KEY, 0) as server:
+    with script.make_server(
+        script.Claude(str(claude.program), work), KEY, "127.0.0.1", 0
+    ) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield f"http://127.0.0.1:{server.server_port}"
         server.shutdown()
@@ -298,7 +302,7 @@ async def test_an_answer_from_a_claude_code_set_up_differently_is_refused(
 )
 async def test_only_a_plan_will_do(claude, plan_settings, status):
     claude.plan(answer(text("noon")), status=status)
-    with pytest.raises(PlanProblem, match="/login"):
+    with pytest.raises(PlanProblem, match="claude auth login"):
         await make_model(plan_settings).ainvoke("hi")
     assert not claude.calls
 
@@ -344,7 +348,7 @@ async def test_the_relay_wants_the_key_and_the_right_form(claude, relay, plan_se
 
 async def test_a_relay_that_is_off_is_named(plan_settings):
     away = plan_settings.model_copy(update={"claude_relay_url": "http://127.0.0.1:9"})
-    with pytest.raises(RelayAway, match="status says more"):
+    with pytest.raises(RelayAway, match="Is it running"):
         await make_model(away).ainvoke("hi")
 
 
@@ -357,7 +361,10 @@ async def test_checking_the_settings(plan_settings, monkeypatch, claude):
     monkeypatch.setenv("LOOP_CLAUDE_RELAY_URL", plan_settings.claude_relay_url)
     assert await problem_with("worker") is None
     claude.plan([], status={"loggedIn": False})
-    assert "signed out" in await problem_with("worker")
+    # Otherwise a worker that starts now would not take any work after the sign-in either.
+    assert await problem_with("worker") is None
+    monkeypatch.setenv("LOOP_CLAUDE_RELAY_KEY", "another-key-for-the-tests")
+    assert "another LOOP_CLAUDE_RELAY_KEY" in await problem_with("worker")
     # It may start after the worker.
     monkeypatch.setenv("LOOP_CLAUDE_RELAY_URL", "http://127.0.0.1:9")
     assert await problem_with("worker") is None
@@ -405,7 +412,17 @@ def test_the_tools_are_only_told(tmp_path):
     assert listed["result"]["tools"] == tools and "error" in called
 
 
-def test_the_key_comes_from_the_settings_file(script, tmp_path):
-    (tmp_path / ".env").write_text("LOOP_API_KEY=other\nLOOP_CLAUDE_RELAY_KEY='abc=d'\n")
-    assert script.key_in(tmp_path / ".env") == "abc=d"
-    assert script.key_in(tmp_path / "missing") == ""
+def test_it_leaves_nothing_behind_when_docker_ends_it(claude, tmp_path):
+    claude.plan([], status={"loggedIn": False})
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    relay = subprocess.Popen(
+        [sys.executable, "-u", SCRIPT, "--claude", claude.program, "--port", "0"],
+        env={"PATH": os.environ["PATH"], "TMPDIR": str(temporary), "LOOP_CLAUDE_RELAY_KEY": KEY},
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    # It waits for the sign-in instead of ending.
+    assert "cannot answer yet" in relay.stdout.readline() and list(temporary.iterdir())
+    relay.send_signal(signal.SIGTERM)
+    assert relay.wait(timeout=10) == 0 and not list(temporary.iterdir())

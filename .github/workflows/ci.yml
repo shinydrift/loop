@@ -32,12 +32,13 @@ jobs:
               -e 's|^LOOP_LOOM_URL=$|LOOP_LOOM_URL=http://loom:8765/mcp|' \
               -e 's|^LOOP_KNOWLEDGE_URL=$|LOOP_KNOWLEDGE_URL=http://knowledge:8765/mcp|' \
               -e 's|^LOOP_DOCUMENTS_URL=$|LOOP_DOCUMENTS_URL=http://documents:8765/mcp|' \
+              -e 's/^LOOP_CLAUDE_RELAY_KEY=$/LOOP_CLAUDE_RELAY_KEY=only-for-this-check/' \
               .env.example > .env
           echo ANTHROPIC_BASE_URL=http://localhost:9 >> .env
       # Ubuntu keeps programs from making namespaces of their own, which gVisor's walls are built
       # with. "Running code" in the README has more on this.
       - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-      - run: docker compose --profile loom --profile documents up --build --detach
+      - run: docker compose --profile loom --profile documents --profile claude up --build --detach
       - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       # So a failed attempt shows that the worker took the run.
       - run: |
@@ -83,6 +84,19 @@ jobs:
       - run: |
           for _ in $(seq 40); do docker compose logs documents | grep listening && break; sleep 1; done
           docker compose exec -T worker python /config/loom/check_documents.py
+      # Claude Code runs in the relay, where nobody is signed in. Only the worker can reach it.
+      - run: |
+          for _ in $(seq 40); do docker compose logs relay | grep Ready && break; sleep 1; done
+          docker compose exec -T worker python -c "
+          import asyncio
+          from loop_server.config import Settings
+          from loop_server.models import make_model
+          model = 'claude_plan:claude-opus-5-6'
+          key = 'only-for-this-check'
+          settings = Settings(model=model, claude_person='ann@example.com', claude_relay_key=key)
+          asyncio.run(make_model(settings).ainvoke('hi'))" 2>&1 | tee /tmp/relay || true
+          grep "PlanProblem: Claude Code is signed out" /tmp/relay
+          if docker compose exec -T api python -c "import socket; socket.gethostbyname('relay')"; then exit 1; fi
       # Saving .env is enough to change the key. A broken file changes nothing.
       - run: |
           works() { curl --silent --fail localhost:8000/threads/$1/runs -H "Authorization: Bearer $2"; }

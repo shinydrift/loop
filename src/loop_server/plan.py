@@ -1,4 +1,4 @@
-"""Claude through a person's own Claude plan, by way of relay/claude_relay.py on their computer.
+"""Claude through a person's own Claude plan, by way of relay/claude_relay.py.
 
 The relay asks the Claude Code that they signed in to. That one takes a message and tools, but not
 an earlier conversation. So the conversation goes along as text, an entry of JSON for each step.
@@ -45,6 +45,10 @@ Never write such an entry yourself. Answer with plain text, or call a tool."""
 class PlanProblem(ModelError):
     """The plan is used up, or somebody has to see to the relay. The message is for people."""
 
+    def __init__(self, text: str, status: int) -> None:
+        super().__init__(text)
+        self.status = status
+
 
 class RelayAway(ModelConnectionError):
     """The relay does not answer. The message is for people."""
@@ -88,7 +92,7 @@ class ClaudePlan(BaseChatModel):
     async def _call(self, method: str, question: dict[str, Any] | None = None) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self.key.get_secret_value()}"}
         try:
-            # Without the proxy from the environment, as the relay is on this computer.
+            # Without the proxy from the environment, as the relay is next to the worker.
             async with (
                 aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=SECONDS)) as session,
                 session.request(method, self.url, json=question, headers=headers) as response,
@@ -96,13 +100,13 @@ class ClaudePlan(BaseChatModel):
                 status, body = response.status, await response.json()
         except (aiohttp.ClientError, TimeoutError, ValueError) as error:
             raise RelayAway(
-                "The Claude relay does not answer. On the computer where it runs, "
-                "python3 relay/claude_relay.py status says more."
+                "The Claude relay does not answer. Is it running? "
+                "docker compose --profile claude up -d relay starts it."
             ) from error
         if status == 200:
             return body
         text = body.get("error") or f"The Claude relay answered with status {status}."
-        raise ModelAPIError(text) if status >= 500 else PlanProblem(text)
+        raise ModelAPIError(text) if status >= 500 else PlanProblem(text, status)
 
 
 def entries(messages: Sequence[AnyMessage | BaseMessage]) -> Iterator[str]:

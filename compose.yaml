@@ -61,7 +61,7 @@ services:
       - "sandbox:/run/sandbox:ro"
       - "loom-key:/run/loom-key:ro"
       - "${LOOP_SKILLS_FOLDER:-./skills}:/skills:ro"
-    networks: [default, loom]
+    networks: [default, loom, relay]
 
   # Runs the code that agents write. It is cut off from everything: no network, no settings and no
   # secrets. The worker reaches it through a socket in a folder that only the two share.
@@ -107,6 +107,28 @@ services:
     <<: *server
     command: loop-server github
     profiles: [github]
+
+  # Asks the Claude Code that you sign in to, for a LOOP_MODEL that starts with "claude_plan:". See
+  # "Your own Claude plan" in the README: docker compose --profile claude up --build
+  relay:
+    image: loop-relay
+    build: relay
+    environment:
+      # All that it gets from .env. It sees none of loop's other secrets.
+      LOOP_CLAUDE_RELAY_KEY: ${LOOP_CLAUDE_RELAY_KEY:-}
+    # The sign-in. No other part has this volume.
+    volumes: ["claude-sign-in:/sign-in"]
+    # Only the worker can reach it, and it cannot reach the database.
+    networks: [relay]
+    # Ends what Claude Code leaves behind.
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 2g
+    restart: unless-stopped
+    profiles: [claude]
 
   # Business data for agents. Needs LOOP_LOOM_URL in .env: docker compose --profile loom up --build
   loom:
@@ -178,6 +200,7 @@ services:
 
 networks:
   default:
+  relay:
   loom:
     internal: true
 
@@ -188,3 +211,4 @@ volumes:
   loom-public:
   loom-data:
   knowledge:
+  claude-sign-in:
