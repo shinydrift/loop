@@ -106,8 +106,8 @@ class Settings(BaseSettings):
     # address in Slack, who has to be the one that is signed in to Claude Code.
     claude_person: str = ""
     # Where relay/claude_relay.py answers, as seen from the worker.
-    claude_relay_url: str = "http://host.docker.internal:8787"
-    # What the relay asks for, so that nothing else on the computer can use the plan.
+    claude_relay_url: str = "http://relay:8787"
+    # What the relay asks for, so that nothing else can use the plan.
     claude_relay_key: SecretStr = SecretStr("")
 
     # Where the sandboxes listen, each with its own socket. Empty: agents cannot run code.

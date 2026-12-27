@@ -1,15 +1,11 @@
-"""Lets loop, in Docker, ask the Claude Code that you signed in to on this computer.
+"""Lets loop ask the Claude Code that one person signed in to, in this container.
 
-    python3 relay/claude_relay.py
-
-For each question it starts Claude Code as Anthropic publishes it, with your own sign-in, and
-passes on what it answers. It never reads that sign-in. It serves only loop on this computer, and
-only while you are the one person who uses it: see "Your own Claude plan" in the README.
+For each question it starts Claude Code as Anthropic publishes it, with their own sign-in, and
+passes on what it answers. It never reads that sign-in. It serves only loop's worker, and only
+while that person is the one who uses loop: see "Your own Claude plan" in the README.
 
 Claude Code gets none of its own tools, settings, hooks or memory. It is told which tools loop has,
 and can ask for one, but nothing runs here: loop decides about it with its own rules, and runs it.
-
-It needs nothing but the Python that comes with Apple's command line tools, 3.9 or newer.
 """
 
 import argparse
@@ -17,6 +13,7 @@ import hmac
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,14 +26,15 @@ KEY = "LOOP_CLAUDE_RELAY_KEY"
 # Shorter than loop waits, so that loop hears what went wrong.
 CALL_SECONDS = 280
 MAX_BYTES = 20_000_000
+SIGN_IN = "Sign in with: docker compose run --rm relay claude auth login --claudeai"
 # How Claude Code names the tools of the server that this script plays.
 SERVER = "loop"
 PREFIX = f"mcp__{SERVER}__"
 
-# All that Claude Code sees of this computer's environment. Above all no ANTHROPIC_API_KEY, which it
+# All that Claude Code sees of the environment. Above all no ANTHROPIC_API_KEY, which it
 # would use before the plan, and which costs credits.
 PASSED_ON = (
-    *("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TZ"),
+    *("PATH", "HOME", "TMPDIR", "LANG", "TZ"),
     *("CLAUDE_CONFIG_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS"),
 )
 FIXED = {
@@ -49,7 +47,7 @@ FIXED = {
     # loop tries again by itself, so that its log shows it.
     "CLAUDE_CODE_MAX_RETRIES": "0",
 }
-# No file on this computer adds anything: no settings, hooks, permissions or CLAUDE.md.
+# No file adds anything: no settings, hooks, permissions or CLAUDE.md.
 NO_SETTINGS = "--setting-sources="
 
 
@@ -96,15 +94,15 @@ class Claude:
         except (ValueError, subprocess.TimeoutExpired):
             raise Problem(PASSING, "Claude Code did not say who is signed in.") from None
         if not status.get("loggedIn"):
-            raise Problem(REFUSED, "Claude Code is signed out. Run claude, then /login.")
+            raise Problem(REFUSED, f"Claude Code is signed out. {SIGN_IN}")
         if status.get("authMethod") != "claude.ai" or not status.get("subscriptionType"):
-            raise Problem(REFUSED, "Claude Code is not signed in with a Claude plan. Run /login.")
+            raise Problem(REFUSED, f"Claude Code is not signed in with a Claude plan. {SIGN_IN}")
         return status["subscriptionType"]
 
     def ask(self, question):
         """One answer: text, or tools that loop should run."""
         if time.time() < self.paused_until:
-            when = time.strftime("%H:%M", time.localtime(self.paused_until))
+            when = time.strftime("%H:%M UTC", time.gmtime(self.paused_until))
             raise Problem(LIMIT, f"The Claude plan is used up until {when}.")
         self.check_plan()
         with tempfile.TemporaryDirectory(dir=self.folder) as folder:
@@ -150,7 +148,7 @@ class Claude:
                 continue
         if not events:
             print(done.stderr[-2000:], file=sys.stderr, flush=True)
-            raise Problem(REFUSED, "Claude Code did not start. The relay's window shows why.")
+            raise Problem(REFUSED, "Claude Code did not start. The relay's log shows why.")
         return events
 
     def _read(self, events):
@@ -222,7 +220,7 @@ def checked(question):
     return question
 
 
-def make_server(claude, key, port):
+def make_server(claude, key, host, port):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self._answer(lambda: {"plan": claude.check_plan()})
@@ -251,10 +249,10 @@ def make_server(claude, key, port):
                 body = {"error": wrong}
             except Exception as error:
                 status, wrong = 500, f"{type(error).__name__}: {error}"
-                body = {"error": "The relay failed. Its window shows why."}
+                body = {"error": "The relay failed. Its log shows why."}
             # What was asked and answered is loop's, and private. So only how it went is shown.
             seconds = time.monotonic() - began
-            print(time.strftime("%H:%M:%S"), status, f"{seconds:.1f}s", wrong, flush=True)
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), status, f"{seconds:.1f}s", wrong, flush=True)
             data = json.dumps(body).encode()
             try:
                 self.send_response(status)
@@ -268,8 +266,7 @@ def make_server(claude, key, port):
         def log_message(self, *args):
             pass
 
-    # Only this computer can reach it, and Docker's containers on it.
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return ThreadingHTTPServer((host, port), Handler)
 
 
 def play_server(tools):
@@ -292,42 +289,31 @@ def play_server(tools):
         print(json.dumps(answer), flush=True)
 
 
-def key_in(path):
-    """Only this one line of the file. The other secrets in it are none of the relay's business."""
-    try:
-        lines = path.read_text().splitlines()
-    except OSError:
-        return ""
-    found = [line.partition("=")[2].strip().strip("'\"") for line in lines if line.startswith(KEY)]
-    return found[-1] if found else ""
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Lets loop use the Claude Code on this computer.")
+    parser = argparse.ArgumentParser(description="Lets loop use the Claude Code in this container.")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--claude", default="claude", help="where Claude Code is")
-    beside = Path(__file__).resolve().parent.parent / ".env"
-    parser.add_argument("--env", type=Path, default=beside, help="loop's .env, for the key")
     parser.add_argument("--tools", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.tools:
         play_server(json.loads(args.tools.read_text()))
         return
-    key = os.environ.get(KEY) or key_in(args.env)
+    key = os.environ.get(KEY, "")
     if len(key) < 16:
-        sys.exit(f"Set {KEY} in {args.env} first, to at least 16 characters.")
+        sys.exit(f"Set {KEY} in .env first, to at least 16 characters.")
+    # How Docker ends it. An answer under way is lost, and loop asks again.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with tempfile.TemporaryDirectory(prefix="loop-claude-") as folder:
         claude = Claude(args.claude, folder)
-        try:
-            plan = claude.check_plan()
-        except Problem as problem:
-            sys.exit(str(problem))
-        with make_server(claude, key, args.port) as server:
-            print(f"Ready on port {args.port}, with your Claude plan ({plan}).", flush=True)
+        with make_server(claude, key, args.host, args.port) as server:
             try:
-                server.serve_forever()
-            except KeyboardInterrupt:
-                pass
+                state = f"with the Claude plan ({claude.check_plan()})."
+            except Problem as problem:
+                # It looks again for each answer, so signing in is enough.
+                state = f"but it cannot answer yet. {problem}"
+            print(f"Ready, {state}", flush=True)
+            server.serve_forever()
 
 
 if __name__ == "__main__":

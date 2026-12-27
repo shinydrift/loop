@@ -26,6 +26,7 @@ MODEL_URLS = {
 }
 # Answers that mean the key or the name is wrong, not that the service has a bad moment.
 REFUSED = (400, 401, 403, 404)
+KEY_REFUSED = 401
 
 
 async def problem_with(part: str) -> str | None:
@@ -63,7 +64,8 @@ async def _worker(settings: Settings) -> str | None:
         try:
             await model.check()
         except PlanProblem as error:
-            return str(error)
+            # Signing in again is enough, and must not need a restart of the worker.
+            return str(error) if error.status == KEY_REFUSED else None
         except RelayAway:
             pass  # It may start later than the worker does.
         return None

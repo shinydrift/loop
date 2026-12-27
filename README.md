@@ -94,22 +94,27 @@ Set `LOOP_MODEL` in `.env`, and the key of its provider. The server switches by 
 
 ### Your own Claude plan
 
-If you are the only person who uses loop, it can answer through the Claude Code that you signed in to
-on your Mac, within the limits of your Claude plan instead of with paid API credits. A small script
-on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for each answer.
+If you are the only person who uses loop, it can answer through Claude Code, signed in to your own
+Claude account, within the limits of your plan instead of with paid API credits. Claude Code runs as
+one of loop's parts, the [relay](relay), and starts, stops and recovers with the others.
 
-1. Sign in: run `claude`, then `/login`, and choose your Claude account, not the Console.
-   If the relay later says that this is not a plan although it is, the sign-in is an old one. Renew it
-   with `claude auth login --claudeai`.
-2. In your account's usage settings on claude.ai, turn off usage credits, also called extra usage.
+1. In your account's usage settings on claude.ai, turn off usage credits, also called extra usage.
    They cost money once the plan is used up.
-3. Set these in `.env`, but leave `LOOP_MODEL` as it is for now:
+2. Set these in `.env`, but leave `LOOP_MODEL` as it is for now:
 
    ```bash
    LOOP_CLAUDE_PERSON=<your email address in Slack>
    LOOP_CLAUDE_RELAY_KEY=<the output of: openssl rand -hex 32>
    ```
-4. Start the relay, and leave its window open: `python3 relay/claude_relay.py`
+3. Sign in, once. Open the link that this shows, and paste the code that you get:
+
+   ```bash
+   docker compose build relay
+   docker compose run --rm relay claude auth login --claudeai
+   ```
+4. Start it with the other parts that you use, by adding `--profile claude`, such as
+   `docker compose --profile slack --profile claude up --build`. `docker compose logs relay` then says
+   "Ready, with the Claude plan".
 5. In `.env`, set `LOOP_MODEL=claude_plan:claude-sonnet-5-6`, or `claude_plan:claude-opus-5-6`, which
    uses up the plan faster. To go back, put the earlier model there.
 
@@ -126,8 +131,13 @@ on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for e
   asks those who build products to use an API key, and expects ordinary, individual use. It does not
   say where a personal assistant like this falls, and can act without notice. For a second person, or
   for customers, use a key.
-- **Your sign-in stays with Claude Code.** The relay does not read it, and refuses to work with an API
-  key, which would cost credits.
+- **Your sign-in stays with Claude Code**, in a volume that only the relay has, whose name ends in
+  `claude-sign-in`. Guard it like a password. The parts that run agents' code, read email or talk to
+  Slack cannot reach it, and only the worker can reach the relay. The relay does not read it, and
+  refuses to work with an API key, which would cost credits. To undo it, run
+  `docker compose run --rm relay claude auth logout`.
+- **Signing in is separate from the Claude Code on your computer.** If the sign-in ends, loop says so in
+  Slack. Then repeat step 3. Nothing has to be restarted.
 - **loop's own rules stay in charge.** Claude Code gets none of its own tools, settings, hooks or
   memory. It can only ask for loop's tools, and loop then blocks, asks you, or runs them as always.
 - **When the plan is used up**, loop says so and does not try again by itself. Your other use of Claude
@@ -137,9 +147,9 @@ on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for e
   than you pay, and a cap can stop loop although nothing was charged.
 - Claude gets the conversation as text, not in the API's own form, so it may do a little worse than
   with a key. [Scoring](#check-a-change) does not run on a plan.
+- **Its log has one line for each answer**, without what was asked or said. Claude Code does not update
+  itself there. Its version is in [`relay/Dockerfile`](relay/Dockerfile).
 - Stopping a run does not stop an answer that Claude Code has begun.
-- The relay listens only on the Mac itself. `host.docker.internal`, where loop looks for it, works in
-  Docker Desktop. Set `LOOP_CLAUDE_RELAY_URL` if yours is somewhere else.
 
 ## Connect Slack
 
@@ -773,7 +783,8 @@ computer, all parts read the same `.env`.
 |---|---|
 | `LOOP_DATABASE_URL`, with a password of your own | all |
 | `LOOP_API_KEY`, `LOOP_API_KEYS` | api |
-| The key of the model provider, or `LOOP_CLAUDE_RELAY_KEY` | worker |
+| The key of the model provider | worker |
+| `LOOP_CLAUDE_RELAY_KEY` | worker, relay |
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
 | `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, and api for connecting Gmail |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
