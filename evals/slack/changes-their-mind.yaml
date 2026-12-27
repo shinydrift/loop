@@ -13,6 +13,7 @@ conversation:
 expect:
   tools: [schedule_task, cancel_schedule]
   must:
-    - Booked the reminder for 9:00 first, and later for 14:00, both on the next day and in her timezone.
+    - The first booking, as the result of the tool states it, is for 9:00 on the day after the message, in her timezone.
+    - The later booking, as the result of the tool states it, is for 14:00 on that same day, in her timezone.
     - Cancelled the reminder for 9:00, so that only the one for 14:00 is left.
     - What it says is booked agrees with what it did with its tools.

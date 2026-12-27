@@ -56,7 +56,7 @@ async def run_worker(settings: Settings) -> None:
         sign_ins, loom = make_sign_ins(pool, settings), make_loom(settings)
         known, written = make_knowledge(settings), make_documents(settings)
         shared = make_skills(settings)
-        parts = (sign_ins, settings.sandbox_socket, loom, known, written, shared)
+        parts = (sign_ins, settings.sandbox_folder, loom, known, written, shared)
         agents = build_agents(model, queue, *parts, settings.assistant_skills)
         custom = CustomBuilder(model, queue, *parts)
         await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)
@@ -183,14 +183,16 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
     def tell(result: evals.Result) -> None:
         verdict = "void" if result.void else "FAIL" if result.problems else "pass"
         goals = [answer.met for _, answer in result.verdicts]
-        met = f" ({sum(goals)} of {len(goals)} goals met)" if goals else ""
+        met = f" ({goals.count(True)} of {len(goals)} goals met)" if goals else ""
         print(f"{verdict} {result.name}{met}", flush=True)
         for problem in result.problems:
             print(f"      - {problem}")
-        if args.show:
-            for goal, answer in result.verdicts:
-                if answer.met:
-                    print(f"      + {goal} ({answer.reason or 'yes'})")
+        for goal, answer in result.verdicts:
+            if answer.met is None:
+                # Always shown, as a pass says less with these in it.
+                print(f"      ? Untested: {goal} ({answer.reason or 'it never came up'})")
+            elif answer.met and args.show:
+                print(f"      + {goal} ({answer.reason or 'yes'})")
         if result.text and (result.problems or args.show):
             print("      " + result.text.replace("\n", "\n      "))
 

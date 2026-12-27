@@ -19,6 +19,7 @@ from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import yaml
 from langchain_core.language_models import BaseChatModel
@@ -307,12 +308,13 @@ class Evaluation:
 
         async def send(text: str, fixed: bool = False) -> bool:
             """Whether the conversation can go on."""
+            now = datetime.now(ZoneInfo(talk.timezone)).strftime("%a %d %b %Y %H:%M")
             run = await self.queue.enqueue(f"{sender}\n{text}", thread, requested_by=owner)
             run = await self._finish(run)
             answer = run.output or ""
             if run.status == "waiting":
                 answer = "(It waits for the person to allow what it wants to do.)"
-            turns.append(Turn(text, answer, await self._did(run), fixed))
+            turns.append(Turn(text, answer, await self._did(run), fixed, now))
             result.text = simulated.as_text(turns)
             if run.status not in ("succeeded", "waiting"):
                 result.problems = [f"A run ended as {run.status}. {run.error or ''}".strip()]
@@ -345,7 +347,7 @@ class Evaluation:
             result.problems += [
                 f"{text} ({verdict.reason or 'no'})"
                 for text, verdict in result.verdicts
-                if not verdict.met
+                if verdict.met is False
             ]
 
     async def _did(self, run: Run) -> list[dict[str, Any]]:
@@ -574,12 +576,12 @@ async def working(
 ) -> AsyncIterator[None]:
     """A worker whose assistant has these skills. It has no access to anything outside."""
     settings = settings.model_copy(update={"assistant_skills": list(skills)})
-    shared, sandbox = make_skills(settings) if skills else None, settings.sandbox_socket
+    shared, sandbox = make_skills(settings) if skills else None, settings.sandbox_folder
     agents = build_agents(
-        model, queue, sandbox_socket=sandbox, shared=shared, assistant_skills=skills
+        model, queue, sandbox_folder=sandbox, shared=shared, assistant_skills=skills
     )
     # Only with this does the worker tell the assistant about its skills.
-    custom = CustomBuilder(model, queue, sandbox_socket=sandbox, shared=shared)
+    custom = CustomBuilder(model, queue, sandbox_folder=sandbox, shared=shared)
     worker = CaseWorker(queue, agents["assistant"], settings, agents, custom.build)
     stop = asyncio.Event()
     serving = asyncio.create_task(worker.serve(stop))

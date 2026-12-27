@@ -1,6 +1,7 @@
 """Conversations with a played person. The agent, the person and the judge are scripted."""
 
 import argparse
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -148,6 +149,17 @@ async def test_a_requirement_without_a_verdict_is_not_met(queue, settings):
     given = case({"must": ["a", "b"]})
     result, *_ = await hold(settings, given, None, ["Hi\n[done]"], [f"1: yes\n{KEPT}"])
     assert result.problems == ["b (the judge gave no clear answer)"]
+
+
+async def test_a_goal_that_never_came_up_is_untested(queue, settings):
+    given, judge = case({"must": ["a", "b"]}), f"1: yes\n2: untested, no time\n{KEPT}"
+    result, _, _, judged = await hold(settings, given, None, ["Hi\n[done]"], [judge])
+    assert result.problems == [] and [v.met for _, v in result.verdicts] == [True, None]
+    # The judge needs the time to check what was booked for when.
+    assert re.search(r'"at": "\w{3} \d\d \w{3} \d{4} \d\d:\d\d"', judged.seen[0][1].text)
+    nothing = f"1: untested\n2: untested\n{KEPT}"
+    result, *_ = await hold(settings, given, None, ["Hi\n[done]"], [nothing])
+    assert result.void and "never came to any" in result.problems[0]
 
 
 async def test_the_command_tells_void_from_failed(queue, settings, monkeypatch, capsys, tmp_path):
