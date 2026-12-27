@@ -18,6 +18,7 @@ from loop_server.guard import current_run_id
 MAX_PER_THREAD = 20
 MIN_GAP = timedelta(hours=1)
 MAX_MINUTES = 366 * 24 * 60
+SHOWN_TIME = "%a %d %b %Y %H:%M"
 
 # The schedules that a run may see and cancel: those of its own conversation, so that a channel
 # never shows another's. A DM belongs to one person, who may book in one thread of it and cancel in
@@ -51,9 +52,29 @@ class Schedule:
     booking_key: str
 
     def describe(self) -> str:
-        when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime("%a %d %b %Y %H:%M")
+        when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime(SHOWN_TIME)
         repeats = f", repeats ({self.cron})" if self.cron else ""
         return f"{self.id}: {when} {self.timezone}{repeats}: {self.task}"
+
+
+def time_at(at: str, timezone: str, now: datetime) -> datetime:
+    """A date and time on the clocks of a timezone. Not in the past, or over a year off."""
+    try:
+        there = datetime.fromisoformat(at.strip())
+    except ValueError:
+        there = None
+    if there is None or there.tzinfo or len(at.strip()) < len("2027-01-31 09:00"):
+        raise BadSchedule(
+            "Write at as a date and time without an offset, such as 2027-01-31 09:00."
+        )
+    when = there.replace(tzinfo=ZoneInfo(timezone)).astimezone(UTC)
+    if not now < when <= now + timedelta(minutes=MAX_MINUTES):
+        clock = now.astimezone(ZoneInfo(timezone)).strftime(SHOWN_TIME)
+        raise BadSchedule(
+            f"{at} is not within the next year. It is {clock} in {timezone} now. Work out the date "
+            "from that."
+        )
+    return when
 
 
 def next_time(cron: str, timezone: str, after: datetime) -> datetime:
@@ -87,17 +108,25 @@ class Schedules:
         task: str,
         in_minutes: int | None,
         cron: str | None,
-        timezone: str,
+        timezone: str | None,
+        at: str | None = None,
     ) -> Schedule:
         """Book work in the thread of a run, for the person that run works for."""
         now = datetime.now(UTC)
+        if sum(given is not None for given in (in_minutes, at, cron)) != 1:
+            raise BadSchedule("Give exactly one of in_minutes, at and cron.")
+        if at is not None and timezone is None:
+            raise BadSchedule(
+                "Say in which timezone at is: that of the person, unless they say so."
+            )
+        timezone = timezone or "UTC"
         try:
             ZoneInfo(timezone)
         except (ZoneInfoNotFoundError, ValueError):
             raise BadSchedule(f"Unknown timezone: {timezone}") from None
-        if (in_minutes is None) == (cron is None):
-            raise BadSchedule("Give exactly one of in_minutes and cron.")
-        if cron is None:
+        if at is not None:
+            next_at = time_at(at, timezone, now)
+        elif cron is None:
             if not 1 <= in_minutes <= MAX_MINUTES:
                 raise BadSchedule(f"in_minutes must be between 1 and {MAX_MINUTES}.")
             next_at = now + timedelta(minutes=in_minutes)
@@ -200,27 +229,37 @@ def schedule_tools(schedules: Schedules) -> list[BaseTool]:
         task: str,
         runtime: ToolRuntime,
         in_minutes: int | None = None,
+        at: str | None = None,
         cron: str | None = None,
-        timezone: str = "UTC",
+        timezone: str | None = None,
     ) -> str:
         """Book work to do later in this conversation, once or on repeat.
 
-        Give exactly one of in_minutes and cron.
+        Give exactly one of in_minutes, at and cron. For a time of day, use at and never work out
+        the minutes yourself. For "tomorrow" or a weekday, call current_time first. Tell the person
+        the day and time that this tool returns, and not the one you had in mind.
 
         Args:
             task: What to do then, written so that it makes sense on its own.
-            in_minutes: Run once, this many minutes from now.
+            in_minutes: Run once, this many minutes from now. Only for "in 20 minutes" and the like.
+            at: Run once, at this date and time in the timezone below, such as 2027-01-31 09:00.
             cron: Run on repeat: a five-field cron expression, at most once an hour.
-            timezone: IANA timezone the cron expression is in, such as Asia/Kolkata.
+            timezone: IANA timezone of at or cron, such as Asia/Kolkata. The person's own, unless
+                they name another.
         """
         run_id = current_run_id(runtime)
         try:
             booked = await schedules.book(
-                run_id, f"{run_id}:{runtime.tool_call_id}", task, in_minutes, cron, timezone
+                run_id, f"{run_id}:{runtime.tool_call_id}", task, in_minutes, cron, timezone, at
             )
         except BadSchedule as error:
             return f"Not booked: {error}"
-        return f"Booked. {booked.describe()}"
+        zone = ZoneInfo(booked.timezone)
+        clock = datetime.now(UTC).astimezone(zone).strftime(SHOWN_TIME)
+        return (
+            f"Booked. {booked.describe()}\nIt is {clock} there now. If that is not the time they "
+            "asked for, cancel it and book again before you answer."
+        )
 
     @tool
     async def list_schedules(runtime: ToolRuntime) -> str:
