@@ -24,7 +24,6 @@ from loop_server.guard import HANDOVER, PURPOSE_KEY, RUN_KEY, SpendCapReached, S
 from loop_server.memory import Memory, owner_of
 from loop_server.retention import delete_old
 from loop_server.schedules import Schedules
-from loop_server.services import OthersAccess, check_private
 from loop_server.skills import make_skills
 
 log = logging.getLogger(__name__)
@@ -37,7 +36,7 @@ HARNESS_FILES = ("/large_tool_results/", "/conversation_history/")
 OLD_NOTES = re.compile(r"\ANotes from memory:\n(?:\[\d+, \w+\] .*\n)+\n")
 
 # Trying again would only hit the same limit, or hand out more steps.
-NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved, OthersAccess)
+NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved)
 
 
 async def execute(
@@ -77,7 +76,7 @@ async def execute(
                 text = f"Earlier in this conversation:\n{part.handover}\n\nNow:\n{text}"
             message = HumanMessage(text, id=str(run.id))
             new_input = {"messages": [*without_old_notes(earlier), message]}
-            if part.handover and not earlier:
+            if part.carries_files and not earlier:
                 new_input["files"] = await _files_before(agent, run, part)
         # "sync" saves each step before the next one begins.
         await agent.ainvoke(new_input, config, durability="sync")
@@ -200,7 +199,6 @@ class Worker:
             await _stop(lease)
 
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
-        await check_private(self.queue.pool, run.thread_id, run.requested_by)
         is_own, knows = True, ""
         if self.build_custom and run.agent.startswith(PREFIX):
             built = await self.build_custom(run.agent, run.requested_by)

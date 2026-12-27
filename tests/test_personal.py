@@ -238,23 +238,21 @@ async def test_each_person_gets_their_own_access(queue, settings, github, sign_i
     assert "have not connected GitHub" in carol and "only works in Slack" in nobody
 
 
-async def test_a_conversation_with_someones_access_is_theirs(queue, settings, sign_ins, mcp):
+async def test_each_message_in_a_conversation_uses_the_senders_access(
+    queue, settings, sign_ins, mcp
+):
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    await sign_ins.save(BOB, "b", {"access_token": "bobs"})
     async with serving(make_worker(queue, settings, sign_ins)):
         first = await queue.enqueue("issues?", requested_by=ALICE)
-        await finish(queue, first)
-        bob = await queue.enqueue("repeat that", first.thread_id, requested_by=BOB)
+        bob = await queue.enqueue("mine?", first.thread_id, requested_by=BOB)
         again = await queue.enqueue("more", first.thread_id, requested_by=ALICE)
-        runs = await finish(queue, first, bob, again)
-        # And one that others wrote in gets nobody's access.
-        shared = await queue.enqueue("hi", requested_by=BOB)
-        await finish(queue, shared)
-        await finish(queue, await queue.enqueue("x", shared.thread_id, requested_by=ALICE))
-    status = {run.id: (run.status, run.attempt, run.error) for run in runs}
-    assert status[bob.id][:2] == ("failed", 1) and ALICE in status[bob.id][2]
-    assert status[first.id][0] == "succeeded"
-    assert mcp == ["Bearer alices"] * 2
-    assert "Other people have written" in (await tool_results(queue))[-1]
+        # Without a sign-in, nobody else's is used instead.
+        carol = await queue.enqueue("me?", first.thread_id, requested_by="carol@acme.test")
+        runs = await finish(queue, first, bob, again, carol)
+    assert {(run.status, run.attempt) for run in runs} == {("succeeded", 1)}
+    assert mcp == ["Bearer alices", "Bearer bobs", "Bearer alices"]
+    assert "have not connected" in (await tool_results(queue))[-1]
 
 
 async def test_custom_agents_and_schedules_use_the_right_persons_access(

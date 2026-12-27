@@ -53,8 +53,10 @@ should do and when, then call save_agent. They see exactly what you wrote and ap
 not ask for a yes yourself. To change one, look at it with show_agent first, as save_agent
 replaces all of it. An agent has only the tools you can list for it: if the job needs another, say
 so and do not save it. To have new pull requests on GitHub summarised in a channel, save an agent
-with watch_repositories, from that channel. For a single reminder or follow-up, use schedule_task
-instead."""
+with watch_repositories, from that channel. An agent that runs by itself runs as the person who
+saves it, or as the one in runs_as, who has to agree first. When someone wants to let an agent run
+as them, or no longer wants that, call run_agent_as_me. For a single reminder or follow-up, use
+schedule_task instead."""
 
 
 @tool

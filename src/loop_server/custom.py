@@ -21,8 +21,8 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from loop_server.config import REPOSITORY
-from loop_server.db import clean, insert_run, note_outside_text
-from loop_server.guard import Access, current_run_id
+from loop_server.db import RunQueue, clean, insert_run, note_outside_text
+from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
@@ -41,6 +41,7 @@ ACCESS = {
     "show_agent": Access.ALLOW,
     "save_agent": Access.ASK,
     "remove_agent": Access.ASK,
+    "run_agent_as_me": Access.ASK,
     "list_roles": Access.ALLOW,
     "set_role": Access.ASK,
 }
@@ -98,6 +99,14 @@ class Definition(BaseModel):
     cron: str | None = None
     timezone: str = "UTC"
     watch_repositories: list[str] = Field(default=[], max_length=MAX_WATCHED)
+    runs_as: str | None = None
+
+    @field_validator("runs_as")
+    @classmethod
+    def is_person(cls, value: str | None) -> str | None:
+        if value and not as_person(value):
+            raise ValueError("Give the person's email address.")
+        return as_person(value) if value else None
 
     @field_validator("watch_repositories")
     @classmethod
@@ -117,6 +126,10 @@ class Definition(BaseModel):
             )
         if not self.watch_repositories and not self.instructions.strip():
             raise ValueError("The instructions are empty. Say what the agent should do.")
+        if self.runs_as and not (self.cron or self.watch_repositories):
+            raise ValueError(
+                "Only for an agent that runs by itself. Any other runs as whoever uses it."
+            )
         return self
 
 
@@ -150,6 +163,19 @@ class CustomAgent:
     watches: list[str]
     skills: list[str]
     trouble: str | None
+    # Whom it runs as by itself, if not whoever saved it, and whether they agreed to this version.
+    runs_as: str | None
+    runs_as_agreed: bool
+
+    @property
+    def runner(self) -> str:
+        """Whose access it uses when it runs by itself."""
+        return self.runs_as or self.saved_by
+
+    @property
+    def waits_for(self) -> str | None:
+        """Who has to agree before it runs by itself."""
+        return None if self.runs_as_agreed else self.runs_as
 
     @property
     def key(self) -> str:
@@ -158,7 +184,7 @@ class CustomAgent:
 
     def is_own(self, person: str | None) -> bool:
         """Whether this person approved these instructions. If not, they may not even know them."""
-        return self.saved_by == person
+        return person == self.saved_by or (self.runs_as_agreed and person == self.runs_as)
 
     def describe(self) -> str:
         lines = [f"{self.name}, made by {self.owner}"]
@@ -167,6 +193,9 @@ class CustomAgent:
             lines.append(f"Runs on a schedule ({self.cron} {self.timezone}), next {when}")
         if self.watches:
             lines.append(f"Summarises new pull requests in {', '.join(self.watches)}")
+        if self.cron or self.watches:
+            waits = ", who has not agreed yet, so it does not run" if self.waits_for else ""
+            lines.append(f"Runs as {self.runner}{waits}")
         if self.trouble:
             lines.append(f"Not working: {self.trouble}")
         lines.append(f"Tools: {', '.join(self.tools) or 'none'}")
@@ -178,7 +207,7 @@ class CustomAgent:
 _SELECT = """
     select a.id, a.name, a.owner, a.next_at, a.channel, v.id as version, v.instructions, v.tools,
            v.cron, v.timezone, v.saved_by, v.watches, v.skills,
-           a.trouble
+           a.trouble, v.runs_as, v.runs_as_agreed
     from custom_agents a join custom_agent_versions v on v.agent_id = a.id
     where a.removed_at is null
 """
@@ -266,10 +295,18 @@ class CustomAgents:
             if change.person == person and change.role != "admin":
                 raise Refused("An admin cannot give up their own role. Another admin can do it.")
             return person, change
+        existing = await self.named(str(args.get("name", "")))
+        if tool_name == "run_agent_as_me":
+            if existing is None:
+                raise Refused("There is no agent with that name.")
+            if existing.runs_as != person:
+                raise Refused(
+                    f"{existing.name} is not set to run as them. Whoever may change it can set it."
+                )
+            return person, existing
         if role == "member":
             text = "Only people with the builder or admin role can add, change or remove agents."
             raise Refused(await self._who_can(text, "admin"))
-        existing = await self.named(str(args.get("name", "")))
         if existing and existing.owner != person and role != "admin":
             raise Refused(f"{existing.name} belongs to {existing.owner}. They or an admin can.")
         if tool_name == "remove_agent":
@@ -295,7 +332,11 @@ class CustomAgents:
             raise Refused(str(error)) from None
         if (definition.cron or definition.watch_repositories) and not channel:
             raise Refused("This needs a Slack conversation, for its answers to go to.")
-        if definition.watch_repositories and not await self._has_github(person):
+        if definition.runs_as == person:
+            definition.runs_as = None
+        # Whether someone else has connected GitHub is for them to say.
+        its_own = definition.watch_repositories and not definition.runs_as
+        if its_own and not await self._has_github(person):
             raise Refused(
                 "It would read the repositories with their GitHub access, which is not connected. "
                 'They have to send "connect github" first.'
@@ -350,8 +391,8 @@ class CustomAgents:
                 if existing:
                     await conn.execute(
                         "update custom_agents set next_at = %s, channel = %s, trouble = null, "
-                        "trouble_told = true where id = %s",
-                        (next_at, channel, agent_id),
+                        "trouble_told = true, runner_asked = %s where id = %s",
+                        (next_at, channel, new.runs_as is None, agent_id),
                     )
                     # If one of these is added again later, it starts with what is new then.
                     await conn.execute(
@@ -360,14 +401,15 @@ class CustomAgents:
                     )
                 else:
                     await conn.execute(
-                        "insert into custom_agents (id, name, owner, next_at, channel) "
-                        "values (%s, %s, %s, %s, %s)",
-                        (agent_id, new.name, person, next_at, channel),
+                        "insert into custom_agents "
+                        "(id, name, owner, next_at, channel, runner_asked) "
+                        "values (%s, %s, %s, %s, %s, %s)",
+                        (agent_id, new.name, person, next_at, channel, new.runs_as is None),
                     )
                 await conn.execute(
                     "insert into custom_agent_versions "
                     "(id, agent_id, instructions, tools, cron, timezone, saved_by, watches, "
-                    "skills) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "skills, runs_as) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         uuid4(),
                         agent_id,
@@ -378,6 +420,7 @@ class CustomAgents:
                         person,
                         new.watch_repositories,
                         sorted(set(new.skills)),
+                        new.runs_as,
                     ),
                 )
         except UniqueViolation:
@@ -389,6 +432,40 @@ class CustomAgents:
         async with self.pool.connection() as conn:
             await conn.execute(
                 "update custom_agents set removed_at = now() where id = %s", (existing.id,)
+            )
+
+    async def preview(
+        self, run_id: UUID, tool_name: str, args: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """All that someone lets an agent do as them, as another person wrote it."""
+        if tool_name != "run_agent_as_me":
+            return None
+        agent = await self.named(str(args.get("name", "")))
+        if agent is None:
+            raise NotPossible("There is no agent with that name.")
+        if args.get("agree", True):
+            is_dm = (agent.channel or "").startswith("D")
+            where = f"{agent.saved_by}'s direct messages" if is_dm else f"channel {agent.channel}"
+            text = (
+                f"{agent.name} runs by itself with your access and my notes about you, and its "
+                f"cost counts as yours. "
+                f"Its answers go to {where}, where others can read them.\n\n{agent.describe()}\n"
+                f"Instructions, by {agent.saved_by}:\n{agent.instructions or 'none'}"
+            )
+        else:
+            text = f"{agent.name} no longer runs by itself with your access."
+        return {"text": text, "version": str(agent.version)}
+
+    async def let_run(self, run_id: UUID, call_id: str, name: str, agree: bool) -> None:
+        """Record what the person whom an agent runs as decided about it."""
+        _, agent = await self._check(run_id, "run_agent_as_me", {"name": name})
+        shown = await RunQueue(self.pool).preview_of(run_id, call_id)
+        if shown["version"] != str(agent.version):
+            raise Refused("The agent was changed since they were asked. Ask them again.")
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "update custom_agent_versions set runs_as_agreed = %s where id = %s",
+                (agree, agent.version),
             )
 
     async def give_role(self, run_id: UUID, args: dict[str, Any]) -> None:
@@ -407,12 +484,12 @@ class CustomAgents:
                 "where v.agent_id = %s and r.post_to is not null and r.finished_at is null limit 1",
                 (PREFIX, due.id),
             )
-            if await busy.fetchone() is None:
+            if await busy.fetchone() is None and not due.waits_for:
                 key = f"agent:{due.id}:{due.next_at.isoformat()}"
-                # For the person who approved this version. Otherwise, by changing someone's
-                # agent, an admin could use that person's access.
+                # For a person who approved this version. Otherwise, by changing an agent, someone
+                # could use another person's access.
                 run = await insert_run(
-                    conn, uuid4(), "Scheduled run.", key, due.saved_by, agent=due.key
+                    conn, uuid4(), "Scheduled run.", key, due.runner, agent=due.key
                 )
                 await conn.execute(
                     "update runs set post_to = %s where id = %s", (due.channel, run.id)
@@ -488,6 +565,7 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         cron: str | None = None,
         timezone: str = "UTC",
         watch_repositories: list[str] | None = None,
+        runs_as: str | None = None,
     ) -> str:
         """Add an agent, or replace all of an existing one. The person approves it first.
 
@@ -507,6 +585,10 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
                 ("owner/name") summarised in this Slack channel. How to do that is built in, so
                 instructions then only holds wishes that go beyond it, or is empty. Such an agent
                 gets no tools, no skills and no cron.
+            runs_as: Only with cron or watch_repositories: the email address of the person whose
+                access it uses when it runs by itself. Leave it out for the person who asks you now.
+                Anyone else has to agree first, again after each change. If you change an agent,
+                name the one it has.
         """
         args = {
             "name": name,
@@ -519,6 +601,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             args["skills"] = skills
         if watch_repositories:
             args["watch_repositories"] = watch_repositories
+        if runs_as:
+            args["runs_as"] = runs_as
         try:
             saved = await agents.save(current_run_id(runtime), args)
         except Refused as error:
@@ -529,7 +613,28 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             else "Everyone can just ask you, and you ask it. To talk to it directly, they begin a "
             f'message with "{saved.name}:".'
         )
+        if saved.waits_for:
+            use += (
+                f" It runs by itself only once {saved.waits_for} agrees. They now get a direct "
+                "message about it."
+            )
         return f"Saved. {use}\n{saved.describe()}"
+
+    @tool
+    async def run_agent_as_me(name: str, runtime: ToolRuntime, agree: bool = True) -> str:
+        """Let an agent run by itself with this person's access, or end that. They approve it first.
+
+        Only for an agent that someone else set to run as them. They are shown all that it does.
+
+        Args:
+            name: The agent's name.
+            agree: False if they do not want it, or no longer.
+        """
+        try:
+            await agents.let_run(current_run_id(runtime), runtime.tool_call_id, name, agree)
+        except Refused as error:
+            return f"Not changed: {error}"
+        return "It runs as them now." if agree else "It does not run by itself any more."
 
     @tool
     async def remove_agent(name: str, runtime: ToolRuntime) -> str:
@@ -561,4 +666,12 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             return f"Not changed: {error}"
         return f"{person} is now {role}."
 
-    return [list_agents, show_agent, save_agent, remove_agent, list_roles, set_role]
+    return [
+        list_agents,
+        show_agent,
+        save_agent,
+        remove_agent,
+        run_agent_as_me,
+        list_roles,
+        set_role,
+    ]

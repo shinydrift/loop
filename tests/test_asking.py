@@ -176,7 +176,7 @@ async def test_the_api_shows_and_takes_its_question_for_a_yes(
     assert run.status == "succeeded" and len(await Memory(queue.pool).notes(BOB)) == 1
 
 
-async def test_someones_access_makes_the_conversation_theirs(
+async def test_what_an_agent_found_for_someone_stays_theirs(
     queue,
     settings,
     sign_ins,  # noqa: F811
@@ -190,21 +190,18 @@ async def test_someones_access_makes_the_conversation_theirs(
         first = await queue.enqueue("issues?", requested_by=ALICE)
         [first] = await finish(queue, first)
         assert "secret plan" in first.output
-        bob = await queue.enqueue("repeat that", first.thread_id, requested_by=BOB)
-        [bob] = await finish(queue, bob)
-        assert bob.status == "failed" and "OthersAccess" in bob.error
-        # And where others wrote before, the agent that is asked cannot use it either.
-        shared = await queue.enqueue("hi", requested_by=BOB)
-        action = await pending(queue, shared)
+        private = await sql(queue, "select private_to from threads where private_to <> ''")
+        # The conversation, and the question in it.
+        assert [row["private_to"] for row in await private.fetchall()] == [ALICE, ALICE]
+        bob = await queue.enqueue("and mine?", first.thread_id, requested_by=BOB)
+        action = await pending(queue, bob)  # Alice made the agent, so it asks him first.
         await queue.decide(action.run_id, action.id, False, decided_by=BOB)
-        await finish(queue, shared)
-        used = len(mcp)
-        late = await queue.enqueue("issues?", shared.thread_id, requested_by=ALICE)
+        [bob] = await finish(queue, bob)
+        # Alice goes on where Bob wrote, with her own access.
+        late = await queue.enqueue("issues?", first.thread_id, requested_by=ALICE)
         [late] = await finish(queue, late)
-    assert "Other people have written" in late.output and "secret plan" not in late.output
-    assert len(mcp) == used
-    private = await sql(queue, "select 1 from threads where private_to is not null")
-    assert len(await private.fetchall()) == 2  # The first conversation, and the question in it.
+    assert bob.part == 1 and bob.status == "succeeded" and "secret plan" in late.output
+    assert len(mcp) == 2
 
 
 async def test_someone_elses_agent_still_asks_before_it_uses_access(

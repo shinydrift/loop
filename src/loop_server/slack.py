@@ -82,6 +82,7 @@ QUESTIONS = {
     "save_agent": "shall I save this agent?",
     "remove_agent": "shall I remove this agent?",
     "set_role": "shall I give this role?",
+    "run_agent_as_me": "is this right?",
     "schedule_task": "shall I book this?",
     "cancel_schedule": "shall I cancel this?",
     "remember": "shall I remember this about you?",
@@ -606,6 +607,7 @@ class Delivery:
                     or await self.post_scheduled()
                     or await self.post_pull_request()
                     or await self.tell_trouble()
+                    or await self.ask_runner()
                     or await self.tell_slow()
                 ):
                     pass
@@ -658,7 +660,8 @@ class Delivery:
         agents = CustomAgents(self.queue.pool)
         if tool in ("save_agent", "remove_agent"):
             existing = await agents.named(str(args.get("name", "")))
-            return what_changes(existing, tool, action["args"]) if existing else shown
+            saver = action["requested_by"]
+            return what_changes(existing, tool, action["args"], saver) if existing else shown
         if service := service_of(tool):
             try:
                 maker = (await agents.of_run(action["agent"])).saved_by
@@ -832,6 +835,46 @@ class Delivery:
             )
             return True
 
+    async def ask_runner(self) -> bool:
+        """Tell someone once that an agent is set to run as them. They decide by asking loop."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                """
+                select a.id, a.name, a.channel, v.saved_by, v.runs_as
+                from custom_agents a join custom_agent_versions v on v.agent_id = a.id
+                where not a.runner_asked and a.removed_at is null
+                  and v.seq = (select max(seq) from custom_agent_versions where agent_id = a.id)
+                limit 1 for update of a skip locked
+                """
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            is_dm = row["channel"].startswith("D")
+            where = "their direct messages with me" if is_dm else f"<#{row['channel']}>"
+            text = (
+                f"{row['saved_by']} wants the agent {row['name']} to run by itself as you. It "
+                f"would use your access and post its answers in {where}. It does not run unless "
+                "you agree.\nTo see exactly what it does and decide, send me: "
+                f"*Let {row['name']} run as me*"
+            )
+            try:
+                user = await with_address(self.client, row["runs_as"])
+                if user:
+                    await self.client.chat_postMessage(channel=user["id"], text=text)
+            except SlackApiError as error:
+                if error.response["error"] in PASSING_ERRORS:
+                    raise
+                log.error("Slack refused a question about agent %s: %s", row["name"], error)
+                user = None
+            trouble = f"I could not reach {row['runs_as']} in Slack to ask if it may run as them."
+            await conn.execute(
+                "update custom_agents set runner_asked = true, trouble = %s, trouble_told = %s "
+                "where id = %s",
+                (None if user else trouble, user is not None, row["id"]),
+            )
+            return True
+
     async def tell_slow(self) -> bool:
         """Say once that an answer takes long, to a person who waits for it."""
         async with self.queue.pool.connection() as conn, conn.transaction():
@@ -969,7 +1012,7 @@ def question_for(tool: str) -> str:
     return QUESTIONS.get(tool) or f"may I use `{tool}` with this?"
 
 
-def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any]) -> str:
+def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any], saver: str) -> str:
     """How the agent that is there now differs from what would take its place."""
     if tool == "remove_agent":
         return f"{existing.name}, made by {existing.owner}. It will be gone for everyone."
@@ -979,10 +1022,15 @@ def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any]) -> str:
         "cron": existing.cron,
         "timezone": existing.timezone,
         "watch_repositories": existing.watches,
+        "runs_as": existing.runner if existing.cron or existing.watches else None,
     }
+    if args.get("cron") or args.get("watch_repositories"):
+        args = {**args, "runs_as": as_person(args.get("runs_as") or saver)}
     changes = []
     for name, old in now.items():
-        new = args.get(name) or ("UTC" if name == "timezone" else [] if name != "cron" else None)
+        new = args.get(name) or (
+            "UTC" if name == "timezone" else None if name in ("cron", "runs_as") else []
+        )
         new = sorted(new) if name in ("tools", "skills") else new
         if new != old:
             changes.append(f"{label(name)}: {value(old)} → {value(new)}")

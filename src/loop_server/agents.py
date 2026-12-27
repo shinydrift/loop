@@ -85,6 +85,7 @@ def build_agents(
             {**ACCESS, **services.ACCESS} if github else ACCESS,
             instructions,
             refusal=CustomAgents(queue.pool, shared).refusal,
+            preview=CustomAgents(queue.pool).preview,
         ),
         email.AGENT: build_agent(
             model, saver, queue, email_tools, email.ACCESS, email.INSTRUCTIONS

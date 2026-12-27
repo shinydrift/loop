@@ -26,10 +26,6 @@ class IdempotencyConflict(Exception):
     """The idempotency key was already used for a different request."""
 
 
-class BecamePrivate(Exception):
-    """Someone's own access was used in the conversation, so others' words may not enter it."""
-
-
 class CannotAsk(Exception):
     """No agent can be asked in this run. The message is meant for the assistant."""
 
@@ -232,13 +228,6 @@ class RunQueue:
                 conn, new_thread, message, idempotency_key, requested_by, agent=agent
             )
             if run and others_wrote:
-                # insert_run locked the thread, so services.make_private sees this or comes first.
-                cur = await conn.execute(
-                    "update threads set others_wrote = true where id = %s and private_to is null",
-                    (new_thread,),
-                )
-                if cur.rowcount == 0:
-                    raise BecamePrivate
                 await note_outside_text(conn, run.id)
             if run:
                 return run

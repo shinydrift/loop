@@ -144,18 +144,18 @@ def test_the_example_that_comes_with_loop():
     assert changes == ["run_record_order", "run_set_ticket_status", "run_upgrade_tier"]
 
 
-async def test_an_agent_reads_as_the_person_and_the_conversation_is_theirs(
-    queue, settings, loom, sales
-):
+async def test_an_agent_reads_as_whoever_sent_the_message(queue, settings, loom, sales):
     model = ScriptedModel(steps=["loom_get_order"], args=ORDER)
     async with serving(make_worker(queue, settings, model, make_loom(using(settings, loom)))):
         first = await queue.enqueue("o1?", requested_by=ALICE, agent=sales.key)
         await finish(queue, first)
         bob = await queue.enqueue("me too", first.thread_id, requested_by=BOB, agent=sales.key)
+        action = await asked(queue, bob)  # As Alice made this agent.
+        await queue.decide(bob.id, action.id, approve=True)
         [bob] = await finish(queue, bob)
-    assert loom.asked_by == [ALICE]
+    assert loom.asked_by == [ALICE, BOB]
     assert f"order o1 for {ALICE}" in (await tool_results(queue))[0]
-    assert bob.status == "failed" and ALICE in bob.error
+    assert bob.status == "succeeded" and f"order o1 for {ALICE}" not in bob.output
     assert "loom_get_order" in model.offered and "change_delete_order" not in model.offered
 
 

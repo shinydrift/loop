@@ -40,10 +40,6 @@ NOT_NOW = (
     "(The other messages in this Slack thread could not be read just now. If the request depends "
     "on them, say so.)"
 )
-PRIVATE = (
-    "(Others wrote in this Slack thread too. You are not shown that, because you used this "
-    "person's own access here. If the request depends on it, say so.)"
-)
 
 # Gives a name for the author of a message, and its text with names in place of ids.
 Describe = Callable[[dict[str, Any], str], Awaitable[tuple[str, str]]]
@@ -71,9 +67,9 @@ class SlackThreads:
         """What was written in the thread of this event since the agent last looked."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select c.read_to, t.private_to, "
-                "exists (select 1 from runs r where r.thread_id = t.id) as has_runs "
-                "from slack_conversations c join threads t on t.id = c.thread_id where t.id = %s",
+                "select c.read_to, "
+                "exists (select 1 from runs r where r.thread_id = c.thread_id) as has_runs "
+                "from slack_conversations c where c.thread_id = %s",
                 (thread_id,),
             )
             state = await cur.fetchone()
@@ -96,14 +92,8 @@ class SlackThreads:
             and not (state["has_runs"] and message.get("user") == me)
             and text_of(message)
         ]
-        notice = ""
-        if state["private_to"]:
-            # Others could steer an agent that has this person's access, so they are left out.
-            own = [m for m in messages if m.get("user") in (event["user"], me)]
-            notice = PRIVATE if len(own) < len(messages) else ""
-            messages = own
         if not messages:
-            return Unread(notice)
+            return Unread()
         kept, left_out = _fit(messages)
         shown = [
             _quote(message, *await describe(message, cut(text_of(message), MAX_MESSAGE)))
@@ -113,7 +103,7 @@ class SlackThreads:
             count = "Some" if skipped else str(left_out)
             shown.insert(1, f"({count} messages in between are left out, as the thread is long.)")
         authors = {message.get("user") for message in kept}
-        text = "\n".join([HEADING, *shown, *([notice] if notice else [])])
+        text = "\n".join([HEADING, *shown])
         return Unread(text, by_others=bool(authors - {event["user"], me}))
 
     async def _fetch(

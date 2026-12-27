@@ -8,7 +8,8 @@ _PEOPLE = """
     select person from sign_ins
     union select person from roles
     union select requested_by from schedules where ended_at is null and requested_by is not null
-    union select v.saved_by from custom_agents a join custom_agent_versions v on v.agent_id = a.id
+    union select coalesce(v.runs_as, v.saved_by)
+        from custom_agents a join custom_agent_versions v on v.agent_id = a.id
         where a.next_at is not null and a.removed_at is null
           and v.seq = (select max(seq) from custom_agent_versions where agent_id = a.id)
     union select n.owner from notes n where n.removed_at is null and exists (
@@ -39,7 +40,7 @@ async def end_all(pool: AsyncConnectionPool, person: str) -> None:
                 trouble = %s || ' may no longer use me, so it does not run by itself now. Someone '
                              || 'who may change it can save it again.'
             where a.next_at is not null and a.removed_at is null and %s = (
-                select saved_by from custom_agent_versions where agent_id = a.id
+                select coalesce(runs_as, saved_by) from custom_agent_versions where agent_id = a.id
                 order by seq desc limit 1)
             """,
             (person, person),
