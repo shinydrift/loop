@@ -566,8 +566,10 @@ make can get this too. The code runs in the `sandbox` part, which starts with th
   conversation. The container around it has no network either, no settings, no rights, a read-only
   disk, and none of loop's code. The worker talks to it through a socket in a folder they share, and
   nothing in loop can control Docker.
-- **Limits**: 30 seconds, 768 MB of memory and 64 processes for each, and 2 GB for all together. Two
-  run at once, and others wait.
+- **Limits**: 30 seconds, one processor, 1 GB of memory (768 MB for a single process) and 64
+  processes. Two pieces of code run at once, each in a container with these limits of its own, so
+  code that takes too much can only end itself. Others wait. For more at once, raise `replicas` in
+  [`compose.yaml`](compose.yaml).
 - **What comes back is not trusted.** The worker checks its size and form, keeps text files only, and
   saves them among the agent's files in that conversation.
 - **It needs no approval**, because it cannot change anything outside its conversation. There is
@@ -585,10 +587,10 @@ docker compose exec -T worker python /config/sandbox/attack.py
   in [`sandbox/Dockerfile`](sandbox/Dockerfile).
 - **On Ubuntu 24.04 and later**, first run `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`,
   or gVisor does not start. Docker Desktop on a Mac should not need it.
-- **On EKS**, run it next to the worker in the same pod, with a shared `emptyDir` for the socket, the
-  same limits, and [`seccomp.json`](sandbox/seccomp.json) as a `Localhost` profile. Nodes have to
-  allow user namespaces. The containers of a pod share a network, so there only gVisor keeps the
-  code off it. For code from strangers, put it in a pod of its own on nodes that run nothing else.
+- **On EKS**, run it next to the worker in the same pod, with a shared `emptyDir` for the sockets, one
+  container for each piece of code that may run at once, the same limits, and
+  [`seccomp.json`](sandbox/seccomp.json) as a `Localhost` profile. Nodes have to allow user
+  namespaces. The containers of a pod share a network, so there only gVisor keeps the code off it. For code from strangers, put it in a pod of its own on nodes that run nothing else.
   Nobody has tried this on EKS yet.
 
 ## What an agent knows

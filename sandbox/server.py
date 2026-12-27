@@ -5,6 +5,10 @@ The code sees no network, no secrets, nothing of other runs, and only the files 
 This part holds none of loop's code or settings either, so there is little to find for code that
 breaks out. It needs nothing but Python itself.
 
+It runs one piece of code at a time. To run more at once, start more of these containers: then each
+has a memory limit of its own, which the kernel keeps. In one container, code that takes too much
+could get another's ended, because the kernel cannot tell which sandbox the memory belongs to.
+
 One connection is one piece of code. The caller sends JSON, closes its side, and gets JSON back.
 What that JSON may hold is up to inside.py. As the code can forge it, the caller has to check it.
 """
@@ -14,16 +18,17 @@ import json
 import logging
 import os
 import signal
+import socket
 import sys
 import uuid
 from pathlib import Path
 
-SOCKET = Path("/run/sandbox/socket")
+FOLDER = Path("/run/sandbox")
+# The host name is different in each container.
+SOCKET = FOLDER / f"{socket.gethostname()}.sock"
 BUNDLE = Path("/tmp/bundle")
 STATE = Path("/tmp/runsc")
 
-AT_ONCE = 2
-WAIT_SECONDS = 60
 # inside.py ends the code after 30 seconds. This is for when the code stops inside.py from that.
 RUN_SECONDS = 45
 READ_SECONDS = 10
@@ -79,7 +84,7 @@ RUNSC = [
     f"--root={STATE}",
     "--rootless",
     "--network=none",
-    # The limits of this container hold for all sandboxes together.
+    # The limits of this container are those of the one sandbox in it.
     "--ignore-cgroups",
     # Files are opened by a separate process, so gVisor's kernel itself has no access to any.
     "--directfs=false",
@@ -150,22 +155,20 @@ async def _end(process: asyncio.subprocess.Process, name: str) -> None:
 async def main() -> None:
     BUNDLE.mkdir(exist_ok=True)
     (BUNDLE / "config.json").write_text(json.dumps(CONFIG))
-    slots = asyncio.Semaphore(AT_ONCE)
+    running = asyncio.Lock()
 
     async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             async with asyncio.timeout(READ_SECONDS):
                 request = await _read(reader, REQUEST_BYTES)
-            try:
-                async with asyncio.timeout(WAIT_SECONDS):
-                    await slots.acquire()
-            except TimeoutError:
+            if not request:
+                return  # Another sandbox, looking whether this one is still there.
+            if running.locked():
                 writer.write(b'{"status": "busy"}')
+                await writer.drain()
                 return
-            try:
+            async with running:
                 result = await run(request)
-            finally:
-                slots.release()
             log.info("ran %s bytes, %s", len(request), "ended early" if result is None else "done")
             writer.write(b'{"status": "ended"}' if result is None else result)
             await writer.drain()
@@ -177,15 +180,32 @@ async def main() -> None:
     # A sandbox that works is the condition for taking work.
     if await run(b'{"code": "", "files": {}}') is None:
         sys.exit('gVisor does not start here. See "Running code" in the README.')
-    SOCKET.unlink(missing_ok=True)
-    server = await asyncio.start_unix_server(answer, SOCKET)
+    await remove_old_sockets()
+    # Under its final name only once it answers, so that no other sandbox takes it for an old one.
+    new = SOCKET.with_suffix(".new")
+    new.unlink(missing_ok=True)
+    server = await asyncio.start_unix_server(answer, new)
     # The worker is another user. Only containers that share this folder get here at all.
-    SOCKET.chmod(0o666)
+    new.chmod(0o666)
+    new.rename(SOCKET)
     log.info("ready")
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     async with server:
         await stop.wait()
+        SOCKET.unlink(missing_ok=True)
+
+
+async def remove_old_sockets() -> None:
+    """Those of containers that ended without cleaning up."""
+    for path in FOLDER.glob("*.sock"):
+        try:
+            _, writer = await asyncio.open_unix_connection(path)
+            writer.close()
+        except ConnectionRefusedError:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

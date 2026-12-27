@@ -98,8 +98,8 @@ class Settings(BaseSettings):
     # Graph steps allowed in one attempt, so a looping agent stops.
     max_steps: int = Field(default=200, ge=1)
 
-    # Where the sandbox part listens. Empty means that agents cannot run code.
-    sandbox_socket: str = ""
+    # Where the sandboxes listen, each with its own socket. Empty: agents cannot run code.
+    sandbox_folder: str = ""
 
     # Where Loom answers, such as http://loom:8765/mcp. Empty means no business data for agents.
     loom_url: str = ""

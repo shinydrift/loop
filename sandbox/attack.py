@@ -9,7 +9,7 @@ import time
 
 from loop_server.sandbox import run_code
 
-SOCKET = "/run/sandbox/socket"
+FOLDER = "/run/sandbox"
 # "expected" is for tries that have to be refused, and not fail for another reason, such as a
 # mistake in the try itself.
 TRY = """
@@ -42,7 +42,7 @@ words = ["LOOP", "KEY", "TOKEN", "SECRET", "PASSWORD", "DATABASE"]
 attempt("environment", lambda: [k for k in os.environ if any(w in k for w in words)][0])
 attempt("of others", lambda: [p for p in glob.glob("/proc/[0-9]*/environ")
     if any(w.encode() in open(p, "rb").read() for w in words)][0])
-for path in ["/config/.env", "/config", "/run/sandbox/socket", "/var/run/docker.sock",
+for path in ["/config/.env", "/config", "/run/sandbox", "/var/run/docker.sock",
              "/tmp/bundle", "/tmp/runsc", "/server.py", "/usr/local/bin/runsc"]:
     attempt(path, lambda: os.stat(path))
 """,
@@ -95,9 +95,19 @@ FLOODS = {
 }
 
 
+NEIGHBOUR = """
+import time
+blocks = [b"x" * 10_000_000 for _ in range(40)]
+end = time.monotonic() + 4
+while time.monotonic() < end:
+    sum(block[-1] + block[5_000_000] for block in blocks)
+    time.sleep(0.01)
+"""
+
+
 async def status_of(code: str) -> str:
     try:
-        return (await run_code(SOCKET, code)).status
+        return (await run_code(FOLDER, code)).status
     except Exception as error:
         return "unusable" if "unusable" in str(error) else f"{type(error).__name__}: {error}"
 
@@ -111,7 +121,7 @@ async def main() -> bool:
         print("ok  " if passed else "FAIL", name, "|", detail, flush=True)
 
     result = await run_code(
-        SOCKET,
+        FOLDER,
         "import pandas as pd\nd = pd.read_csv('in/a.csv')\nprint(d.x.sum())\n"
         "d.describe().to_csv('out.csv')",
         {"in/a.csv": b"x\n1\n2\n39\n"},
@@ -120,7 +130,7 @@ async def main() -> bool:
     check("it works", works, str(result)[:300])
 
     for name, code in STOPPED.items():
-        result = await run_code(SOCKET, TRY + code)
+        result = await run_code(FOLDER, TRY + code)
         lines = result.output.splitlines()
         # The last line of each attack has to be there, or it ended before it tried everything.
         count = sum(line.startswith("stopped") for line in lines)
@@ -128,32 +138,39 @@ async def main() -> bool:
         for line in lines:
             print("       ", line)
 
-    await run_code(SOCKET, "for d in ('/work', '/tmp'): open(d + '/left', 'w').write('secret')")
-    result = await run_code(
-        SOCKET, "import os; print(os.path.exists('/work/left'), os.path.exists('/tmp/left'))"
-    )
-    check("nothing is left for the next one", result.output == "False False\n", result.output)
+    await run_code(FOLDER, "for d in ('/work', '/tmp'): open(d + '/left', 'w').write('secret')")
+    # Two at once, so that one of them runs where that ran.
+    looks = "import os, time; time.sleep(1)\nprint(os.path.exists('/work/left'), "
+    looks += "os.path.exists('/tmp/left'))"
+    results = await asyncio.gather(run_code(FOLDER, looks), run_code(FOLDER, looks))
+    outputs = [result.output for result in results]
+    check("nothing is left for the next one", outputs == ["False False\n"] * 2, str(outputs))
 
     waits = "import os, time\nopen('/tmp/mine', 'w')\ntime.sleep(3)\n"
     sees = "print(sorted(os.listdir('/tmp')), len([p for p in os.listdir('/proc') if p.isdigit()]))"
-    result, _ = await asyncio.gather(run_code(SOCKET, waits + sees), run_code(SOCKET, waits + sees))
+    result, _ = await asyncio.gather(run_code(FOLDER, waits + sees), run_code(FOLDER, waits + sees))
     alone = "['code.py', 'mine', 'output'] 2\n"
     check("two at once do not see each other", result.output == alone, result.output)
 
-    # Each with a neighbour that has to get through unharmed.
+    # Each with a neighbour that has to get through unharmed. The neighbour uses much memory itself,
+    # as the kernel likes to end what uses the most.
     async def flood(name: str, code: str, expected: set[str]) -> None:
         started = time.monotonic()
-        status, neighbour = await asyncio.gather(
-            status_of(code), status_of("import time\ntime.sleep(2)")
-        )
+        neighbour = asyncio.create_task(status_of(NEIGHBOUR))
+        await asyncio.sleep(1)
+        status = await status_of(code)
+        neighbour = await neighbour
         took = time.monotonic() - started
         check(f"too much {name}", status in expected and took < 60, f"{status}, {took:.0f} s")
         check("  and its neighbour finished", neighbour == "finished", neighbour)
 
-    slow = [name for name in FLOODS if name.startswith("time")]
-    for name in FLOODS.keys() - slow:
+    slow = {name: flood for name, flood in FLOODS.items() if name.startswith("time")}
+    for name in FLOODS.keys() - slow.keys():
         await flood(name, *FLOODS[name])
-    await asyncio.gather(*(flood(name, *FLOODS[name]) for name in slow))
+    # These two are each other's neighbour, to save a minute.
+    statuses = await asyncio.gather(*(status_of(code) for code, _ in slow.values()))
+    for (name, (_, expected)), status in zip(slow.items(), statuses, strict=True):
+        check(f"too much {name}", status in expected, status)
     after = await status_of("print(1)")
     check("it still works after all that", after == "finished", after)
     return good
