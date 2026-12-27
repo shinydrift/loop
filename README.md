@@ -205,8 +205,12 @@ new conversations.
   go on with that conversation, and in one where others wrote it cannot use it. After text from
   documents, or an answer from an agent that someone else saved, loop asks before it changes your
   notes or schedules, and its answers keep no links except to GitHub.
-- **It costs two more model calls by loop**, one to ask and one to answer, on top of what the agent
-  itself needs. The limit for one run covers all of it. Talking to the agent directly saves them.
+- **You get its answer word for word** when that is all you need. loop decides this when it asks, and
+  writes the answer itself when it has to add something, when it asked several agents at once, or when
+  the agent says that it could not answer all of it.
+- **It costs one more model call by loop**, to ask, or two if loop writes the answer, on top of what
+  the agent itself needs. The limit for one run covers all of it. Talking to the agent directly saves
+  them.
 - **Agents cannot ask each other**, and loop asks at most five times for one message. "stop" ends the
   agent too.
 - loop is told only the names, tools and skills of the agents, as their instructions are what other people

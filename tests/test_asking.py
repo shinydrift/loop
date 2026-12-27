@@ -385,3 +385,85 @@ async def test_an_answer_that_is_there_before_the_wait_is_not_missed(queue, hand
     await queue.stop(asked.id)
     await queue.wait(await queue.get(run.id))
     assert (await queue.get(run.id)).status == "queued"
+
+
+FULL = "**Done**\n- The API is live\n\n**Next**\n- Finish the late tests"
+
+
+class Says(ScriptedModel):
+    """Answers with this text."""
+
+    text: str
+    seen: list[str] = []
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.seen.append("\n".join(message.text for message in messages))
+        result = super()._generate(messages, stop, run_manager, **kwargs)
+        usage = result.generations[0].message.usage_metadata
+        said = AIMessage(self.text, usage_metadata=usage)
+        return ChatResult(generations=[ChatGeneration(message=said)])
+
+
+def passing(**options):
+    return Teller(steps=["ask_agent"], args={**QUESTION, "pass_on": True}, seen=[], **options)
+
+
+async def test_a_full_answer_is_passed_on_word_for_word(
+    queue,
+    one_at_a_time,
+    slack,  # noqa: F811
+    handbook,  # noqa: F811
+):
+    model, its_model = passing(), Says(text=FULL, seen=[])
+    async with serving(make_worker(queue, one_at_a_time, model, its_model)):
+        await slack.event("UBOB", "status?", "D1", ts="5.0")
+        assert await slack.said("D1") == [FULL]
+        # One call to ask, and none to answer.
+        assert len(model.seen) == 1
+        assert "begin with the words NOT ANSWERED" in its_model.seen[0]
+        # The next message finds the answer in the conversation, once.
+        model.steps = []
+        await slack.event("UBOB", "what is next?", "D1", ts="6.0", thread_ts="5.0")
+        await slack.said("D1", 2)
+    assert len(model.seen) == 2 and model.seen[1].count(FULL) == 1
+    # Bob did not write the agent, so its words still count as others' text.
+    [asked] = await asked_runs(queue)
+    asking = await queue.get(asked["asked_by"])
+    assert asking.outside_text and asking.output == FULL
+
+
+@pytest.mark.parametrize("said", ["NOT ANSWERED: no owner is named", "**NOT ANSWERED**\nno owner"])
+async def test_loop_goes_on_when_the_agent_could_not_answer(
+    queue,
+    settings,
+    handbook,  # noqa: F811
+    said,
+):
+    model = passing()
+    async with serving(make_worker(queue, settings, model, Says(text=said, seen=[]))):
+        [run] = await finish(queue, await queue.enqueue("x", requested_by=ALICE))
+    assert len(model.seen) == 2
+    assert run.output.startswith("It could not answer all of it. no owner")
+
+
+async def test_a_failure_is_never_passed_on(queue, settings, handbook):  # noqa: F811
+    class Broken(ScriptedModel):
+        def _generate(self, *args, **kwargs):
+            raise ValueError("secret detail")
+
+    settings = settings.model_copy(update={"max_attempts": 1})
+    model = passing()
+    async with serving(make_worker(queue, settings, model, Broken())):
+        [run] = await finish(queue, await queue.enqueue("x", requested_by=ALICE))
+    assert len(model.seen) == 2 and run.output == "It could not answer. Something went wrong."
+
+
+async def test_of_several_answers_none_replaces_the_others(
+    queue,
+    settings,
+    handbook,  # noqa: F811
+):
+    model = Teller(steps=[["ask_agent"] * 2], args={**QUESTION, "pass_on": True}, seen=[])
+    async with serving(make_worker(queue, settings, model, Says(text=FULL, seen=[]))):
+        await finish(queue, await queue.enqueue("x", requested_by=ALICE))
+    assert len(model.seen) == 2 and model.seen[1].count(FULL) == 2

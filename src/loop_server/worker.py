@@ -15,7 +15,7 @@ from psycopg import AsyncConnection
 
 from loop_server import pulls
 from loop_server.agents import Built
-from loop_server.asking import whom_to_ask
+from loop_server.asking import ASKED, whom_to_ask
 from loop_server.config import Settings
 from loop_server.conversations import Conversations, Part
 from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
@@ -209,6 +209,8 @@ class Worker:
                 # Its answer goes to the assistant, which can do more than this agent.
                 async with self.queue.pool.connection() as conn:
                     await note_outside_text(conn, run.id)
+            if run.asked_by:
+                knows += ASKED
         else:
             # A run whose agent is missing fails. It must not reach the general one, which has
             # more tools.
