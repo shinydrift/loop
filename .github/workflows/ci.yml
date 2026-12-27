@@ -52,6 +52,14 @@ jobs:
       - run: |
           for _ in $(seq 40); do docker compose logs sandbox | grep ready && break; sleep 1; done
           docker compose exec -T worker python /config/sandbox/attack.py
+      # The worker finds the skills, and cannot change them.
+      - run: |
+          docker compose exec -T worker python -c "
+          from loop_server.config import Settings
+          from loop_server.skills import make_skills
+          print(make_skills(Settings()).as_text(['status-update']))" | tee /tmp/skills
+          grep "status-update: How to write" /tmp/skills
+          if docker compose exec -T worker touch /skills/new; then exit 1; fi
       # Loom accepts loop's token, and its tools are the ones that agents are told about.
       - run: |
           for _ in $(seq 40); do docker compose logs loom | grep listening && break; sleep 1; done

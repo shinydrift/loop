@@ -25,6 +25,7 @@ from loop_server.memory import Memory, owner_of
 from loop_server.retention import delete_old
 from loop_server.schedules import Schedules
 from loop_server.services import OthersAccess, check_private
+from loop_server.skills import make_skills
 
 log = logging.getLogger(__name__)
 
@@ -122,6 +123,7 @@ class Worker:
         self.price = settings.price()
         self.schedules = Schedules(queue.pool)
         self.custom = CustomAgents(queue.pool)
+        self.skills = make_skills(settings)
         self.memory = Memory(queue.pool)
         self.conversations = Conversations(queue.pool)
         self._tidied_at = float("-inf")
@@ -213,6 +215,8 @@ class Worker:
             agent = self.agents.get(run.agent)
             if run.agent == "assistant" and self.build_custom:
                 knows = await whom_to_ask(self.custom)
+                if self.skills:
+                    knows += self.skills.as_text(self.settings.assistant_skills)
         # Notes are private to a person. A pull request could talk its agent into repeating them,
         # and so could the instructions that someone else wrote for one.
         strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)

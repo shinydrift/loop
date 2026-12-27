@@ -1,6 +1,7 @@
 """Every agent of the server, each with its own instructions and tools."""
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from langchain_core.language_models import BaseChatModel
@@ -18,6 +19,7 @@ from loop_server import (
     pulls,
     sandbox,
     services,
+    skills,
 )
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.custom import CustomAgents
@@ -26,6 +28,7 @@ from loop_server.documents import Documents
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
 from loop_server.signin import SignIns
+from loop_server.skills import Skills
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +47,8 @@ def build_agents(
     business: Loom | None = None,
     known: Knowledge | None = None,
     written: Documents | None = None,
+    shared: Skills | None = None,
+    assistant_skills: Sequence[str] = (),
 ) -> dict[str, CompiledStateGraph]:
     saver = AsyncPostgresSaver(queue.pool)
     email_tools = email.email_tools(queue)
@@ -65,15 +70,21 @@ def build_agents(
         instructions += knowledge.ABOUT
     if written:
         instructions += documents.ABOUT
+    opening = []
+    if shared:
+        instructions += skills.ABOUT
+        if assistant_skills:
+            instructions += skills.INSTRUCTIONS
+            opening = [skills.open_tool(shared, assistant_skills)]
     agents = {
         "assistant": build_agent(
             model,
             saver,
             queue,
-            [*make_tools(queue.pool), *code, *github],
+            [*make_tools(queue.pool, shared), *opening, *code, *github],
             {**ACCESS, **services.ACCESS} if github else ACCESS,
             instructions,
-            refusal=CustomAgents(queue.pool).refusal,
+            refusal=CustomAgents(queue.pool, shared).refusal,
         ),
         email.AGENT: build_agent(
             model, saver, queue, email_tools, email.ACCESS, email.INSTRUCTIONS
@@ -97,7 +108,7 @@ class Built:
     graph: CompiledStateGraph
     # Whether that person approved everything it goes by.
     is_own: bool = False
-    # What it knows, to be put after the message.
+    # What it knows and its skills, to be put after the message.
     knows: str = ""
 
 
@@ -113,6 +124,7 @@ class CustomBuilder:
         business: Loom | None = None,
         known: Knowledge | None = None,
         written: Documents | None = None,
+        shared: Skills | None = None,
     ) -> None:
         self.model = model
         self.queue = queue
@@ -125,6 +137,7 @@ class CustomBuilder:
         self.tools["loom_changes"] = edits.edit_tools(self.edits) if self.edits else []
         self.tools["documents"] = documents.document_tools(queue.pool, written) if written else []
         self.known = known
+        self.shared = shared
         self.changes = Changes(queue.pool, known) if known else None
         self.tools["knowledge"] = knowledge.knowledge_tools(self.changes) if self.changes else []
 
@@ -164,6 +177,10 @@ class CustomBuilder:
             others = [entry.added_at for entry in entries if entry.added_by != person]
             is_own, knows = is_own and not others, knowledge.as_text(entries)
             trusted = await self.agents.trusted_with(key, person, max(others, default=None))
+        if self.shared and agent.skills:
+            instructions += skills.INSTRUCTIONS
+            tools.append(skills.open_tool(self.shared, agent.skills))
+            knows += self.shared.as_text(agent.skills)
         graph = build_agent(
             self.model,
             AsyncPostgresSaver(self.queue.pool),
