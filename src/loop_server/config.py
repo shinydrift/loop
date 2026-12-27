@@ -112,6 +112,11 @@ class Settings(BaseSettings):
     # The tools that agents may use, from "loop-server loom-tools".
     loom_tools: Path = Path("loom/tools.json")
 
+    # The folder of skills that agents can share. Agents have none if it is not there.
+    skills_path: Path = Path("skills")
+    # The skills of the assistant itself, by name, with commas between them.
+    assistant_skills: Annotated[list[str], NoDecode] = []
+
     # For people's own sign-ins. The key encrypts them. To change it, put the new key in front of
     # the old one, with a comma between them.
     encryption_key: SecretStr = SecretStr("")
@@ -129,6 +134,12 @@ class Settings(BaseSettings):
     @property
     def is_local(self) -> bool:
         return urlsplit(self.public_url).hostname in LOCAL_HOSTS
+
+    @field_validator("assistant_skills", mode="before")
+    @classmethod
+    def split_skills(cls, value: Any) -> list[str]:
+        names = value.split(",") if isinstance(value, str) else value
+        return list(dict.fromkeys(name.strip() for name in names if name.strip()))
 
     @field_validator("keep_days")
     @classmethod

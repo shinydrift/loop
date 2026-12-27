@@ -11,13 +11,14 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server import asking, custom, sandbox
+from loop_server import asking, custom, sandbox, skills
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
 from loop_server.guard import Access, Preview, Refusal, ToolGuard, model_retries
 from loop_server.memory import Memory, person_tools
 from loop_server.schedules import Schedules, schedule_tools
+from loop_server.skills import Skills
 
 INSTRUCTIONS = """You are a persistent assistant. Do the work you are asked to do and
 reply with the result first, briefly. If you could not do something, say so plainly.
@@ -63,8 +64,8 @@ def current_time(timezone: str = "UTC") -> str:
         return f"Unknown timezone: {timezone}"
 
 
-def make_tools(pool: AsyncConnectionPool) -> list[BaseTool]:
-    agents = custom.CustomAgents(pool)
+def make_tools(pool: AsyncConnectionPool, shared: Skills | None = None) -> list[BaseTool]:
+    agents = custom.CustomAgents(pool, shared)
     return [
         current_time,
         *schedule_tools(Schedules(pool)),
@@ -72,6 +73,7 @@ def make_tools(pool: AsyncConnectionPool) -> list[BaseTool]:
         *conversation_tools(Conversations(pool)),
         *custom.custom_agent_tools(agents),
         *asking.asking_tools(RunQueue(pool), agents),
+        *([skills.list_tool(shared)] if shared else []),
     ]
 
 
@@ -98,6 +100,7 @@ ACCESS: dict[str, Access] = {
     **custom.ACCESS,
     **asking.ACCESS,
     **sandbox.ACCESS,
+    **skills.ACCESS,
     **FILE_ACCESS,
 }
 

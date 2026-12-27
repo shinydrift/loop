@@ -975,6 +975,7 @@ def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any]) -> str:
         return f"{existing.name}, made by {existing.owner}. It will be gone for everyone."
     now = {
         "tools": sorted(existing.tools),
+        "skills": sorted(existing.skills),
         "cron": existing.cron,
         "timezone": existing.timezone,
         "watch_repositories": existing.watches,
@@ -982,7 +983,7 @@ def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any]) -> str:
     changes = []
     for name, old in now.items():
         new = args.get(name) or ("UTC" if name == "timezone" else [] if name != "cron" else None)
-        new = sorted(new) if name == "tools" else new
+        new = sorted(new) if name in ("tools", "skills") else new
         if new != old:
             changes.append(f"{label(name)}: {value(old)} → {value(new)}")
     old, new = existing.instructions.splitlines(), str(args.get("instructions", "")).splitlines()

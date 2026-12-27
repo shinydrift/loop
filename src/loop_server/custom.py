@@ -27,10 +27,12 @@ from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
 from loop_server.services import CHANGE_PREFIX, service_of
+from loop_server.skills import Skills
 
 PREFIX = "custom:"
 MAX_PER_PERSON = 20
 MAX_WATCHED = 10
+MAX_SKILLS = 10
 # Names that would be mistaken for something else at the start of a message.
 RESERVED = {"stop", "loop", "assistant", "http", "https", "from", "note", "todo"}
 
@@ -92,6 +94,7 @@ class Definition(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,29}$")
     instructions: str = Field(max_length=8_000)
     tools: list[str] = []
+    skills: list[str] = Field(default=[], max_length=MAX_SKILLS)
     cron: str | None = None
     timezone: str = "UTC"
     watch_repositories: list[str] = Field(default=[], max_length=MAX_WATCHED)
@@ -107,9 +110,11 @@ class Definition(BaseModel):
 
     @model_validator(mode="after")
     def fits_together(self) -> "Definition":
-        if self.watch_repositories and (self.tools or self.cron):
+        if self.watch_repositories and (self.tools or self.skills or self.cron):
             # Strangers write pull requests, so what reads them must not be able to do anything.
-            raise ValueError("An agent that watches repositories gets no tools and no schedule.")
+            raise ValueError(
+                "An agent that watches repositories gets no tools, no skills and no schedule."
+            )
         if not self.watch_repositories and not self.instructions.strip():
             raise ValueError("The instructions are empty. Say what the agent should do.")
         return self
@@ -143,6 +148,7 @@ class CustomAgent:
     timezone: str
     saved_by: str
     watches: list[str]
+    skills: list[str]
     trouble: str | None
 
     @property
@@ -164,12 +170,15 @@ class CustomAgent:
         if self.trouble:
             lines.append(f"Not working: {self.trouble}")
         lines.append(f"Tools: {', '.join(self.tools) or 'none'}")
+        if self.skills:
+            lines.append(f"Skills: {', '.join(self.skills)}")
         return "\n".join(lines)
 
 
 _SELECT = """
     select a.id, a.name, a.owner, a.next_at, a.channel, v.id as version, v.instructions, v.tools,
-           v.cron, v.timezone, v.saved_by, v.watches, a.trouble
+           v.cron, v.timezone, v.saved_by, v.watches, v.skills,
+           a.trouble
     from custom_agents a join custom_agent_versions v on v.agent_id = a.id
     where a.removed_at is null
 """
@@ -177,8 +186,10 @@ _NEWEST = " and v.seq = (select max(seq) from custom_agent_versions where agent_
 
 
 class CustomAgents:
-    def __init__(self, pool: AsyncConnectionPool) -> None:
+    def __init__(self, pool: AsyncConnectionPool, skills: Skills | None = None) -> None:
+        """skills: those that agents can be given. Only needed to save an agent that has some."""
         self.pool = pool
+        self.skills = skills
         self.roles = Roles(pool)
 
     async def all(self) -> list[CustomAgent]:
@@ -270,6 +281,8 @@ class CustomAgents:
             raise Refused("That name is taken. Choose another one.")
         if unknown := set(definition.tools) - set(TOOLS):
             raise Refused(f"No such tool: {', '.join(sorted(unknown))}. There are: {_tool_list()}")
+        for name in definition.skills:
+            self._check_skill(name)
         if existing is None and await self._count(person) >= MAX_PER_PERSON:
             raise Refused(f"One person can have {MAX_PER_PERSON} agents.")
         try:
@@ -288,6 +301,13 @@ class CustomAgents:
                 'They have to send "connect github" first.'
             )
         return person, definition, existing, channel
+
+    def _check_skill(self, name: str) -> None:
+        there = self.skills.names() if self.skills else []
+        if name not in there:
+            raise Refused(f"No such skill: {name}. There are: {', '.join(there) or 'none'}.")
+        if problem := self.skills.problem(name):
+            raise Refused(f"The skill {name} cannot be used: {problem}")
 
     async def _asked_by(self, run_id: UUID) -> tuple[str, str | None]:
         # From the run itself, so that nothing in a message can claim to be someone else.
@@ -346,8 +366,8 @@ class CustomAgents:
                     )
                 await conn.execute(
                     "insert into custom_agent_versions "
-                    "(id, agent_id, instructions, tools, cron, timezone, saved_by, watches) "
-                    "values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    "(id, agent_id, instructions, tools, cron, timezone, saved_by, watches, "
+                    "skills) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         uuid4(),
                         agent_id,
@@ -357,6 +377,7 @@ class CustomAgents:
                         new.timezone,
                         person,
                         new.watch_repositories,
+                        sorted(set(new.skills)),
                     ),
                 )
         except UniqueViolation:
@@ -445,7 +466,7 @@ def addressed(text: str) -> tuple[str, str] | None:
 def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
     @tool
     async def list_agents() -> str:
-        """List the agents people here have made, with their schedules and tools."""
+        """List the agents people here have made, with their schedules, tools and skills."""
         return "\n\n".join(agent.describe() for agent in await agents.all()) or "There are none."
 
     @tool
@@ -463,6 +484,7 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         instructions: str,
         runtime: ToolRuntime,
         tools: list[str] | None = None,
+        skills: list[str] | None = None,
         cron: str | None = None,
         timezone: str = "UTC",
         watch_repositories: list[str] | None = None,
@@ -476,13 +498,15 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             tools: Any of "current_time", "remember", "forget", "run_python" (calculate and work on
                 data) and "github" (read code, issues and pull requests, with the access of whoever
                 uses it). Leave out what it does not need.
+            skills: Names from list_skills, for instructions that it shares with other agents. If
+                you change an agent, name those it keeps.
             cron: To run it by itself: a five-field cron expression, at most once an hour. Its
                 answers are posted in this Slack channel.
             timezone: IANA timezone the cron expression is in, such as Asia/Kolkata.
             watch_repositories: To have each new pull request in these GitHub repositories
                 ("owner/name") summarised in this Slack channel. How to do that is built in, so
                 instructions then only holds wishes that go beyond it, or is empty. Such an agent
-                gets no tools and no cron.
+                gets no tools, no skills and no cron.
         """
         args = {
             "name": name,
@@ -491,6 +515,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             "cron": cron,
             "timezone": timezone,
         }
+        if skills:
+            args["skills"] = skills
         if watch_repositories:
             args["watch_repositories"] = watch_repositories
         try:

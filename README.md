@@ -169,7 +169,8 @@ instructions, shows exactly what it will save, and saves it after you press Appr
   summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, running Python code, reading GitHub,
   looking up [business data](#business-data), searching [documents](#documents), and keeping
-  [knowledge](#what-an-agent-knows). None can make or change agents.
+  [knowledge](#what-an-agent-knows). None can make or change agents. Several agents can share
+  [skills](#skills).
 
 | Role | What it adds |
 |---|---|
@@ -208,8 +209,47 @@ new conversations.
   itself needs. The limit for one run covers all of it. Talking to the agent directly saves them.
 - **Agents cannot ask each other**, and loop asks at most five times for one message. "stop" ends the
   agent too.
-- loop is told only the names and tools of the agents, as their instructions are what other people
+- loop is told only the names, tools and skills of the agents, as their instructions are what other people
   wrote.
+
+## Skills
+
+A skill is a text that tells agents how to do one kind of work, such as how your team writes a status
+update. You write it once, and any number of agents can share it.
+
+1. Make a folder in [`skills`](skills) with the skill's name, and a file called `SKILL.md` in it. There
+   is an example to start from, [`status-update`](skills/status-update/SKILL.md):
+
+   ```markdown
+   ---
+   name: status-update
+   description: How to write a status update for the team. Use it for weekly updates and summaries.
+   ---
+
+   Begin with one sentence that says how things stand.
+   ```
+2. Ask loop: "Give my agents standup and projects the skill status-update". It shows each change, and
+   makes it after you press Approve. "Which skills are there?" lists them, and also says what is wrong
+   with one that cannot be used.
+3. To give a skill to loop itself, set `LOOP_ASSISTANT_SKILLS=status-update` in `.env`, with commas
+   between several.
+
+- **An agent opens a skill only when the work calls for it.** With each message it is told just the
+  names and descriptions, so the description has to say when to use the skill. It costs little until
+  it is opened.
+- **A change to a skill counts for all its agents from the next message on**, without a restart and
+  without asking anyone again. So let only people you trust change the folder, and read a skill that
+  you got from elsewhere before you put it there.
+- **A skill gives no tools and no access**, whatever its header says. An agent that needs Python for it
+  has to have run_python as well.
+- **Other text files in the folder come along**, such as templates and Python scripts. Scripts run in
+  the [sandbox](#running-code), with its limits: no internet, nothing to install, no shell. Skills made
+  for other products may need those, and then do not work here.
+- An agent can have up to 10 skills, and a `SKILL.md` up to 40,000 characters. Everyone who can talk to
+  loop can read all skills.
+- **Agents that read email or watch pull requests get none**, as strangers write what they read.
+- To keep the skills somewhere else, set `LOOP_SKILLS_FOLDER` to the full path of that folder and run
+  `docker compose up -d worker`.
 
 ## Your own GitHub access
 
@@ -652,7 +692,8 @@ settings are environment variables.
 | `loop-server email` | A background service, one copy |
 | `loop-server github` | A background service, one copy |
 
-The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
+The images hold no [skills](#skills). Mount their folder into the worker and set `LOOP_SKILLS_PATH` to
+where it is. The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
 data](#business-data), and [what an agent knows](#what-an-agent-knows), which needs a disk that stays
 and only one copy. For [documents](#documents), mount the folder at `/files`. loop's messages to Loom are not encrypted, so run it in the worker's pod, or
 put https in front of it.

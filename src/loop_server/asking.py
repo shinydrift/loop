@@ -28,12 +28,17 @@ SENDER = re.compile(r"From [^\n]*, timezone [^\n]*\):\n")
 async def whom_to_ask(agents: CustomAgents) -> str:
     """What the assistant is told with each message, or nothing.
 
-    Only names and tools. The instructions are what other people wrote, and could be meant to steer
-    whoever reads them.
+    Only names, tools and skills. The instructions are what other people wrote, and could be meant
+    to steer whoever reads them.
     """
     found = [agent for agent in await agents.all() if can_be_asked(agent)]
-    lines = [f"- {agent.name} ({', '.join(agent.tools) or 'no tools'})" for agent in found]
+    lines = [f"- {agent.name} ({_has(agent)})" for agent in found]
     return "\n\nAgents you can ask, with their tools:\n" + "\n".join(lines) if lines else ""
+
+
+def _has(agent: CustomAgent) -> str:
+    skills = f"; skills: {', '.join(agent.skills)}" if agent.skills else ""
+    return (", ".join(agent.tools) or "no tools") + skills
 
 
 def can_be_asked(agent: CustomAgent) -> bool:

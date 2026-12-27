@@ -36,6 +36,7 @@ from loop_server.models import make_model
 from loop_server.people import as_person
 from loop_server.roles import ROLES, Role, Roles
 from loop_server.signin import GMAIL, make_sign_ins
+from loop_server.skills import make_skills
 from loop_server.slack import run_slack
 from loop_server.worker import Worker
 
@@ -54,10 +55,10 @@ async def run_worker(settings: Settings) -> None:
         model = make_model(settings)
         sign_ins, loom = make_sign_ins(pool, settings), make_loom(settings)
         known, written = make_knowledge(settings), make_documents(settings)
-        agents = build_agents(model, queue, sign_ins, settings.sandbox_socket, loom, known, written)
-        custom = CustomBuilder(
-            model, queue, sign_ins, settings.sandbox_socket, loom, known, written
-        )
+        shared = make_skills(settings)
+        parts = (sign_ins, settings.sandbox_socket, loom, known, written, shared)
+        agents = build_agents(model, queue, *parts, settings.assistant_skills)
+        custom = CustomBuilder(model, queue, *parts)
         await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)
 
 

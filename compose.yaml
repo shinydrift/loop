@@ -49,13 +49,18 @@ services:
       LOOP_SANDBOX_SOCKET: /run/sandbox/socket
       LOOP_LOOM_KEY_FILE: /run/loom-key/private.pem
       LOOP_LOOM_TOOLS: /config/loom/tools.json
+      LOOP_SKILLS_PATH: /skills
     depends_on:
       migrate:
         condition: service_completed_successfully
       # Only for the order. Without the sandbox, everything but running code still works.
       sandbox:
         condition: service_started
-    volumes: [".:/config:ro", "sandbox:/run/sandbox:ro", "loom-key:/run/loom-key:ro"]
+    volumes:
+      - ".:/config:ro"
+      - "sandbox:/run/sandbox:ro"
+      - "loom-key:/run/loom-key:ro"
+      - "${LOOP_SKILLS_FOLDER:-./skills}:/skills:ro"
     networks: [default, loom]
 
   # Runs the code that agents write. It is cut off from everything: no network, no settings and no
