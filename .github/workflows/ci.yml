@@ -57,8 +57,8 @@ jobs:
           docker compose exec -T worker python -c "
           from loop_server.config import Settings
           from loop_server.skills import make_skills
-          print(make_skills(Settings()).as_text(['status-update']))" | tee skills
-          grep "status-update: How to write" skills
+          print(make_skills(Settings()).as_text(['status-update']))" | tee /tmp/skills
+          grep "status-update: How to write" /tmp/skills
           if docker compose exec -T worker touch /skills/new; then exit 1; fi
       # Loom accepts loop's token, and its tools are the ones that agents are told about.
       - run: |
