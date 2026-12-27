@@ -27,7 +27,7 @@ ACCESS = {"ask_agent": Access.ALLOW}
 PASSED_ON = "passed_on"
 
 # The errors that are written for people. Others can hold internal details.
-TOLD = ("SpendCapReached", "AgentRemoved")
+TOLD = ("SpendCapReached", "AgentRemoved", "NotTheirPlan", "PlanProblem", "RelayAway")
 
 # As slack.sender_line writes it. It has the timezone, which the agent may need.
 SENDER = re.compile(r"From [^\n]*, timezone [^\n]*\):\n")

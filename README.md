@@ -92,6 +92,49 @@ Set `LOOP_MODEL` in `.env`, and the key of its provider. The server switches by 
   messages but not the earlier model's private reasoning.
 - One model serves everything: Slack, the API, email and pull request summaries.
 
+### Your own Claude plan
+
+If you are the only person who uses loop, it can answer through the Claude Code that you signed in to
+on your Mac, within the limits of your Claude plan instead of with paid API credits. A small script
+on the Mac, [`claude_relay.py`](relay/claude_relay.py), starts Claude Code for each answer.
+
+1. Sign in: run `claude`, then `/login`, and choose your Claude account, not the Console.
+2. In your account's usage settings on claude.ai, turn off usage credits, also called extra usage.
+   They cost money once the plan is used up.
+3. Set these in `.env`, but leave `LOOP_MODEL` as it is for now:
+
+   ```bash
+   LOOP_CLAUDE_PERSON=<your email address in Slack>
+   LOOP_CLAUDE_RELAY_KEY=<the output of: openssl rand -hex 32>
+   ```
+4. Start the relay, and leave its window open: `python3 relay/claude_relay.py`
+5. In `.env`, set `LOOP_MODEL=claude_plan:claude-sonnet-5-6`, or `claude_plan:claude-opus-5-6`, which
+   uses up the plan faster. To go back, put the earlier model there.
+
+- **It works for you alone.** loop refuses to use the plan for messages, schedules and agents of anyone
+  but `LOOP_CLAUDE_PERSON`, for work that emails and new pull requests start, and for
+  requests with `LOOP_API_KEY`, which names nobody. Use a key from `LOOP_API_KEYS` instead.
+- **Why:** Anthropic [lets you](https://code.claude.com/docs/en/legal-and-compliance) sign in to
+  Claude Code with your own plan, and [counts](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+  what scripts do with it towards the plan. It does not let developers serve others through a plan,
+  asks those who build products to use an API key, and expects ordinary, individual use. It does not
+  say where a personal assistant like this falls, and can act without notice. For a second person, or
+  for customers, use a key.
+- **Your sign-in stays with Claude Code.** The relay does not read it, and refuses to work with an API
+  key, which would cost credits.
+- **loop's own rules stay in charge.** Claude Code gets none of its own tools, settings, hooks or
+  memory. It can only ask for loop's tools, and loop then blocks, asks you, or runs them as always.
+- **When the plan is used up**, loop says so and does not try again by itself. Your other use of Claude
+  counts towards the same limits. If usage credits are on, the relay stops after the first answer
+  that used them.
+- **The spend caps still count**, with what the API would have cost. So `loop-server usage` shows more
+  than you pay.
+- Claude gets the conversation as text, not in the API's own form, so it may do a little worse than
+  with a key. [Scoring](#check-a-change) does not run on a plan.
+- Stopping a run does not stop an answer that Claude Code has begun.
+- The relay listens only on the Mac itself. `host.docker.internal`, where loop looks for it, works in
+  Docker Desktop. Set `LOOP_CLAUDE_RELAY_URL` if yours is somewhere else.
+
 ## Connect Slack
 
 1. At [api.slack.com/apps](https://api.slack.com/apps), create an app from a manifest and paste
@@ -724,7 +767,7 @@ computer, all parts read the same `.env`.
 |---|---|
 | `LOOP_DATABASE_URL`, with a password of your own | all |
 | `LOOP_API_KEY`, `LOOP_API_KEYS` | api |
-| The key of the model provider | worker |
+| The key of the model provider, or `LOOP_CLAUDE_RELAY_KEY` | worker |
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
 | `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, and api for connecting Gmail |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |

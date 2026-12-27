@@ -215,8 +215,14 @@ class SpendCapReached(Exception):
     pass
 
 
+class NotTheirPlan(Exception):
+    """The model runs on one person's own Claude plan, and this run is not theirs."""
+
+
 class SpendMeter(AsyncCallbackHandler):
     """Records what each model call costs or why it failed, and refuses new calls at a cap.
+
+    It also keeps everyone else off a model that runs on one person's own plan.
 
     It listens to the model itself, so it also counts calls the harness makes on its own,
     such as summaries.
@@ -233,6 +239,12 @@ class SpendMeter(AsyncCallbackHandler):
         self.began: dict[UUID, float] = {}
 
     async def on_chat_model_start(self, serialized, messages, *, run_id: UUID, **kwargs) -> None:
+        share, spent = await self.queue.spent_share(self.loop_run_id)
+        if self.settings.uses_plan and share != self.settings.claude_person:
+            raise NotTheirPlan(
+                "loop runs on one person's own Claude plan, which may not do work for anyone else, "
+                "or work that emails and new pull requests start."
+            )
         self.began[run_id] = time.monotonic()
         run, day = await self.queue.spent(self.loop_run_id)
         if run >= self.settings.max_run_usd:
@@ -245,7 +257,6 @@ class SpendMeter(AsyncCallbackHandler):
                 "limit, which resets at midnight UTC."
             )
 
-        share, spent = await self.queue.spent_share(self.loop_run_id)
         outside = share == "outside"
         limit = self.settings.max_outside_day_usd if outside else self.settings.max_person_day_usd
         if share and spent >= limit:
@@ -258,7 +269,7 @@ class SpendMeter(AsyncCallbackHandler):
     async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs) -> None:
         seconds = self._seconds(run_id)
         # A run that is stopped ends its call too, which is no failure.
-        if isinstance(error, Exception) and not isinstance(error, SpendCapReached):
+        if isinstance(error, Exception) and not isinstance(error, SpendCapReached | NotTheirPlan):
             text = _short(f"{type(error).__name__}: {error}")
             await self.queue.log(
                 self.loop_run_id, "model_call_failed", error=clean(text), seconds=seconds

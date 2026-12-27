@@ -20,8 +20,16 @@ from loop_server.config import Settings
 from loop_server.conversations import Conversations, Part
 from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
 from loop_server.db import Run, RunQueue, note_outside_text
-from loop_server.guard import HANDOVER, PURPOSE_KEY, RUN_KEY, SpendCapReached, SpendMeter
+from loop_server.guard import (
+    HANDOVER,
+    PURPOSE_KEY,
+    RUN_KEY,
+    NotTheirPlan,
+    SpendCapReached,
+    SpendMeter,
+)
 from loop_server.memory import Memory, owner_of
+from loop_server.plan import PlanProblem
 from loop_server.retention import delete_old
 from loop_server.schedules import Schedules
 from loop_server.skills import make_skills
@@ -36,7 +44,7 @@ HARNESS_FILES = ("/large_tool_results/", "/conversation_history/")
 OLD_NOTES = re.compile(r"\ANotes from memory:\n(?:\[\d+, \w+\] .*\n)+\n")
 
 # Trying again would only hit the same limit, or hand out more steps.
-NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved)
+NOT_RETRIED = (GraphRecursionError, SpendCapReached, AgentRemoved, NotTheirPlan, PlanProblem)
 
 
 async def execute(

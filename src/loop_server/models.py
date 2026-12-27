@@ -6,7 +6,8 @@ from typing import Any
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
-from loop_server.config import Settings
+from loop_server.config import PLAN, Settings
+from loop_server.plan import ClaudePlan
 
 # The packages would only complain at the first message, or not say which key is missing.
 KEYS = {
@@ -37,7 +38,19 @@ OPTIONS: dict[str, dict[str, Any]] = {
 
 
 def make_model(settings: Settings) -> BaseChatModel:
-    provider = settings.model.partition(":")[0]
+    provider, _, name = settings.model.partition(":")
+    if provider == PLAN:
+        if not settings.claude_person or not settings.claude_relay_key.get_secret_value():
+            raise ValueError(
+                f"LOOP_MODEL is {settings.model}, which needs LOOP_CLAUDE_PERSON and "
+                "LOOP_CLAUDE_RELAY_KEY to be set."
+            )
+        return ClaudePlan(
+            model=name,
+            url=settings.claude_relay_url,
+            key=settings.claude_relay_key,
+            max_tokens=settings.max_output_tokens,
+        )
     keys = KEYS.get(provider)
     if keys and not any(os.environ.get(key) for key in keys):
         raise ValueError(f"LOOP_MODEL is {settings.model}, which needs {keys[0]} to be set.")

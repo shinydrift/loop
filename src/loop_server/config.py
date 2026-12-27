@@ -62,6 +62,10 @@ KNOWN_PRICES = {
 }
 
 
+# "claude_plan:claude-opus-5-6" is that model through somebody's own Claude plan. See plan.py.
+PLAN = "claude_plan"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LOOP_", env_file=".env", extra="ignore")
 
@@ -97,6 +101,14 @@ class Settings(BaseSettings):
     conversation_tokens: int = Field(default=50_000, ge=5_000)
     # Graph steps allowed in one attempt, so a looping agent stops.
     max_steps: int = Field(default=200, ge=1)
+
+    # For a model that starts with "claude_plan:". The only person whom it serves, by their email
+    # address in Slack, who has to be the one that is signed in to Claude Code.
+    claude_person: str = ""
+    # Where relay/claude_relay.py answers, as seen from the worker.
+    claude_relay_url: str = "http://host.docker.internal:8787"
+    # What the relay asks for, so that nothing else on the computer can use the plan.
+    claude_relay_key: SecretStr = SecretStr("")
 
     # Where the sandboxes listen, each with its own socket. Empty: agents cannot run code.
     sandbox_folder: str = ""
@@ -174,8 +186,22 @@ class Settings(BaseSettings):
             raise ValueError("Set LOOP_ENCRYPTION_KEY too, to encrypt the sign-ins.")
         return value
 
+    @field_validator("claude_person")
+    @classmethod
+    def check_person(cls, value: str) -> str:
+        person = as_person(value) if value else ""
+        if person is None:
+            raise ValueError("Use the email address that the person has in Slack.")
+        return person
+
+    @property
+    def uses_plan(self) -> bool:
+        return self.model.startswith(f"{PLAN}:")
+
     def price(self) -> Price:
-        price = {**KNOWN_PRICES, **self.prices}.get(self.model)
+        # A plan costs nothing per call. Counted like the API, the caps still stop a run gone wild.
+        name = self.model.replace(f"{PLAN}:", "anthropic:", 1) if self.uses_plan else self.model
+        price = {**KNOWN_PRICES, **self.prices}.get(name)
         if price is None:
             raise ValueError(
                 f"No price for {self.model}, so its spending cannot be capped. "
