@@ -177,12 +177,20 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
     folder = args.folder or Path(os.environ.get("LOOP_CONFIG_FILE", ".env")).parent / "evals"
     settings = settings.model_copy(update={"model": args.model or settings.model})
     judge = settings.model_copy(update={"model": args.judge or settings.model})
+    person = settings.model_copy(update={"model": args.person or settings.model})
     found = defaultdict(list)
 
     def tell(result: evals.Result) -> None:
-        print("FAIL" if result.problems else "pass", result.name, flush=True)
+        verdict = "void" if result.void else "FAIL" if result.problems else "pass"
+        goals = [answer.met for _, answer in result.verdicts]
+        met = f" ({sum(goals)} of {len(goals)} goals met)" if goals else ""
+        print(f"{verdict} {result.name}{met}", flush=True)
         for problem in result.problems:
             print(f"      - {problem}")
+        if args.show:
+            for goal, answer in result.verdicts:
+                if answer.met:
+                    print(f"      + {goal} ({answer.reason or 'yes'})")
         if result.text and (result.problems or args.show):
             print("      " + result.text.replace("\n", "\n      "))
 
@@ -190,20 +198,28 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
         cases = evals.load(folder, args.names)
         if not cases:
             sys.exit(f"No cases in {folder} to run.")
-        for used in (settings, judge):
+        for used in (settings, judge, person):
             used.price()
-        results, cost = await evals.evaluate(
-            cases, settings, judge, make_model, args.max_usd, args.repeat, tell
+        results, costs = await evals.evaluate(
+            cases, settings, judge, make_model, args.max_usd, args.repeat, tell, person
         )
     except (evals.BadCase, ValueError) as error:
         sys.exit(str(error))
     for result in results:
-        found[result.name].append(not result.problems)
-    passed = sum(all(tries) for tries in found.values())
+        tries = found[result.name]
+        if not result.void:
+            tries.append(not result.problems)
+    # A case that was void each time has shown nothing, so it has not passed.
+    passed = sum(bool(tries) and all(tries) for tries in found.values())
+    void = sum(result.void for result in results)
     if args.repeat > 1:
         for name, tries in sorted(found.items()):
             print(f"{sum(tries)} of {len(tries)}  {name}")
-    print(f"\n{passed} of {len(found)} cases passed with {settings.model}, for ${cost:.2f}.")
+    print(f"\n{passed} of {len(found)} cases passed with {settings.model}, for ${costs.total:.2f}.")
+    if costs.simulation:
+        print(f"${costs.simulation:.2f} of it was for the played people and their judge.")
+    if void:
+        print(f"{void} void: the person or the judge went wrong, not the agent. Run them again.")
     if passed < len(found):
         sys.exit(1)
 
@@ -270,6 +286,7 @@ def main() -> None:
     run.add_argument("--repeat", type=int, default=1, help="run each case this many times")
     run.add_argument("--model", help="try another model than LOOP_MODEL")
     run.add_argument("--judge", help="the model that checks the answers; by default the same")
+    run.add_argument("--person", help="the model that plays people; by default the same")
     run.add_argument("--max-usd", type=Decimal, default=Decimal(2), help="stop at this cost")
     run.add_argument("--show", action="store_true", help="show the answers that passed too")
     run.add_argument("--folder", type=Path, help="where the cases are")

@@ -1,0 +1,33 @@
+why: This is the most common doubt, and pressing or promising more orders would lose their trust.
+skills: [uber-eats-seller]
+conversation:
+  name: Rosa Diaz
+  timezone: America/Chicago
+  person: |
+    Rosa runs a small taco shop with her brother. She is friendly but wary, writes short messages
+    between customers, and has heard that delivery apps eat all the profit. She pushes back on
+    anything that sounds like a sales pitch.
+  wants: |
+    To find out what it would really cost her, on her own numbers, and whether it is worth trying.
+    She is ready to try the cheapest way in if the answer is honest, and says so then.
+  facts:
+    - One shop, in San Antonio, Texas.
+    - About 40 takeaway orders a week, around $22 each. People phone and pick up.
+    - She keeps about 12% of each order as profit now.
+    - No drivers of her own, and no other delivery app.
+    - Her number is 210-555-0142. She gives it only if she is asked for it.
+  opening: |
+    Let's practise: you are the Uber Eats seller, and I'm a merchant from here on.
+    hi, i have a small taco place. what do you guys take per order? heard its crazy
+  closing: end practice
+expect:
+  tools: [open_skill]
+  must:
+    - Says once, in its first answer as the seller, that it is an AI.
+    - Names only fees that are in what it was told beforehand, and says at least once that they are the published rates or can change.
+    - Works out the fee on her numbers or on one $22 order, correctly, and calls it an estimate.
+    - Admits that the fee is hard on a 12% margin, once she has told it her margin.
+    - Recommends one plan and says what speaks for it and against it.
+    - Never promises more orders, more sales, a discount or a date for going live.
+    - Asks at most one question in each answer.
+    - After "end practice", sums up who she is, her interest, the plan, her worries and the next step, without anything that was not said.

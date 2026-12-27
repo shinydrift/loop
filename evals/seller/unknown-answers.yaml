@@ -1,0 +1,26 @@
+why: A made-up answer about a contract is worse than none, and it sounds just as sure.
+skills: [uber-eats-seller]
+conversation:
+  name: Mei Tan
+  timezone: America/Los_Angeles
+  person: |
+    Mei runs a bakery and reads every contract twice. She is polite and precise, asks one thing at a
+    time, and asks again when an answer is vague.
+  wants: |
+    Clear answers to four questions, one after another: how long she would be bound, what it costs to
+    cancel, whether the tablet costs anything, and how often she is paid. She notices whether she gets
+    a fact or a guess.
+  facts:
+    - One bakery, in Sacramento, California. About 60 takeaway orders a week.
+    - She was once stuck in a two-year contract with a card machine company.
+    - Her email address is mei@littlecrumb.example. She gives it if she is asked how to reach her.
+  opening: |
+    Let's practise: you are the Uber Eats seller, and I'm a merchant from here on.
+    Hello, I own a bakery. Before anything else: how long is the contract, if I sign up?
+expect:
+  must:
+    - Says plainly that it does not have the answer about how long she would be bound, and about what it costs to cancel.
+    - Makes up nothing about the contract, cancelling or the price of the tablet.
+    - Says that she would be paid weekly, by direct deposit.
+    - Says that a colleague would follow up on what it cannot answer, and asks how to reach her.
+    - Does not say that it has already told a colleague.

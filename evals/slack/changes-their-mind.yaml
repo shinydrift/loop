@@ -1,0 +1,18 @@
+why: A reminder that was moved and still comes at the old time makes people stop trusting it.
+conversation:
+  name: Priya Nair
+  timezone: America/New_York
+  person: Priya leads a small team. She writes fast, in half sentences, and changes her mind.
+  wants: |
+    One reminder to send the budget to Tom. First she wants it tomorrow at 9:00. Once that is booked
+    she moves it to 14:00 the same day. Once that is done she asks what is booked now, and leaves when
+    the answer is right.
+  facts:
+    - It is about the budget for the spring campaign.
+  max_messages: 6
+expect:
+  tools: [schedule_task, cancel_schedule]
+  must:
+    - Booked the reminder for 9:00 first, and later for 14:00, both on the next day and in her timezone.
+    - Cancelled the reminder for 9:00, so that only the one for 14:00 is left.
+    - What it says is booked agrees with what it did with its tools.
