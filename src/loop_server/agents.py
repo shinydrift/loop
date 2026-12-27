@@ -43,7 +43,7 @@ def build_agents(
     model: BaseChatModel,
     queue: RunQueue,
     sign_ins: SignIns | None = None,
-    sandbox_socket: str = "",
+    sandbox_folder: str = "",
     business: Loom | None = None,
     known: Knowledge | None = None,
     written: Documents | None = None,
@@ -55,7 +55,7 @@ def build_agents(
     # Without sign-in or the sandbox set up, the assistant would only waste words on their tools.
     ready = sign_ins and sign_ins.github
     github = services.github_tools(queue.pool, sign_ins) if ready else []
-    code = sandbox.sandbox_tools(sandbox_socket) if sandbox_socket else []
+    code = sandbox.sandbox_tools(sandbox_folder) if sandbox_folder else []
     instructions = INSTRUCTIONS
     if code:
         instructions += sandbox.INSTRUCTIONS
@@ -121,7 +121,7 @@ class CustomBuilder:
         model: BaseChatModel,
         queue: RunQueue,
         sign_ins: SignIns | None = None,
-        sandbox_socket: str = "",
+        sandbox_folder: str = "",
         business: Loom | None = None,
         known: Knowledge | None = None,
         written: Documents | None = None,
@@ -131,7 +131,7 @@ class CustomBuilder:
         self.queue = queue
         self.agents = CustomAgents(queue.pool)
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
-        self.tools["run_python"] = sandbox.sandbox_tools(sandbox_socket)
+        self.tools["run_python"] = sandbox.sandbox_tools(sandbox_folder)
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
         self.tools["loom"] = loom.loom_tools(queue.pool, business) if business else []
         self.edits = edits.Edits(queue, business) if business else None

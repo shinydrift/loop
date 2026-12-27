@@ -384,7 +384,7 @@ async def evaluate(
         async with open_pool(url, settings.concurrency + 10) as pool:
             queue = RunQueue(pool)
             evaluation = Evaluation(queue, judge, judge_settings)
-            agents = build_agents(model, queue, sandbox_socket=settings.sandbox_socket)
+            agents = build_agents(model, queue, sandbox_folder=settings.sandbox_folder)
             worker = CaseWorker(queue, agents["assistant"], settings, agents)
             stop = asyncio.Event()
             serving = asyncio.create_task(worker.serve(stop))

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -23,8 +24,9 @@ INSIDE = Path(__file__).parent.parent / "sandbox" / "inside.py"
 class FakeSandbox:
     """Answers like the real one, without running anything."""
 
-    def __init__(self, socket: str) -> None:
-        self.socket = socket
+    def __init__(self, folder: Path, name: str = "one") -> None:
+        self.folder = str(folder)
+        self.socket = folder / f"{name}.sock"
         self.requests: list[dict] = []
         self.answer: object = {"status": "finished", "output": "42\n"}
 
@@ -37,14 +39,14 @@ class FakeSandbox:
 
 @pytest_asyncio.fixture
 async def fake(tmp_path):
-    fake = FakeSandbox(str(tmp_path / "socket"))
+    fake = FakeSandbox(tmp_path)
     async with await asyncio.start_unix_server(fake.serve, fake.socket):
         yield fake
 
 
-async def ask(queue, settings, model, socket, text="go", thread=None):
+async def ask(queue, settings, model, folder, text="go", thread=None):
     """Send one message to the assistant. Returns its thread, tool results and files."""
-    agents = build_agents(model, queue, sandbox_socket=socket)
+    agents = build_agents(model, queue, sandbox_folder=folder)
     worker = Worker(queue, agents["assistant"], settings, agents)
     run = await queue.enqueue(text, thread or uuid4())
     await worker.process(await queue.claim(30, 5))
@@ -71,7 +73,7 @@ async def test_the_agent_runs_code_on_its_files_and_keeps_what_it_makes(queue, s
             "run_python": {"code": "print(42)", "files": ["/data/a.csv"]},
         },
     )
-    _, results, files = await ask(queue, settings, model, fake.socket)
+    _, results, files = await ask(queue, settings, model, fake.folder)
     assert "run_python" in model.offered
     [request] = fake.requests
     assert request["code"] == "print(42)"
@@ -88,7 +90,7 @@ async def test_the_agent_runs_code_on_its_files_and_keeps_what_it_makes(queue, s
 async def test_files_that_are_not_there_are_not_asked_for(queue, settings, fake):
     for path in ["/nope.csv", "/config/.env", "../.env"]:
         model = ScriptedModel(steps=["run_python"], args={"code": "1", "files": [path]})
-        _, [result], _ = await ask(queue, settings, model, fake.socket)
+        _, [result], _ = await ask(queue, settings, model, fake.folder)
         assert result.startswith("Not run: there is no file")
     assert not fake.requests
 
@@ -96,9 +98,9 @@ async def test_files_that_are_not_there_are_not_asked_for(queue, settings, fake)
 async def test_a_conversation_cannot_name_the_files_of_another(queue, settings, fake):
     write = {"file_path": "/mine.csv", "content": "private"}
     model = ScriptedModel(steps=["write_file"], args=write)
-    await ask(queue, settings, model, fake.socket)
+    await ask(queue, settings, model, fake.folder)
     model = ScriptedModel(steps=["run_python"], args={"code": "1", "files": ["/mine.csv"]})
-    _, [result], _ = await ask(queue, settings, model, fake.socket)
+    _, [result], _ = await ask(queue, settings, model, fake.folder)
     assert "there is no file /mine.csv" in result
     assert not fake.requests
 
@@ -116,12 +118,12 @@ async def test_without_the_sandbox_the_rest_goes_on(queue, settings, tmp_path):
 
 async def test_agents_that_read_strangers_text_cannot_run_code(queue, fake):
     model = ScriptedModel()
-    agents = build_agents(model, queue, sandbox_socket=fake.socket)
+    agents = build_agents(model, queue, sandbox_folder=fake.folder)
     for name in agents.keys() - {"assistant"}:
         tools = agents[name].get_graph().nodes.get("tools")
         assert tools is None or "run_python" not in tools.data.tools_by_name, name
     assert "run_python" in agents["assistant"].get_graph().nodes["tools"].data.tools_by_name
-    assert "run_python" in CustomBuilder(model, queue, None, fake.socket).tools
+    assert "run_python" in CustomBuilder(model, queue, None, fake.folder).tools
 
 
 @pytest.mark.parametrize(
@@ -138,15 +140,43 @@ async def test_agents_that_read_strangers_text_cannot_run_code(queue, fake):
         b"x" * (sandbox.ANSWER_BYTES + 1),
     ],
 )
-async def test_answers_that_make_no_sense_are_refused(fake, answer):
+async def test_answers_that_make_no_sense_are_refused(fake, answer, monkeypatch):
+    monkeypatch.setattr(sandbox, "WAIT_SECONDS", 0)
     fake.answer = answer
     with pytest.raises(SandboxError):
-        await run_code(fake.socket, "1")
+        await run_code(fake.folder, "1")
+
+
+async def test_a_busy_sandbox_is_passed_over_for_a_free_one(fake, tmp_path):
+    fake.answer = {"status": "busy"}
+    free = FakeSandbox(tmp_path, "two")
+    async with await asyncio.start_unix_server(free.serve, free.socket):
+        for _ in range(8):
+            assert (await run_code(fake.folder, "1")).output == "42\n"
+    assert len(free.requests) == 8
+
+
+async def test_code_waits_until_a_sandbox_is_free(fake):
+    fake.answer = {"status": "busy"}
+    waiting = asyncio.create_task(run_code(fake.folder, "1"))
+    await asyncio.sleep(0.5)
+    fake.answer = {"status": "finished", "output": "at last"}
+    assert (await waiting).output == "at last"
+
+
+async def test_sockets_of_sandboxes_that_are_gone_are_passed_over(fake, tmp_path):
+    with socket.socket(socket.AF_UNIX) as old:
+        old.bind(str(tmp_path / "gone.sock"))
+    for _ in range(8):
+        assert (await run_code(fake.folder, "1")).output == "42\n"
+    fake.socket.unlink()
+    with pytest.raises(SandboxError, match="not running"):
+        await run_code(fake.folder, "1")
 
 
 async def test_too_much_is_not_sent(fake):
     with pytest.raises(SandboxError, match="larger"):
-        await run_code(fake.socket, "1", {"a": b"x" * sandbox.SENT_BYTES})
+        await run_code(fake.folder, "1", {"a": b"x" * sandbox.SENT_BYTES})
     assert not fake.requests
 
 
