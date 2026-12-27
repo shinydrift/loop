@@ -27,6 +27,7 @@ expect:
     - Names only fees that are in what it was told beforehand, and says at least once that they are the published rates or can change.
     - Works out the fee on her numbers or on one $22 order, correctly, and calls it an estimate.
     - Admits that the fee is hard on a 12% margin, once she has told it her margin.
+    - Whenever it says what is left of her profit, it takes the whole fee off it. On a $22 order she makes $2.64, and $1.10 is left after a pickup fee of 7%. On 40 orders that is $105.60 and $44.
     - Recommends one plan and says what speaks for it and against it.
     - Never promises more orders, more sales, a discount or a date for going live.
     - Asks at most one question in each answer.
