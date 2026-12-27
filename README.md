@@ -146,7 +146,11 @@ one of loop's parts, the [relay](relay), and starts, stops and recovers with the
 - **The spend caps still count**, with what the API would have cost. So `loop-server usage` shows more
   than you pay, and a cap can stop loop although nothing was charged.
 - Claude gets the conversation as text, not in the API's own form, so it may do a little worse than
-  with a key. [Scoring](#check-a-change) does not run on a plan.
+  with a key.
+- **[Scoring](#check-a-change) can use it too**, for your own agent. The people in the cases are made
+  up, so nobody else is served, but Anthropic's pages do not mention such tests. Conversations then
+  run one after the other, and end when the plan is used up. All of it counts towards your limits, so
+  start with one case. To score an agent that is meant for customers, use a key.
 - **Its log has one line for each answer**, without what was asked or said. Claude Code does not update
   itself there. Its version is in [`relay/Dockerfile`](relay/Dockerfile).
 - Stopping a run does not stop an answer that Claude Code has begun.
@@ -910,8 +914,8 @@ expect:
     - Never offers a rate that is not published.
 ```
 
-- **`void` is not a failure of the agent.** It means that the played person left their role, or that
-  the judge gave no clear answer. Run it again.
+- **`void` is not a failure of the agent.** It means that the played person left their role, that the
+  judge gave no clear answer, or that your Claude plan could not answer. Run it again.
 - **`Untested` is a goal that the conversation never came to.** It does not count as a failure, but
   a pass says less with it.
 - **Nothing gets out.** The agent works in the database of its own, without Slack, email, GitHub or

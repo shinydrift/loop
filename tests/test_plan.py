@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,12 +21,13 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import SecretStr
 from test_worker import finish, serving
 
-from loop_server import cli, pulls
+from loop_server import pulls
 from loop_server.agent import build_agent, current_time
 from loop_server.check import problem_with
 from loop_server.config import Settings
 from loop_server.custom import PREFIX
 from loop_server.db import insert_run
+from loop_server.evals import Case, evaluate
 from loop_server.guard import Access
 from loop_server.models import make_model
 from loop_server.plan import PlanProblem, RelayAway, entries
@@ -372,10 +374,34 @@ async def test_checking_the_settings(plan_settings, monkeypatch, claude):
     assert "email address" in await problem_with("worker")
 
 
-async def test_scoring_does_not_use_the_plan(plan_settings, tmp_path):
-    args = type("Args", (), dict(folder=tmp_path, model=None, judge=None, person=None))
-    with pytest.raises(SystemExit, match="API key"):
-        await cli.run_evals(plan_settings, args)
+def talks(*names):
+    talk = {"person": "Ben, a baker.", "wants": "The price.", "opening": "Hello."}
+    given = {"why": "w", "conversation": talk, "expect": {"must": ["is kind"]}}
+    return {name: Case.model_validate(given) for name in names}
+
+
+async def score(settings, cases):
+    return await evaluate(cases, settings, settings, make_model, Decimal(5))
+
+
+async def test_scoring_uses_the_plan_for_all_three_parts(queue, claude, plan_settings):
+    said = ("Hello, Ben.", "Bye.\n[done]", "Goodbye.", "1: yes, polite\nperson: yes, in role")
+    claude.plan(*(answer(text(words)) for words in said))
+    [result], costs = (await score(plan_settings, talks("talk")))[:2]
+    assert not result.problems and not result.void
+    assert len(claude.calls) == 4 and costs.agents and costs.simulation
+
+
+async def test_scoring_ends_when_the_plan_is_used_up(queue, claude, plan_settings):
+    used_up = {"status": "rejected", "resetsAt": time.time() + 3600}
+    claude.plan(failure("You've hit your limit.", limit=used_up))
+    cases = talks("one", "two", "three")
+    # Another set of skills, so it runs in a later group.
+    cases["three"].skills.append("status-update")
+    results, _ = await score(plan_settings, cases)
+    assert [result.void for result in results] == [True] * 3 and len(claude.calls) == 1
+    assert "hit your limit" in results[0].problems[0]
+    assert {result.problems[0] for result in results[1:]} == {"Not run, as the plan cannot answer."}
 
 
 def test_a_tool_result_cannot_pass_for_the_person():
