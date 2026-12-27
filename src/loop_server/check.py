@@ -10,6 +10,7 @@ from loop_server.config import ApiSettings, GitHubSettings, GmailSettings, Setti
 from loop_server.gmail import Gmail, GmailError, SignInExpired
 from loop_server.loom import make_loom
 from loop_server.models import KEYS, make_model
+from loop_server.plan import ClaudePlan, PlanProblem, RelayAway
 from loop_server.pulls import GitHub, GitHubError
 from loop_server.slack import make_client
 
@@ -54,10 +55,18 @@ async def problem_with(part: str) -> str | None:
 async def _worker(settings: Settings) -> str | None:
     try:
         settings.price()
-        make_model(settings)
+        model = make_model(settings)
         make_loom(settings)
     except (ValueError, ImportError) as error:
         return str(error)
+    if isinstance(model, ClaudePlan):
+        try:
+            await model.check()
+        except PlanProblem as error:
+            return str(error)
+        except RelayAway:
+            pass  # It may start later than the worker does.
+        return None
     provider, _, name = settings.model.partition(":")
     if provider not in MODEL_URLS:
         return None
