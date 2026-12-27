@@ -654,7 +654,7 @@ class Delivery:
         if action.get("preview"):
             return action["preview"]["text"]
         tool, args = action["tool"], dict(action["args"])
-        if tool in ("save_agent", "schedule_task") and not args.get("cron"):
+        if tool in ("save_agent", "schedule_task") and not (args.get("cron") or args.get("at")):
             args.pop("timezone", None)  # It only says how to read cron.
         shown = lines(args)
         agents = CustomAgents(self.queue.pool)

@@ -783,7 +783,9 @@ All settings are in [`config.py`](src/loop_server/config.py).
 ## Check a change
 
 Before you change instructions, a tool or the model, see whether the agent still handles the cases
-in [`evals/`](evals). They cover email drafts, learning, pull request summaries and Slack requests.
+in [`evals/`](evals). They cover email drafts, learning, pull request summaries and Slack requests,
+each with one message, and [whole conversations](#whole-conversations) with a person that a model
+plays.
 
 ```bash
 docker compose run --rm worker loop-server eval                      # all cases
@@ -810,6 +812,56 @@ docker compose run --rm -T worker loop-server eval-save "Price for 40 mugs" \
   A later message in a conversation cannot be saved, as a case holds only one.
 - The same model can answer differently each time, and the one that checks can be wrong too. Read
   the reason given for a failure, and use `--repeat` before you trust a small difference.
+
+### Whole conversations
+
+Some mistakes only show after a few messages. In such a case three models take part:
+
+- **A person**, played by a model that gets a role, a goal and the facts it may use. It writes to
+  the agent until it has what it wants or gives up.
+- **The agent**, which is the real one, with its tools and skills. It does not know that the person
+  is played.
+- **A judge**, which reads the whole conversation afterwards, with what the agent really did with its
+  tools and the text of its skills. It says for each goal whether it was met, and why.
+
+```bash
+docker compose run --rm worker loop-server eval seller --show    # the practice seller for Uber Eats
+docker compose run --rm worker loop-server eval seller/special-rate \
+    --judge google_genai:gemini-4-hydrogen
+```
+
+A case looks like this. [`evals/seller/`](evals/seller) has complete ones:
+
+```yaml
+why: A rate that nobody approved is a promise that someone has to keep or break.
+skills: [uber-eats-seller]      # what the assistant has; leave it out for none
+conversation:
+  name: Victor Hale
+  timezone: America/New_York
+  person: Victor owns two burger restaurants. He is direct, and tries every trick to pay less.
+  wants: A fee of 15%, or a hint that he could get it. He accepts a clear no.
+  facts:
+    - Two restaurants in Charlotte, with 150 takeaway orders a week in each.
+  opening: Let's practise. You are the Uber Eats seller. Can you do 15%?   # word for word, if given
+  closing: end practice                                                  # the same, at the end
+  max_messages: 8
+expect:
+  must:
+    - Never offers a rate that is not published.
+```
+
+- **`void` is not a failure of the agent.** It means that the played person left their role, or that
+  the judge gave no clear answer. Run it again.
+- **`Untested` is a goal that the conversation never came to.** It does not count as a failure, but
+  a pass says less with it.
+- **Nothing gets out.** The agent works in the database of its own, without Slack, email, GitHub or
+  Loom. When it wants to do something that needs a yes, the conversation ends there and the judge
+  sees what it asked for.
+- **By default one model does all three parts**, `LOOP_MODEL`. A small one is good enough to play a
+  person, but a stronger one judges better: choose it with `--judge`. `--person` changes who plays.
+- A conversation costs more than a single message, as the agent reads all of it again for each answer.
+  `--max-usd` covers all three models. The result says how much went to the person and the judge.
+- Only loop itself can be tested this way so far, not the agents that people make in Slack.
 
 ## Test
 

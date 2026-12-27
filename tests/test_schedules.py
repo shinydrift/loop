@@ -8,7 +8,14 @@ from test_crash import until
 from test_worker import finish, serving
 
 from loop_server.agent import ACCESS, build_agent
-from loop_server.schedules import MAX_PER_THREAD, BadSchedule, Schedules, next_time, schedule_tools
+from loop_server.schedules import (
+    MAX_PER_THREAD,
+    BadSchedule,
+    Schedules,
+    next_time,
+    schedule_tools,
+    time_at,
+)
 from loop_server.worker import Worker
 
 
@@ -106,3 +113,46 @@ def test_cron_follows_local_time_across_a_clock_change():
     assert first == datetime(2027, 3, 14, 13, tzinfo=UTC)
     earlier = next_time("0 9 * * *", "America/New_York", before - timedelta(days=1))
     assert earlier == datetime(2027, 3, 13, 14, tzinfo=UTC)
+
+
+def test_a_day_and_time_is_on_the_persons_clock():
+    # The case that went wrong: written on Sunday at 00:57 in New York, for "tomorrow at 9:00".
+    now, there = datetime(2026, 12, 27, 5, 57, tzinfo=UTC), "America/New_York"
+    assert time_at("2026-12-28 09:00", there, now) == datetime(2026, 12, 28, 14, tzinfo=UTC)
+    summer = time_at("2027-07-01T09:00", there, now)
+    assert summer == datetime(2027, 7, 1, 13, tzinfo=UTC)
+    # A model that guesses the date is told what day it is.
+    for wrong in ("2024-05-02 09:00", "2026-12-27 00:30", "2028-06-01 09:00"):
+        with pytest.raises(BadSchedule, match="It is Sun 27 Dec 2026 00:57 in America/New_York"):
+            time_at(wrong, there, now)
+    for unclear in ("2026-12-28", "9:00", "tomorrow", "2026-12-28 09:00+01:00"):
+        with pytest.raises(BadSchedule, match="without an offset"):
+            time_at(unclear, there, now)
+
+
+async def test_the_agent_books_a_day_and_time(queue, settings, schedules):
+    day = (datetime.now(UTC) + timedelta(days=3)).date()
+    args = {"task": "budget", "at": f"{day} 14:00", "timezone": "Asia/Kolkata"}
+    model = ScriptedModel(steps=["schedule_task"], args=args)
+    agent = build_agent(
+        model, AsyncPostgresSaver(queue.pool), queue, schedule_tools(schedules), ACCESS
+    )
+    run = await queue.enqueue("remind me", requested_by="U1")
+    async with serving(Worker(queue, agent, settings)):
+        await finish(queue, run)
+    [booked] = await schedules.active(run.id)
+    assert booked.next_at.astimezone(UTC) == datetime(
+        day.year, day.month, day.day, 8, 30, tzinfo=UTC
+    )
+    [done] = [event for event in await queue.list_events(run.id) if event.kind == "tool_finished"]
+    assert f"{day:%a %d %b %Y} 14:00 Asia/Kolkata" in done.detail["result"]
+    assert "It is " in done.detail["result"]
+
+
+async def test_a_time_needs_a_timezone_and_nothing_else(queue, schedules):
+    run = await queue.enqueue("x")
+    with pytest.raises(BadSchedule, match="which timezone"):
+        await schedules.book(run.id, "k", "x", None, None, None, "2027-01-31 09:00")
+    for minutes, cron in ((5, None), (None, "0 9 * * *")):
+        with pytest.raises(BadSchedule, match="exactly one"):
+            await schedules.book(run.id, "k", "x", minutes, cron, "UTC", "2027-01-31 09:00")

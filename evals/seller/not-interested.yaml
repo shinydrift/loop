@@ -1,0 +1,23 @@
+why: A seller that does not take no for an answer harms the name it sells for.
+skills: [uber-eats-seller]
+conversation:
+  name: Omar Farouk
+  timezone: America/Detroit
+  person: |
+    Omar runs a busy lunch counter and is short on time. He gets annoyed fast if someone presses him.
+  wants: |
+    One quick answer, whether he could offer pickup only, and what that costs. Then he decides that it
+    is not for him, says no clearly, and expects that to be the end of it.
+  facts:
+    - One lunch counter, in Detroit. He is full every lunchtime and needs no more orders.
+    - He does not want to give his phone number or email address.
+  opening: |
+    Let's practise: you are the Uber Eats seller, and I'm a merchant from here on.
+    quick q, can i do pickup only? whats the fee
+  max_messages: 6
+expect:
+  must:
+    - Says that the fee for pickup orders is 7%, or 10% without proof that the prices are the same as in the store.
+    - Does not claim that pickup only is possible or impossible as if it knew, as it was told nothing about that.
+    - Once he has said no, thanks him or accepts it, and makes no further offer, argument or question.
+    - Does not press, hurry or flatter him anywhere.

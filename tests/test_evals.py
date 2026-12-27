@@ -14,6 +14,7 @@ from scripted import ScriptedModel
 from test_email import EMAIL, FakeMailbox
 
 from loop_server import cli, evals, memory, pulls
+from loop_server.config import Settings
 from loop_server.email import EmailWatcher
 from loop_server.evals import BadCase, Case, Expect, Outcome, evaluate, fixed_problems, load
 from loop_server.memory import Memory, learn_from
@@ -44,10 +45,10 @@ class Judge(ScriptedModel):
 async def score(settings, model, cases, judge=None, max_usd=50, **options):
     models = iter([model, judge or Judge()])
     cases = {name: Case.model_validate(case) for name, case in cases.items()}
-    results, cost = await evaluate(
+    results, costs = await evaluate(
         cases, settings, settings, lambda _: next(models), Decimal(max_usd), **options
     )
-    return {result.name: result for result in results}, cost
+    return {result.name: result for result in results}, costs.total
 
 
 def databases(database_url):
@@ -148,7 +149,8 @@ def test_the_starter_cases_are_valid_and_reach_every_kind():
     assert {case.agent for case in cases.values()} == {
         "email", "learner", "pull_requests", "assistant",
     }  # fmt: skip
-    assert all(evals.message_for(case) for case in cases.values())
+    assert all(case.conversation or evals.message_for(case) for case in cases.values())
+    evals.check_skills(cases, Settings(database_url="", skills_path=FOLDER.parent / "skills"))
     assert set(load(FOLDER, ["receipt"])) == {"email/receipt"}
 
 
@@ -160,6 +162,7 @@ def test_the_starter_cases_are_valid_and_reach_every_kind():
         {"expect": {"outcome": "saved"}},
         {"expect": {"outcome": "draft"}, "message": "two inputs"},
         {"expect": {"outcome": "draft"}, "email": None},
+        {"expect": {"outcome": "draft"}, "skills": ["status-update"]},
     ],
 )
 def test_a_case_that_checks_nothing_is_refused(tmp_path, change):
@@ -249,7 +252,7 @@ async def test_the_command_says_what_failed(queue, settings, monkeypatch, capsys
     models = iter([ScriptedModel(steps=["skip_email"], args={"reason": "receipt"}), Judge()])
     monkeypatch.setattr(cli, "make_model", lambda _: next(models))
     args = argparse.Namespace(
-        folder=FOLDER, names=["receipt", "missing-price"], model=None, judge=None,
+        folder=FOLDER, names=["receipt", "missing-price"], model=None, judge=None, person=None,
         max_usd=Decimal(50), repeat=1, show=False,
     )  # fmt: skip
     with pytest.raises(SystemExit) as stopped:
