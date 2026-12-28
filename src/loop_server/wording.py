@@ -7,6 +7,7 @@ stays recognisable as one value.
 import json
 import re
 from datetime import UTC, datetime, timedelta
+from difflib import unified_diff
 from typing import Any
 
 
@@ -46,6 +47,13 @@ def _time(text: str) -> datetime | None:
     except ValueError:
         return None
     return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
+def changed_lines(old: str, new: str) -> list[str]:
+    """What goes begins with a minus, and what is new with a plus."""
+    # Without its first two lines, which name files, and those that say where a change is.
+    diff = list(unified_diff(old.splitlines(), new.splitlines(), n=0, lineterm=""))[2:]
+    return [line for line in diff if not line.startswith("@@")]
 
 
 def lines(values: dict[str, Any]) -> str:

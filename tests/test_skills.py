@@ -154,7 +154,7 @@ async def test_what_cannot_be_saved(queue, agents, folder):
         ({"skills": ["../updates"]}, "No such skill"),
         ({"skills": ["broken"]}, "has to begin with a header"),
         ({"skills": ["updates"] * 11}, "at most 10"),
-        ({"watch_repositories": ["acme/shop"]}, "no skills"),
+        ({"watch_repositories": ["acme/shop"], "skills": ["nope"]}, "No such skill"),
     ):
         assert reason in await agents.refusal(run, "save_agent", {**JOB, **changes})
         with pytest.raises(Refused):

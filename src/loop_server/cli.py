@@ -55,7 +55,7 @@ async def run_worker(settings: Settings) -> None:
         model = make_model(settings)
         sign_ins, loom = make_sign_ins(pool, settings), make_loom(settings)
         known, written = make_knowledge(settings), make_documents(settings)
-        shared = make_skills(settings)
+        shared = make_skills(settings, pool)
         parts = (sign_ins, settings.sandbox_folder, loom, known, written, shared)
         agents = build_agents(model, queue, *parts, settings.assistant_skills)
         custom = CustomBuilder(model, queue, *parts)

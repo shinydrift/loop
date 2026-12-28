@@ -189,6 +189,8 @@ class Watching:
         repositories = self.fixed.repositories if self.fixed else ()
         if agent := await self.agents.from_settings(repositories):
             self.fixed.agent_key = agent.key
+            if agent.paused:
+                repositories = ()
         for repository in repositories:
             try:
                 await self.fixed.take_new(repository)

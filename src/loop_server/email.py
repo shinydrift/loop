@@ -164,14 +164,15 @@ class EmailWatcher:
         """Queue a run for each new email that may need a reply. Says whether there was any."""
         address = self.mailbox.address
         agent = await self.agents.for_inbox(self.person)
+        agent = None if agent and agent.paused else agent
         async with self.queue.pool.connection() as conn:
             cur = await conn.execute(
                 "select bookmark from mailboxes where address = %s", (address,)
             )
             row = await cur.fetchone()
         old = row["bookmark"] if row else None
-        # Without an agent, the bookmark still moves on. So one that is added again starts with what
-        # arrives from then on.
+        # Without an agent, the bookmark still moves on. So one that is added again or resumed
+        # starts with what arrives from then on.
         emails, new = await self.mailbox.new_emails(old if agent else None)
         async with self.queue.pool.connection() as conn, conn.transaction():
             # Moving the bookmark and queueing the work happen together or not at all. If
