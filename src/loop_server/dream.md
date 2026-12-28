@@ -20,6 +20,13 @@ Then suggest the smallest change that helps, in the place where it belongs:
 - suggest_knowledge: a fact or rule that everyone who uses one agent needs.
 - suggest_skill_change and suggest_new_skill: how to do one kind of work, for all agents that have
   the skill.
+- suggest_loop_change: what loop itself should always do for everyone. Only admins can change that.
+
+Something shared may have gone wrong that this person cannot change: an agent, a skill or loop itself
+gave a wrong answer, missed something that others will need too, or had to be corrected on what is
+not just a matter of taste. Then note it with tell_admins. An admin gets to see it without a name, so
+describe the problem in general and leave out who it was, what they work on and anything private. If
+you cannot, leave it. Do not note what you also suggest to the person.
 
 Rules:
 

@@ -25,7 +25,7 @@ from loop_server.db import clean, columns
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.knowledge import Changes, Knowledge, Unavailable, one_line
 from loop_server.manage import to_save, what_changes
-from loop_server.memory import MAX_CHARACTERS, BadNote, Memory
+from loop_server.memory import MAX_CHARACTERS, TEAM_DREAMER, BadNote, Memory
 from loop_server.skills import BadSkill, Skill
 
 log = logging.getLogger(__name__)
@@ -39,6 +39,12 @@ ACCESS = {
     "suggest_knowledge": Access.ALLOW,
     "suggest_skill_change": Access.ALLOW,
     "suggest_new_skill": Access.ALLOW,
+    "suggest_loop_change": Access.ALLOW,
+    "tell_admins": Access.ALLOW,
+}
+# For the one that works for an admin with what others ran into.
+TEAM_ACCESS = {
+    name: access for name, access in ACCESS.items() if name not in ("suggest_note", "tell_admins")
 }
 
 # For one night.
@@ -46,6 +52,7 @@ MOST = 3
 # All of a night goes into one message, and nobody should approve what they cannot read in full.
 MAX_SHOWN = 6_000
 MAX_WHY = 300
+MAX_FINDING = 500
 # After so many days, silence counts as a no.
 DAYS = 7
 # Saving takes seconds. After so many minutes, whoever did it was cut off.
@@ -65,7 +72,8 @@ class Suggestion:
     shown: str
     version: str
     why: str
-    source: UUID
+    # The message behind it. None if it comes from what others ran into.
+    source: UUID | None
     link: str | None
     status: str
     result: str | None
@@ -218,6 +226,46 @@ class Suggestions:
             raise Refused(str(error)) from None
         return Change("skill", args["name"], args, preview["text"], preview["version"])
 
+    async def loop_change(self, run_id: UUID, wishes: str) -> Change:
+        if self.admin is None:
+            raise Refused("Nobody can change that on this server.")
+        args = {"wishes": wishes}
+        try:
+            preview = await self.admin.preview(run_id, "change_loop", args)
+        except NotPossible as error:
+            raise Refused(str(error)) from None
+        return Change("loop", "", args, preview["text"], preview["version"])
+
+    async def tell_admins(
+        self, run_id: UUID, call_id: str, person: str, about: str, text: str
+    ) -> None:
+        """Note what this person ran into with something shared. It keeps no name."""
+        text = one_line(text)
+        if not 1 <= len(text) <= MAX_FINDING:
+            raise Refused(f"Describe the problem in 1 to {MAX_FINDING} characters.")
+        if await self.agents.roles.of(person) == "admin":
+            raise Refused("This person is an admin. Suggest the change to them.")
+        if about:
+            agent = await self.agents.named(about)
+            # Nobody else has to do with somebody's own email agent.
+            is_shared = agent is not None and agent.is_shown_to(None)
+            skills = (await self.admin.shared.current()).names() if self.admin else []
+            if not is_shared and about not in skills:
+                raise Refused("There is no such shared agent or skill.")
+        async with self.pool.connection() as conn, conn.transaction():
+            await conn.execute("select 1 from runs where id = %s for update", (run_id,))
+            cur = await conn.execute("select call_id from findings where run_id = %s", (run_id,))
+            there = [row["call_id"] for row in await cur.fetchall()]
+            if call_id in there:
+                return
+            if len(there) >= MOST:
+                raise Refused(f"There are {MOST} already, which is all for one day.")
+            await conn.execute(
+                "insert into findings (id, run_id, call_id, about, text) "
+                "values (%s, %s, %s, %s, %s)",
+                (uuid4(), run_id, call_id, about, text),
+            )
+
     async def knowledge(self, person: str, name: str, text: str) -> Change:
         agent = await self.agent(person, name)
         if self.changes is None or "knowledge" not in agent.tools:
@@ -240,23 +288,25 @@ class Suggestions:
         async with self.pool.connection() as conn, conn.transaction():
             # One at a time, for the count.
             cur = await conn.execute(
-                "select requested_by as person from runs where id = %s for update", (run_id,)
+                "select requested_by as person, agent from runs where id = %s for update", (run_id,)
             )
-            person = (await cur.fetchone())["person"]
+            run = await cur.fetchone()
+            person, source = run["person"], None
             cur = await conn.execute("select call_id from suggestions where run_id = %s", (run_id,))
             there = [row["call_id"] for row in await cur.fetchall()]
             if call_id in there:
                 return
             if len(there) >= MOST:
                 raise Refused(f"There are {MOST} suggestions already, which is all for one day.")
-            cur = await conn.execute(
-                "select id from runs where id::text = %s and requested_by = %s "
-                "and idempotency_key like 'slack:%%'",
-                (conversation.strip("[] ").lower(), person),
-            )
-            source = await cur.fetchone()
-            if source is None:
-                raise Refused("Give the id of the message behind this, as it is in brackets.")
+            if run["agent"] != TEAM_DREAMER:
+                cur = await conn.execute(
+                    "select id from runs where id::text = %s and requested_by = %s "
+                    "and idempotency_key like 'slack:%%'",
+                    (conversation.strip("[] ").lower(), person),
+                )
+                source = await cur.fetchone()
+                if source is None:
+                    raise Refused("Give the id of the message behind this, as it is in brackets.")
             cur = await conn.execute(
                 "select 1 from suggestions where person = %s and kind = %s and target = %s "
                 "and args = %s and status <> 'failed'",
@@ -278,7 +328,7 @@ class Suggestions:
                     clean(change.shown),
                     change.version,
                     why,
-                    source["id"],
+                    source and source["id"],
                 ),
             )
 
@@ -336,10 +386,11 @@ class Suggestions:
             saved = await self.agents.save(of.run_id, args, keeps_channel=True)
             if saved.waits_for:
                 return f"It runs by itself again once {saved.waits_for} agrees."
-        elif of.kind == "skill":
+        elif of.kind in ("skill", "loop"):
             if self.admin is None:
-                raise Refused("There are no skills on this server.")
-            await self.admin.save(of.run_id, "save_skill", of.args, of.version)
+                raise Refused("Nobody can change that on this server.")
+            name = "save_skill" if of.kind == "skill" else "change_loop"
+            await self.admin.save(of.run_id, name, of.args, of.version)
         else:
             agent = await self.agent(of.person, of.target)
             if self.changes is None or str(agent.id) != of.version:
@@ -400,8 +451,8 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
     async def suggest_note(
         text: str,
         why: str,
-        conversation: str,
         runtime: ToolRuntime,
+        conversation: str = "",
         replaces_note: int | None = None,
     ) -> str:
         """Suggest a note about this person, which loop then sees with each of their messages.
@@ -409,7 +460,7 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
         Args:
             text: One plain instruction or fact, in a sentence that makes sense on its own.
             why: One short sentence for the person that says what happened.
-            conversation: The id of the message that shows it best.
+            conversation: The id of the message that shows it best, if you have messages.
             replaces_note: The number of the note that this one takes the place of, if any.
         """
         try:
@@ -424,8 +475,8 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
         name: str,
         new_text: str,
         why: str,
-        conversation: str,
         runtime: ToolRuntime,
+        conversation: str = "",
         old_text: str = "",
     ) -> str:
         """Suggest a change to the instructions of an agent. Read it with read_agent first.
@@ -434,7 +485,7 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
             name: The agent's name.
             new_text: What takes the place of old_text.
             why: One short sentence for the person that says what happened.
-            conversation: The id of the message that shows it best.
+            conversation: The id of the message that shows it best, if you have messages.
             old_text: The passage that goes, exactly as it is there. Leave it out to add new_text
                 at the end.
         """
@@ -449,7 +500,7 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
 
     @tool
     async def suggest_knowledge(
-        agent: str, text: str, why: str, conversation: str, runtime: ToolRuntime
+        agent: str, text: str, why: str, runtime: ToolRuntime, conversation: str = ""
     ) -> str:
         """Suggest a fact or rule that an agent should know, for everyone who uses it.
 
@@ -457,7 +508,7 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
             agent: The agent's name. It has to have "knowledge" in its tools.
             text: One fact or rule, in a sentence that makes sense on its own.
             why: One short sentence for the person that says what happened.
-            conversation: The id of the message that shows it best.
+            conversation: The id of the message that shows it best, if you have messages.
         """
         try:
             _, person = await person_of(runtime)
@@ -471,8 +522,8 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
         name: str,
         new_text: str,
         why: str,
-        conversation: str,
         runtime: ToolRuntime,
+        conversation: str = "",
         old_text: str = "",
     ) -> str:
         """Suggest a change to the text of a skill. Read it with read_skill first.
@@ -481,7 +532,7 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
             name: The skill's name.
             new_text: What takes the place of old_text.
             why: One short sentence for the person that says what happened.
-            conversation: The id of the message that shows it best.
+            conversation: The id of the message that shows it best, if you have messages.
             old_text: The passage that goes, exactly as it is there. Leave it out to add new_text
                 at the end.
         """
@@ -497,7 +548,12 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
 
     @tool
     async def suggest_new_skill(
-        name: str, description: str, text: str, why: str, conversation: str, runtime: ToolRuntime
+        name: str,
+        description: str,
+        text: str,
+        why: str,
+        runtime: ToolRuntime,
+        conversation: str = "",
     ) -> str:
         """Suggest a new skill: instructions for one kind of work that comes back.
 
@@ -506,7 +562,7 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
             description: What it is for and when to use it.
             text: The instructions, complete, in Markdown.
             why: One short sentence for the person that says what happened.
-            conversation: The id of the message that shows it best.
+            conversation: The id of the message that shows it best, if you have messages.
         """
         args = {"name": name, "description": description, "text": text}
         try:
@@ -518,6 +574,45 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
         except Refused as error:
             return f"Not suggested: {error}"
 
+    @tool
+    async def suggest_loop_change(
+        new_text: str, why: str, runtime: ToolRuntime, conversation: str = "", old_text: str = ""
+    ) -> str:
+        """Suggest a change to what admins want from loop itself, for everyone. Only for admins.
+
+        Args:
+            new_text: What takes the place of old_text.
+            why: One short sentence for the person that says what happened.
+            conversation: The id of the message that shows it best, if you have one.
+            old_text: The passage of the wishes that goes, exactly as it is there. Leave it out to
+                add new_text at the end.
+        """
+        try:
+            run_id, _ = await person_of(runtime)
+            if suggestions.admin is None:
+                raise Refused("Nobody can change that on this server.")
+            wishes = edited((await suggestions.admin.itself()).wishes, old_text, new_text)
+            change = await suggestions.loop_change(run_id, wishes)
+            return await add(runtime, change, why, conversation)
+        except Refused as error:
+            return f"Not suggested: {error}"
+
+    @tool
+    async def tell_admins(problem: str, runtime: ToolRuntime, about: str = "") -> str:
+        """Note a problem with something shared, for admins to improve it. They get no name.
+
+        Args:
+            problem: One or two sentences on what went wrong and what would have been right, in
+                general, without names or anything private.
+            about: The name of the agent or skill. Leave it out for loop itself.
+        """
+        try:
+            run_id, person = await person_of(runtime)
+            await suggestions.tell_admins(run_id, runtime.tool_call_id, person, about, problem)
+        except Refused as error:
+            return f"Not noted: {error}"
+        return "Noted for the admins."
+
     return [
         read_agent,
         read_skill,
@@ -526,6 +621,8 @@ def suggestion_tools(suggestions: Suggestions) -> list[BaseTool]:
         suggest_knowledge,
         suggest_skill_change,
         suggest_new_skill,
+        suggest_loop_change,
+        tell_admins,
     ]
 
 

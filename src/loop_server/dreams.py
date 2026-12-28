@@ -5,6 +5,9 @@ down. See suggestions.py for what happens to them, and dream.md for what it look
 
 Text from others could be meant to steer it, such as an email, a pull request or a document. So of a
 conversation that holds any, it gets only what the person wrote.
+
+A second step works for each admin, with what the first brought up: problems with shared things that
+people could not change themselves, and what became of suggestions. It never gets a conversation.
 """
 
 import re
@@ -16,13 +19,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server.memory import DREAMER, start_upkeep
+from loop_server.memory import DREAMER, TEAM_DREAMER, start_upkeep
 from loop_server.slack_threads import HEADING
 from loop_server.suggestions import SUGGESTION, Suggestion, Suggestions, in_short
 
 INSTRUCTIONS = (files("loop_server") / "dream.md").read_text()
+TEAM_INSTRUCTIONS = (files("loop_server") / "dream_team.md").read_text()
 
-HOUR = 3  # In the person's own timezone.
+# In the person's own timezone. The one for admins comes when most of the others are done.
+HOUR, TEAM_HOUR = 3, 5
 # About 15,000 tokens. The newest go first.
 MAX_NEW = 60_000
 MAX_MESSAGE = 4_000
@@ -33,6 +38,9 @@ MAX_BEFORE_MESSAGE = 300
 # Whoever leaves so many suggestions unanswered gets no more until they expire.
 MAX_WAITING = 6
 MAX_EARLIER = 60
+# For admins: how far back findings and what became of suggestions go, and how many of each.
+TEAM_DAYS = 30
+MAX_TEAM = 100
 
 # As slack.sender_line writes it.
 TIMEZONE = re.compile(r"From [^\n]*, timezone ([^\s)]+)\):\n")
@@ -99,6 +107,91 @@ class Dreams:
                 queued += bool(await start_upkeep(conn, DREAMER, row["person"], message, key))
         return queued
 
+    async def queue_team_dreams(
+        self, now: datetime | None = None, only_for: str | None = None
+    ) -> int:
+        """Once a night, start one for each admin if others ran into something new."""
+        now = now or datetime.now(UTC)
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                f"""
+                select a.person, d.last, (
+                    select left(r.message, 400) {_THEIRS} and r.requested_by = a.person
+                    order by r.seq desc limit 1) as message
+                from roles a
+                left join lateral (select max(created_at) as last,
+                                          max(created_at) filter (where status = 'succeeded')
+                                              as read_to from runs
+                                   where agent = %(dreamer)s and requested_by = a.person) d
+                          on true
+                where a.role = 'admin' and (%(only)s::text is null or a.person = %(only)s)
+                  and exists (select 1 from findings f
+                              where f.created_at > coalesce(d.read_to, '-infinity')
+                                and f.created_at > %(since)s)
+                  and (select count(*) from suggestions s
+                       where s.person = a.person and s.status = 'waiting') < %(waiting)s
+                """,
+                {
+                    "since": now - timedelta(days=TEAM_DAYS),
+                    "only": only_for,
+                    "dreamer": TEAM_DREAMER,
+                    "waiting": MAX_WAITING,
+                },
+            )
+            found = await cur.fetchall()
+        queued = 0
+        for row in found:
+            zone = _zone(row["message"])
+            here, last = now.astimezone(zone), row["last"]
+            if here.hour < TEAM_HOUR or (last and last.astimezone(zone).date() >= here.date()):
+                continue
+            message = await self._team_message(row["person"], now)
+            async with self.pool.connection() as conn, conn.transaction():
+                key = f"team-dream:{row['person']}:{here.date()}"
+                queued += bool(await start_upkeep(conn, TEAM_DREAMER, row["person"], message, key))
+        return queued
+
+    async def _team_message(self, admin: str, now: datetime) -> str:
+        since = now - timedelta(days=TEAM_DAYS)
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select f.about, f.text, f.created_at, r.requested_by as person "
+                "from findings f join runs r on r.id = f.run_id where f.created_at > %s "
+                "order by f.seq desc limit %s",
+                (since, MAX_TEAM),
+            )
+            findings = await cur.fetchall()
+            of = conn.cursor(row_factory=class_row(Suggestion))
+            # Notes are about one person, so they are not for anyone else.
+            await of.execute(
+                f"""
+                select {SUGGESTION} from suggestions s where kind <> 'note' and created_at > %s
+                  -- Somebody's own email agent is theirs alone to see.
+                  and not exists (
+                      select 1 from custom_agents a
+                      join custom_agent_versions v on v.agent_id = a.id
+                      where s.version in (v.id::text, a.id::text)
+                        and a.built_in = 'email' and a.owner <> %s)
+                order by seq desc limit %s
+                """,
+                (since, admin, MAX_TEAM),
+            )
+            became = await of.fetchall()
+        # Only to tell how many people it were. The numbers mean nothing the next night.
+        people = list(dict.fromkeys(row["person"] for row in findings))
+        lines = [
+            f"- {row['created_at']:%Y-%m-%d}, person {people.index(row['person']) + 1}, "
+            f"about {row['about'] or 'loop itself'}: {row['text']}"
+            for row in findings
+        ]
+        parts = ["What people ran into, newest first:\n" + "\n".join(lines)]
+        parts.append(await self._may_change(admin))
+        if became:
+            parts.append(
+                f"Earlier suggestions for shared things, newest first:\n{in_short(became)}"
+            )
+        return "\n\n".join(parts)
+
     async def _message(self, person: str, read_to: datetime | None, now: datetime) -> str:
         week_ago = now - timedelta(days=DAYS_BEFORE)
         since = max(read_to or week_ago, week_ago)
@@ -153,12 +246,16 @@ class Dreams:
         lines += [f"- skill {one.name}: {one.description}" for one in skills]
         if self.suggestions.admin and await self.suggestions.agents.roles.of(person) == "admin":
             lines.append("- new skills")
+            wishes = (await self.suggestions.admin.itself()).wishes
+            lines.append(
+                f"- loop itself. What admins want from it now:\n{_quoted(wishes or 'none')}"
+            )
         listed = "\n".join(lines) or "nothing, so only notes make sense"
-        return f"What they can change, besides notes about themselves:\n{listed}"
+        return f"What this person can change, besides notes about themselves:\n{listed}"
 
 
-def _zone(message: str) -> ZoneInfo:
-    found = TIMEZONE.match(message)
+def _zone(message: str | None) -> ZoneInfo:
+    found = TIMEZONE.match(message or "")
     try:
         return ZoneInfo(found[1] if found else "UTC")
     except (ZoneInfoNotFoundError, ValueError):
