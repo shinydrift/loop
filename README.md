@@ -233,6 +233,7 @@ need no Slack for it.
 - **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
   agent's page are its instructions, tools, skills and schedule, its earlier versions, and
   [what it knows](#what-an-agent-knows). People can add and change agents there.
+- **[Goals](#goals)**: what agents are meant to achieve, and whether they do.
 - **Evals**, for admins: the results of the [practice cases](#check-a-change), run by run, with what
   failed and why.
 - **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
@@ -352,6 +353,7 @@ asking loop. What comes in starts them, so you do not ask them anything.
 | `pull-requests`, for the repositories [in the settings](#pull-request-summaries) | A new pull request | Admins |
 | `learner` and `tidier`, for [notes](#memory) | A draft that you changed, and the night | Nobody, as they are upkeep |
 | `dreamer` and `team-dreamer`, for [suggestions](#dreaming) | The night | Nobody, as they are upkeep |
+| `goal-checker`, for [goals](#goals) | Once a week, for each agent with such a goal | Nobody, as it is upkeep |
 
 - **Tell loop how you want it**: "Keep my email drafts to three sentences". That adds to the
   instructions that come with the job, and counts from the next email or pull request on.
@@ -1046,6 +1048,30 @@ reason, a link to the conversation and two buttons. **Nothing changes until they
   person's daily share, and as much again for an admin when there are new notes from the team. One model call that is under way can pass that. **`0` turns dreaming off.** With
   [your own Claude plan](#your-own-claude-plan), it uses some of the plan, and only for you. Nobody else can
   then use loop, so there are no notes from the team either.
+
+## Goals
+
+In the [web application](#the-web-application), whoever may change an agent can say what it is meant to
+achieve. Admins can set goals for loop itself too. There are two kinds:
+
+- **Counting** uses what loop records anyway, over the last 7 days: the share of runs that fail, how long a
+  run typically takes, what the agent costs, how often it runs, and for email how many drafts were sent
+  with little or no editing. It costs nothing.
+- **Reading answers** is for what cannot be counted, such as "Gives the order number". Once a week, a model
+  reads up to 20 of the agent's answers from the last 7 days, picked at random, and says for each whether
+  it does that. The first reading is within minutes, if the agent has answered something.
+
+What to know:
+
+- **A missed goal shows on the health page**, and goes along when loop looks for changes to
+  [suggest](#dreaming): to admins for all agents, and to others for their own. Nothing changes without a yes.
+- **A reading costs money**: up to `LOOP_MAX_GOAL_USD` ($0.50) for an agent and week, as part of the daily
+  share of whoever set the goal. One model call that is under way can pass that. **`0` turns reading off.**
+  With [your own Claude plan](#your-own-claude-plan), only goals that you set are read.
+- **The model reads what people asked the agent, whoever they are.** What it says about single answers is
+  only for admins, who can read the conversations anyway. Others see the numbers.
+- **The model can be wrong.** Look at what it says was missed before you change an agent for it.
+- Goals for somebody's own email agent are theirs alone.
 
 ## Backups
 

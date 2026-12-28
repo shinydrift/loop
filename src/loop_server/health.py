@@ -16,8 +16,9 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 from loop_server.db import RunQueue
+from loop_server.goals import Goals
 from loop_server.memory import UPKEEP
-from loop_server.traces import SECONDS, tool_name
+from loop_server.traces import SECONDS, WORKED, tool_name
 from loop_server.visits import Visitor
 
 RANGES = {1: "Today", 7: "Last 7 days", 30: "Last 30 days"}
@@ -46,23 +47,6 @@ _RUNS = f"""
     ) r where %(agent)s::text is null or r.agent_shown = %(agent)s
 """
 
-# The time in which a worker had each run, as worked() in traces.py counts it. What went on between
-# the last sign of a worker that crashed and the next start is not known, so it is left out.
-WORKED = """
-    select run_id, sum(extract(epoch from until - created_at)) filter (where is_held) as seconds
-    from (
-        select e.run_id, e.created_at,
-               lead(e.created_at) over w as until,
-               coalesce(max(e.id) filter (where e.kind = 'started') over w, 0)
-                 > coalesce(max(e.id) filter (where e.kind in ('waiting', 'succeeded', 'failed',
-                     'stopped', 'retry_scheduled', 'limit_reached', 'released')) over w, 0)
-                 and lead(e.kind) over w is distinct from 'started' as is_held
-        from run_events e join shown on shown.id = e.run_id
-        where shown.status in ('succeeded', 'failed')
-        window w as (partition by e.run_id order by e.id)
-    ) steps group by run_id
-"""
-
 
 @dataclass(frozen=True)
 class Alert:
@@ -71,6 +55,7 @@ class Alert:
     agent: str
     text: str
     link: str = ""
+    leads_to: str = "conversation"
 
 
 @dataclass
@@ -161,6 +146,7 @@ class Watch:
     def __init__(self, pool: AsyncConnectionPool, settings: Settings) -> None:
         self.pool = pool
         self.settings = settings
+        self.goals = Goals(pool)
 
     async def look(self, visitor: Visitor, days: int = 7, agent: str | None = None) -> Health:
         now = datetime.now(UTC)
@@ -186,6 +172,13 @@ class Watch:
                 *(self._waiting(row, now) for row in waits[:MAX_WAITS]),
             ]
             limits = await RunQueue(self.pool).limits(conn)
+        alerts += [
+            Alert(
+                "Failed", "Goal missed", one.agent, f"{one.title}. {one.note}.", "/goals", "goals"
+            )
+            for one in await self.goals.look(visitor.person)
+            if one.state == "Missed" and agent in (None, one.agent)
+        ]
         day_limit = None
         if visitor.is_admin and not agent:
             day_limit = float(limits.get("max_day_usd", self.settings.max_day_usd))

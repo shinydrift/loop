@@ -11,8 +11,7 @@ from uuid import UUID
 
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server.health import WORKED
-from loop_server.traces import AGENT, NAME, SECONDS, Clock, without_sender, worked
+from loop_server.traces import AGENT, NAME, SECONDS, WORKED, Clock, without_sender, worked
 from loop_server.visits import Visitor
 
 DAYS = 7
