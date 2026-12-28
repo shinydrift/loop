@@ -143,7 +143,7 @@ async def test_signing_in_with_google(queue, browser):
     assert asked["redirect_uri"] == f"{URL}/signed-in"
     answer = {"code": "good", "state": asked["state"]}
     entered = await browser.get("/signed-in", params=answer)
-    assert (entered.status_code, entered.headers["location"]) == (303, LIST)
+    assert (entered.status_code, entered.headers["location"]) == (303, "/health")
     kept = entered.headers["set-cookie"].lower()
     assert "httponly" in kept and "samesite=lax" in kept
     [form] = browser.google.forms
@@ -211,11 +211,11 @@ async def test_signing_in_leads_back_to_the_page_but_never_to_another_site(queue
         "/sign-out",
         "\u20ac",
     ):
-        assert (await enter(browser, queue, BOB, odd)).headers["location"] == LIST
+        assert (await enter(browser, queue, BOB, odd)).headers["location"] == "/health"
     # Google sends people back to one address only, so signing in begins there.
     page = await browser.get("http://localhost:8001/sign-in")
     assert page.headers["location"].startswith(f"{URL}/sign-in")
-    assert (await browser.get("/")).headers["location"] == LIST
+    assert (await browser.get("/")).headers["location"] == "/health"
     assert (await browser.get("/healthz")).json() == {"status": "ok"}
 
 
