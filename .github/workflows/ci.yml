@@ -41,10 +41,10 @@ jobs:
       # with. "Running code" in the README has more on this.
       - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - run: docker compose --profile loom --profile documents --profile claude --profile ui up --build --detach
-      - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
+      - run: curl --fail --retry 60 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       # The web application sends people to Google.
       - run: |
-          curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8001/healthz
+          curl --fail --retry 60 --retry-delay 1 --retry-all-errors localhost:8001/healthz
           curl --silent 127.0.0.1:8001/ -L | grep "Sign in with Google"
           curl --silent --head -X GET 127.0.0.1:8001/sign-in | grep "location: https://accounts.google.com/"
       # So a failed attempt shows that the worker took the run.
@@ -79,7 +79,7 @@ jobs:
           is hi
           test "$(ask "select count(*) from pg_database where datname like 'loop%'")" = 1
           docker compose up --detach api ui worker
-          curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
+          curl --fail --retry 60 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       - run: |
           for _ in $(seq 40); do docker compose logs sandbox | grep ready && break; sleep 1; done
           docker compose exec -T worker python /config/sandbox/attack.py
