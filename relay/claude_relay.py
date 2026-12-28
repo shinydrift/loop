@@ -59,7 +59,7 @@ class Problem(Exception):
         self.status = status
 
 
-REFUSED, LIMIT, PASSING = 422, 429, 503
+REFUSED, LIMIT, PASSING, TOO_LONG = 422, 429, 503, 504
 
 
 class Claude:
@@ -139,7 +139,7 @@ class Claude:
                 timeout=CALL_SECONDS,
             )
         except subprocess.TimeoutExpired:
-            raise Problem(PASSING, "Claude Code took too long to answer.") from None
+            raise Problem(TOO_LONG, "Claude Code took too long to answer.") from None
         events = []
         for line in done.stdout.splitlines():
             try:

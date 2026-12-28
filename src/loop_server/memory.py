@@ -16,7 +16,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server.db import Run, clean, insert_run
+from loop_server.db import RUN, Run, clean, columns, insert_run
 from loop_server.guard import Access, current_run_id
 
 LEARNER, TIDIER = "learner", "tidier"
@@ -46,6 +46,9 @@ class Note:
     written_by: str | None
 
 
+NOTE = columns(Note)
+
+
 def owner_of(run: Run) -> str:
     return run.requested_by or "api"
 
@@ -58,7 +61,8 @@ class Memory:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Note))
             await cur.execute(
-                "select * from notes where owner = %s and (%s or removed_at is null) order by id",
+                f"select {NOTE} from notes where owner = %s and (%s or removed_at is null) "
+                "order by id",
                 (owner, removed),
             )
             return await cur.fetchall()
@@ -89,12 +93,12 @@ class Memory:
         async with self.pool.connection() as conn, conn.transaction():
             await _lock(conn, owner)
             cur = conn.cursor(row_factory=class_row(Note))
-            await cur.execute("select * from notes where written_by = %s", (written_by,))
+            await cur.execute(f"select {NOTE} from notes where written_by = %s", (written_by,))
             if written := await cur.fetchone():
                 return written
             await _remove_learned(conn, owner, replaces)
             await cur.execute(
-                "select * from notes where owner = %s and removed_at is null", (owner,)
+                f"select {NOTE} from notes where owner = %s and removed_at is null", (owner,)
             )
             active = await cur.fetchall()
             for note in active:
@@ -104,7 +108,7 @@ class Memory:
                 raise BadNote(f"There are already {MAX_NOTES} notes. Remove or merge some first.")
             await cur.execute(
                 "insert into notes (owner, text, source, written_by) values (%s, %s, %s, %s) "
-                "returning *",
+                f"returning {NOTE}",
                 (owner, text, source, written_by),
             )
             return await cur.fetchone()
@@ -253,7 +257,7 @@ async def _owner(memory: Memory, runtime: ToolRuntime) -> str:
     # From the run itself, so that no message can make the agent change someone else's notes.
     async with memory.pool.connection() as conn:
         cur = conn.cursor(row_factory=class_row(Run))
-        await cur.execute("select * from runs where id = %s", (current_run_id(runtime),))
+        await cur.execute(f"select {RUN} from runs where id = %s", (current_run_id(runtime),))
         return owner_of(await cur.fetchone())
 
 

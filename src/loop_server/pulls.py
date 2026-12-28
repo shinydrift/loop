@@ -252,7 +252,8 @@ class PullRequestWatcher:
         """Queue a run for each new pull request, once it is no longer a draft. Says how many."""
         async with self.queue.pool.connection() as conn:
             cur = await conn.execute(
-                "select * from repositories where name = %s and agent_id is not distinct from %s",
+                "select first_number, seen_at from repositories "
+                "where name = %s and agent_id is not distinct from %s",
                 (repository, self.agent_id),
             )
             seen = await cur.fetchone()

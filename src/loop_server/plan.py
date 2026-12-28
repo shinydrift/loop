@@ -13,7 +13,12 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 import aiohttp
-from langchain_core.exceptions import ModelAPIError, ModelConnectionError, ModelError
+from langchain_core.exceptions import (
+    ModelAPIError,
+    ModelConnectionError,
+    ModelError,
+    ModelTimeoutError,
+)
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -29,6 +34,8 @@ from pydantic import SecretStr
 
 # A little longer than the relay gives Claude Code.
 SECONDS = 300
+# What the relay answers when it gave up on Claude Code.
+TOO_LONG = 504
 
 FORM = """
 
@@ -52,6 +59,10 @@ class PlanProblem(ModelError):
 
 class RelayAway(ModelConnectionError):
     """The relay does not answer. The message is for people."""
+
+
+class PlanSilent(ModelTimeoutError):
+    """Claude Code took too long. The message is for people."""
 
 
 class ClaudePlan(BaseChatModel):
@@ -98,7 +109,9 @@ class ClaudePlan(BaseChatModel):
                 session.request(method, self.url, json=question, headers=headers) as response,
             ):
                 status, body = response.status, await response.json()
-        except (aiohttp.ClientError, TimeoutError, ValueError) as error:
+        except TimeoutError as error:
+            raise PlanSilent("The Claude relay took too long to answer.") from error
+        except (aiohttp.ClientError, ValueError) as error:
             raise RelayAway(
                 "The Claude relay does not answer. Is it running? "
                 "docker compose --profile claude up -d relay starts it."
@@ -106,6 +119,8 @@ class ClaudePlan(BaseChatModel):
         if status == 200:
             return body
         text = body.get("error") or f"The Claude relay answered with status {status}."
+        if status == TOO_LONG:
+            raise PlanSilent(text)
         raise ModelAPIError(text) if status >= 500 else PlanProblem(text, status)
 
 

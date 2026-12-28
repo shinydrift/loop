@@ -142,7 +142,7 @@ async def test_what_is_not_the_agents_fault_is_void(queue, settings, person, jud
 
 async def test_the_limit_covers_the_person_and_the_judge(queue, settings):
     result, costs, *_ = await hold(settings, case(), None, ["Hi", "Hi"] * 5, max_usd=Decimal(3))
-    assert "SpendCapReached" in result.problems[0] and not result.void
+    assert "DayLimitReached" in result.problems[0] and not result.void
     assert costs.total == 3 and result.text.startswith("Person: Hi")
 
 
