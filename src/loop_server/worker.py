@@ -9,6 +9,7 @@ from functools import partial
 from typing import Any
 from uuid import UUID
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
@@ -33,10 +34,12 @@ from loop_server.guard import (
     SpendMeter,
 )
 from loop_server.memory import Memory, owner_of
+from loop_server.models import Models
 from loop_server.plan import PlanProblem, PlanUsedUp
 from loop_server.retention import delete_old
 from loop_server.schedules import Schedules
 from loop_server.skills import make_skills
+from loop_server.tuning import Tuning
 
 log = logging.getLogger(__name__)
 
@@ -136,11 +139,19 @@ class Worker:
         agent: CompiledStateGraph,
         settings: Settings,
         others: Mapping[str, CompiledStateGraph] | None = None,
-        build_custom: Callable[[str, str | None], Awaitable[Built]] | None = None,
+        build_custom: Callable[..., Awaitable[Built]] | None = None,
+        models: Models | None = None,
+        build_itself: Callable[[BaseChatModel], CompiledStateGraph] | None = None,
     ) -> None:
+        """models: those that admins can choose from.
+        build_itself: makes the assistant with one of them."""
         self.queue = queue
         self.agents = {"assistant": agent, **(others or {})}
         self.build_custom = build_custom
+        self.models = models
+        self.build_itself = build_itself
+        self.itself_with: dict[str, CompiledStateGraph] = {}
+        self.tuning = Tuning(queue.pool)
         self.settings = settings
         self.price = settings.price()
         self.schedules = Schedules(queue.pool)
@@ -233,10 +244,23 @@ class Worker:
             await _stop(work)
             await _stop(lease)
 
+    async def _chosen_model(self, run: Run) -> str | None:
+        """The model that an admin chose for the agent of this run, if there is one."""
+        chosen = await self.tuning.model_of_run(run.agent) if self.models else None
+        if chosen and (problem := self.models.problem(chosen)):
+            # Someone took its key out of the settings since.
+            log.warning("run %s: goes on with the usual model. %s", run.id, problem)
+            return None
+        return chosen
+
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
         is_own, knows = True, ""
+        chosen = await self._chosen_model(run)
+        if chosen:
+            meter.use(self.models.settings_for(chosen))
         if self.build_custom and run.agent.startswith(PREFIX):
-            built = await self.build_custom(run.agent, run.requested_by)
+            others = {"model": self.models.get(chosen)} if chosen else {}
+            built = await self.build_custom(run.agent, run.requested_by, **others)
             agent, is_own, knows = built.graph, built.is_own, built.knows
             if run.asked_by and not is_own:
                 # Its answer goes to the assistant, which can do more than this agent.
@@ -248,6 +272,10 @@ class Worker:
             # A run whose agent is missing fails. It must not reach the general one, which has
             # more tools.
             agent = self.agents.get(run.agent)
+            if chosen and self.build_itself:
+                if chosen not in self.itself_with:
+                    self.itself_with[chosen] = self.build_itself(self.models.get(chosen))
+                agent = self.itself_with[chosen]
             if run.agent == "assistant" and self.build_custom:
                 knows = await whom_to_ask(self.custom, run.requested_by)
                 knows += await self.itself.as_text()

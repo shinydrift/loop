@@ -24,6 +24,8 @@ from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.manage import Manage
 from loop_server.offers import Offers
 from loop_server.skills import MAX_NAME, NAME, BadSkill, Skill, Skills, one_line
+from loop_server.tuning import CHANGES as TUNING_CHANGES
+from loop_server.tuning import TuningAdmin
 from loop_server.wording import changed_lines, label, lines, value
 
 ACCESS = {
@@ -253,8 +255,10 @@ class Rules:
         agents: CustomAgents,
         admin: Admin | None = None,
         connecting: ConnectionAdmin | None = None,
+        tuning: TuningAdmin | None = None,
     ) -> None:
         self.agents = agents
+        self.tuning = tuning
         self.connecting = connecting
         self.manage = Manage(agents)
         self.offers = Offers(agents)
@@ -267,6 +271,8 @@ class Rules:
             return await self.offers.refusal(run_id, tool_name, args)
         if tool_name in CONNECTION_CHANGES:
             return await self.connecting.refusal(run_id, tool_name, args)
+        if tool_name in TUNING_CHANGES:
+            return await self.tuning.refusal(run_id, tool_name, args)
         if tool_name in ACCESS:
             return await self.admin.refusal(run_id, tool_name, args)
         return await self.agents.refusal(run_id, tool_name, args)
@@ -280,6 +286,8 @@ class Rules:
             return await self.offers.preview(run_id, tool_name, args)
         if tool_name in CONNECTION_CHANGES:
             return await self.connecting.preview(run_id, tool_name, args)
+        if tool_name in TUNING_CHANGES:
+            return await self.tuning.preview(run_id, tool_name, args)
         if tool_name in ACCESS:
             return await self.admin.preview(run_id, tool_name, args)
         return await self.agents.preview(run_id, tool_name, args)

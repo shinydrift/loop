@@ -21,6 +21,7 @@ from loop_server import (
     offers,
     sandbox,
     skills,
+    tuning,
 )
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
@@ -92,6 +93,7 @@ def make_tools(
     shared: Skills | None = None,
     admins: "admin.Admin | None" = None,
     connecting: "connection_admin.ConnectionAdmin | None" = None,
+    tuned: "tuning.TuningAdmin | None" = None,
 ) -> list[BaseTool]:
     agents = custom.CustomAgents(pool, shared)
     return [
@@ -107,6 +109,7 @@ def make_tools(
         *([skills.list_tool(shared)] if shared else []),
         *(admin.admin_tools(admins) if admins else []),
         *(connection_admin.connection_tools(connecting) if connecting else []),
+        *(tuning.tuning_tools(tuned) if tuned else []),
     ]
 
 
@@ -136,6 +139,7 @@ ACCESS: dict[str, Access] = {
     **offers.ACCESS,
     **admin.ACCESS,
     **connection_admin.ACCESS,
+    **tuning.ACCESS,
     **asking.ACCESS,
     **sandbox.ACCESS,
     **skills.ACCESS,

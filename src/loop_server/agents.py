@@ -36,8 +36,10 @@ from loop_server.documents import Documents
 from loop_server.guard import Access, connection_of
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
+from loop_server.models import Models
 from loop_server.signin import SignIns
 from loop_server.skills import Skills
+from loop_server.tuning import Tuning, TuningAdmin
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +67,7 @@ def build_agents(
     shared: Skills | None = None,
     connected: Connections | None = None,
     assistant_skills: Sequence[str] = (),
+    models: Models | None = None,
 ) -> dict[str, CompiledStateGraph]:
     saver = AsyncPostgresSaver(queue.pool)
     email_tools = email.email_tools(queue)
@@ -104,13 +107,14 @@ def build_agents(
     if connected:
         instructions += connection_admin.ABOUT
         connecting = ConnectionAdmin(connected, CustomAgents(queue.pool))
-    rules = Rules(CustomAgents(queue.pool, shared), admins, connecting)
+    tuned = TuningAdmin(Tuning(queue.pool), CustomAgents(queue.pool), models) if models else None
+    rules = Rules(CustomAgents(queue.pool, shared), admins, connecting, tuned)
     agents = {
         "assistant": build_agent(
             model,
             saver,
             queue,
-            [*make_tools(queue.pool, shared, admins, connecting), *opening, *code, *github],
+            [*make_tools(queue.pool, shared, admins, connecting, tuned), *opening, *code, *github],
             {**ACCESS, **services.ACCESS} if github else ACCESS,
             instructions,
             refusal=rules.refusal,
@@ -191,8 +195,13 @@ class CustomBuilder:
             return await self.connected.preview(run_id, tool_name, args)
         return await self.edits.preview(run_id, tool_name, args) if self.edits else None
 
-    async def build(self, key: str, person: str | None) -> Built:
-        """The agent, with the access it has when it works for this person."""
+    async def build(
+        self, key: str, person: str | None, model: BaseChatModel | None = None
+    ) -> Built:
+        """The agent, with the access it has when it works for this person.
+
+        model: one that an admin chose for it.
+        """
         agent = await self.agents.of_run(key)
         # Only from the list for custom agents, whatever the database says.
         chosen = agent.tools
@@ -251,7 +260,7 @@ class CustomBuilder:
             # Its drafts are for them alone, so they can go by their notes in any case.
             is_own = agent.is_own(person)
         graph = build_agent(
-            self.model,
+            model or self.model,
             AsyncPostgresSaver(self.queue.pool),
             self.queue,
             tools,
