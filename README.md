@@ -17,7 +17,8 @@ docker compose up --build
 ```
 
 This starts Postgres, updates its tables, and runs the API on port 8000 and one worker. Only
-your computer can reach them. The data survives `docker compose down`; adding `-v` deletes it.
+your computer can reach them. The data survives `docker compose down`; adding `-v` deletes it, with its
+[backups](#backups).
 The agent works, and scheduled tasks run, only while your computer is awake.
 
 ```bash
@@ -578,7 +579,7 @@ ask loop: "Set ticket t3 to waiting".
 - The example's two actions that delete something for good are left out. The one for tickets is
   loop's own, in [`loom/retail`](loom/retail).
 
-Changes are kept in the volume whose name ends in `loom-data`, which a backup of Postgres does not
+Changes are kept in the volume whose name ends in `loom-data`, which [loop's backups](#backups) do not
 include. It has [backups of its own](#upkeep-of-looms-data).
 
 To go back to the example as it was, or to take over new example data from the image, run `docker
@@ -814,8 +815,8 @@ uses it. Your personal [notes](#memory) and the conversations stay in loop's dat
   do not save secrets. What a removed agent knew stays there too, out of reach of other agents.
 - It runs in a Loom of its own, so a slow question about business data does not hold it up.
 
-It is kept in the volume whose name ends in `knowledge`, which a backup of Postgres does not include.
-It has backups of its own, as follows.
+It is kept in the volume whose name ends in `knowledge`, which [loop's backups](#backups) do not
+include. It has backups of its own, as follows.
 
 ## Upkeep of Loom's data
 
@@ -917,6 +918,68 @@ The agent keeps short notes about how you want things done, and sees them with e
   look through the notes now and then. In a Slack channel, others see answers shaped by yours.
 - Learning and tidying use the same model and count towards the spend caps.
 
+## Backups
+
+The part `backup` copies loop's database once a day, at 10:00 UTC: conversations, notes, agents, skills
+written in Slack, schedules and sign-ins. loop goes on meanwhile. It catches up if the computer was off
+or asleep, and makes its first copy a minute after the first start.
+
+- **It keeps 7 days.** Set `LOOP_BACKUP_DAYS` in `.env` to keep more or fewer. **`0` turns it off.**
+  It always leaves that many copies, even old ones, so that a long break loses none.
+- **The copies are in the volume `loop_backups`**, on the same disk as the database. So
+  they help after a mistake, not after the disk breaks, and `docker compose down -v` deletes them too.
+  For that, set `LOOP_BACKUP_FOLDER` to the full path of a folder on another disk. On Linux, the user
+  with the number 999 has to be able to write there.
+- **Treat a copy as private.** Emails and conversations in it can be read by anyone who has the file.
+  Only sign-ins are encrypted. What `LOOP_KEEP_DAYS` or you delete stays in the copies until those are
+  deleted.
+- **Keep `LOOP_ENCRYPTION_KEY` somewhere else as well**, such as a password manager. It is only in
+  `.env`, which no backup includes. With another key, everything comes back except the sign-ins:
+  people then connect Google, GitHub and other systems again.
+- With less than 1 GB to spare on the disk, it makes no copy and says so in its log.
+- [Loom's data](#upkeep-of-looms-data) has backups of its own.
+- After a change to these settings, run `docker compose up -d backup`.
+
+`docker compose ps` shows `backup` as "unhealthy" when there is no copy from the last two days. Nobody
+gets a message about that.
+
+```bash
+docker compose logs backup                              # how it went
+docker compose exec backup bash /backup.sh now          # make a copy right away
+docker compose exec backup bash /backup.sh list         # which copies there are
+```
+
+**To go back to a copy**, stop loop, restore, and start it again the way you usually do:
+
+```bash
+docker compose stop api worker slack email github
+docker compose run --rm backup bash /backup.sh restore
+docker compose --profile slack up -d
+```
+
+That takes the newest. To take another, add its name from the list, such as `2026-12-28T10-00-04`.
+What was there before becomes a copy too, so you can take a restore back the same way. If the copy
+cannot be read, nothing changes.
+
+**loop then knows nothing of what it did after the copy was made**, so it may do some of it again:
+finish a run that was under way, do a scheduled task that has come due since, or accept a yes to
+something that it already did.
+
+**To move to another computer**, or to keep a copy elsewhere, take it out as a file:
+
+```bash
+docker compose exec -T backup cat /backups/2026-12-28T10-00-04.dump > loop.dump
+```
+
+There, put your `.env` in place first, with the same `LOOP_ENCRYPTION_KEY`. Then, before anything else
+runs:
+
+```bash
+docker compose run --rm -T backup sh -c 'cat > /backups/2026-12-28T10-00-04.dump' < loop.dump
+docker compose run --rm backup bash /backup.sh restore 2026-12-28T10-00-04
+docker compose --profile slack up --build -d
+```
+
 ## Deploy it
 
 The [`Dockerfile`](Dockerfile) builds one image for every part. The same image that runs
@@ -940,6 +1003,8 @@ now` once a day with the same image and disks, and a disk for `/backups`. For
 [documents](#documents), mount the folder at `/files`. loop's messages to Loom are not encrypted, so run
 it in the worker's pod, or
 put https in front of it.
+
+The part `backup` is for one computer. Elsewhere, use the backups of the Postgres service that you run.
 
 Workers hand their runs back when the host sends `SIGTERM`.
 
@@ -1035,7 +1100,7 @@ plain environment variables and never restart by themselves.
 - **The run log holds tool arguments and results**, shortened. Treat the database as private.
 - **Nothing is deleted unless you say so.** With `LOOP_KEEP_DAYS=90`, conversations, emails and tool
   results are deleted 90 days after the last message in their part of a conversation. Notes,
-  agents and what the model cost stay. This cannot be undone, except from a backup.
+  agents and what the model cost stay. This cannot be undone, except from a [backup](#backups).
 
 All settings are in [`config.py`](src/loop_server/config.py).
 
