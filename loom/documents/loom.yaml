@@ -10,6 +10,8 @@ catalogs:
 
 engine:
   type: duckdb
+  # One question may hold this much, and is stopped with a message if it needs more.
+  options: { max_scan: 200MB }
 
 mcp:
   name: loop-documents
