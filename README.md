@@ -90,7 +90,8 @@ Set `LOOP_MODEL` in `.env`, and the key of its provider. The server switches by 
   add a model, with `LOOP_PRICES`.
 - **You can switch at any time.** Conversations go on with the new model, which sees the earlier
   messages but not the earlier model's private reasoning.
-- One model serves everything: Slack, the API, email and pull request summaries.
+- This model serves everything: Slack, the API, email and pull request summaries. Admins can [choose
+  another one](#models-and-spending-limits) for loop itself or for one agent.
 
 ### Your own Claude plan
 
@@ -253,7 +254,7 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 |---|---|
 | member | Talks to every agent. Everyone in the workspace starts here |
 | builder | Adds agents, and changes or removes their own |
-| admin | Changes or removes any agent, writes [skills](#skills), connects [other systems](#connecting-other-systems), changes [what loop itself does](#what-loop-itself-does), and gives roles |
+| admin | Changes or removes any agent, writes [skills](#skills), connects [other systems](#connecting-other-systems), changes [what loop itself does](#what-loop-itself-does), sets [models and spending limits](#models-and-spending-limits), and gives roles |
 
 Name the first admin on the server, by the email address in their Slack profile. After that,
 admins can ask loop: "Make @Ann a builder".
@@ -325,6 +326,30 @@ Admins can tell loop what to do for everyone: "From now on, answer everyone in B
 "Use the skill status-update yourself". It shows what changes, and after Approve that goes along with
 every message, so keep it short. "What do admins want from you?" shows it. What only you want for
 yourself is a [note](#memory).
+
+### Models and spending limits
+
+Admins can change these by asking loop, without a restart. What they do not set is as in `.env`.
+
+- **A model for one agent**: "Let the agent standup work with openai:gpt-6-luna". Or for loop itself:
+  "Answer with anthropic:claude-sonnet-5-6 yourself". The question says what both cost, and to which
+  provider the texts go. They can choose any model [in the table](#choose-a-model) or in `LOOP_PRICES`
+  that this server has a key for. If you take the key away later, the agent goes on with `LOOP_MODEL`.
+- **[Your own Claude plan](#your-own-claude-plan) still serves only you**, also when only one agent uses it.
+- **The spending limits**: "Raise the limit for a day to 20 dollars". There is one for a run, for a day, for
+  a person in a day, and for all emails and new pull requests in a day. Work that waits for a limit goes on
+  at once.
+- "Which limits and models are set?" shows all of it. Everyone can ask that.
+
+**Once a limit is reached, loop cannot answer**, so these messages from an admin work without a model.
+They count at once, without a question:
+
+| Message | What it does |
+|---|---|
+| `limits` | Shows the limits that admins set |
+| `limit day 20` | Sets one, in US dollars. Also with `run`, `person` or `strangers` |
+| `limits reset` | Goes back to the limits in `.env` |
+| `model reset` | Gives loop itself the model in `.env` again, should the chosen one not work |
 
 ### What loop and its agents did
 
@@ -1026,6 +1051,8 @@ plain environment variables and never restart by themselves.
   without a note. After three such nights, a run fails. The same goes for a [Claude plan](#your-own-claude-plan) that
   is used up, until its own limit starts over. `LOOP_MAX_RUN_USD` still ends
   a run for good.
+- **Admins can change all four limits** [in Slack](#models-and-spending-limits), and what they set goes before
+  `.env`. Set a limit at the provider too, which nobody in Slack can change.
 - **Nobody can use up the whole day.** Emails and new pull requests together get at most
   `LOOP_MAX_OUTSIDE_DAY_USD` ($5) of it, and each person `LOOP_MAX_PERSON_DAY_USD` ($5).
 - **A question waits three days** (`LOOP_APPROVAL_HOURS`), or 4 hours if an email or a pull request

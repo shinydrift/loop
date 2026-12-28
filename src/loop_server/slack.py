@@ -38,6 +38,7 @@ from loop_server.custom import (
     AgentRemoved,
     CustomAgent,
     CustomAgents,
+    Refused,
     addressed,
     warning,
 )
@@ -66,6 +67,7 @@ from loop_server.signin import (
     make_sign_ins,
 )
 from loop_server.slack_threads import SlackThreads, Unread, text_of
+from loop_server.tuning import LIMITS, Tuning, amount, dollars
 from loop_server.wording import lines, value
 
 log = logging.getLogger(__name__)
@@ -89,6 +91,13 @@ NOT_STARTED = "I have not started on this yet. It is waiting for its turn, and I
 LIMIT_REACHED = "Today's spending limit is reached."
 PLAN_USED_UP = "The Claude plan that I run on is used up for now."
 
+# What an admin can send in these words alone.
+TUNE = re.compile(
+    r"(?:limits?(?: (?P<which>run|day|person|strangers) \$?(?P<dollars>\d{1,9}(?:\.\d{1,2})?)"
+    r"|(?P<reset> reset))?|(?P<model>model reset))[ .!]*",
+    re.I,
+)
+
 LEAVERS_SECONDS = 3600
 MAX_NAMED = 10
 NO_EMAIL = (
@@ -107,6 +116,8 @@ QUESTIONS = {
     "change_agent": "shall I make this change?",
     "offer_email_change": "shall I suggest this to them?",
     "answer_email_offer": "is this right?",
+    "change_limits": "shall I change the limits?",
+    "choose_model": "shall I change the model?",
     "save_skill": "shall I save this skill, for every agent that has it?",
     "remove_skill": "shall I remove this skill?",
     "change_loop": "shall I save this, for everyone who talks to me?",
@@ -448,6 +459,32 @@ def make_app(
     connecting = Connecting(client, sign_ins, is_local, connections)
     threads = SlackThreads(queue.pool, client)
 
+    async def tune(asked: re.Match, person: str) -> str:
+        """Without a model in between, as loop cannot be asked once a limit is reached."""
+        tuning = Tuning(queue.pool)
+        if asked["model"]:
+            await tuning.set_model(None, None, person)
+            return "I work with the model from the server's settings again."
+        if asked["reset"]:
+            await tuning.set_limits({name: None for name, _ in LIMITS.values()}, person)
+        elif asked["which"]:
+            try:
+                changed = {LIMITS[asked["which"].lower()][0]: amount(asked["dollars"])}
+            except Refused as error:
+                return str(error)
+            await tuning.set_limits(changed, person)
+        now = await queue.limits()
+        shown = [
+            f"{word}: {dollars(now[name])} for {what}"
+            for word, (name, what) in LIMITS.items()
+            if name in now
+        ]
+        text = "\n".join(["Spending limits that admins set:", *(shown or ["none"])])
+        return (
+            f"{text}\nAll others are as in the server's settings. To change one, send me "
+            "*limit day 20*, with run, day, person or strangers. *limits reset* undoes all."
+        )
+
     async def receive(event: dict[str, Any]) -> None:
         channel, ts = event["channel"], event["ts"]
         # A message outside any thread begins one, in a DM as well.
@@ -479,6 +516,10 @@ def make_app(
                     asked[1].lower(), connection, person, user["id"], place, is_admin
                 )
                 return
+            if tuned := TUNE.fullmatch(text):
+                if await custom.roles.of(person) == "admin":
+                    await client.chat_postMessage(**place, text=await tune(tuned, person))
+                    return
             chosen = "assistant"
             # "name: message" starts a conversation with an agent that someone made.
             if not event.get("thread_ts") and (parts := addressed(text)):

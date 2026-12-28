@@ -1,12 +1,13 @@
 """Models from Anthropic, OpenAI and Google."""
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 
-from loop_server.config import PLAN, Settings
+from loop_server.config import KNOWN_PRICES, PLAN, Settings
 from loop_server.plan import ClaudePlan
 
 # The packages would only complain at the first message, or not say which key is missing.
@@ -42,7 +43,7 @@ def make_model(settings: Settings) -> BaseChatModel:
     if provider == PLAN:
         if not settings.claude_person or not settings.claude_relay_key.get_secret_value():
             raise ValueError(
-                f"LOOP_MODEL is {settings.model}, which needs LOOP_CLAUDE_PERSON and "
+                f"The model {settings.model} needs LOOP_CLAUDE_PERSON and "
                 "LOOP_CLAUDE_RELAY_KEY to be set."
             )
         return ClaudePlan(
@@ -53,7 +54,46 @@ def make_model(settings: Settings) -> BaseChatModel:
         )
     keys = KEYS.get(provider)
     if keys and not any(os.environ.get(key) for key in keys):
-        raise ValueError(f"LOOP_MODEL is {settings.model}, which needs {keys[0]} to be set.")
+        raise ValueError(f"The model {settings.model} needs {keys[0]} to be set.")
     return init_chat_model(
         settings.model, max_tokens=settings.max_output_tokens, **OPTIONS.get(provider, {})
     )
+
+
+class Models:
+    """The models that this server can use, besides the one in the settings."""
+
+    def __init__(
+        self, settings: Settings, make: Callable[[Settings], BaseChatModel] = make_model
+    ) -> None:
+        self.settings = settings
+        self.make = make
+        self.made: dict[str, BaseChatModel] = {}
+
+    def settings_for(self, name: str) -> Settings:
+        return self.settings.model_copy(update={"model": name})
+
+    def get(self, name: str) -> BaseChatModel:
+        """Raises ValueError or ImportError if it is not set up here."""
+        if name not in self.made:
+            settings = self.settings_for(name)
+            settings.price()
+            self.made[name] = self.make(settings)
+        return self.made[name]
+
+    def problem(self, name: str) -> str | None:
+        """Why it cannot be used, or None."""
+        try:
+            self.get(name)
+        except (ValueError, ImportError) as error:
+            return str(error)
+        return None
+
+    def usable(self) -> list[str]:
+        plan = [
+            name.replace("anthropic:", f"{PLAN}:", 1)
+            for name in KNOWN_PRICES
+            if name.startswith("anthropic:")
+        ]
+        names = [self.settings.model, *plan, *KNOWN_PRICES, *self.settings.prices]
+        return [name for name in dict.fromkeys(names) if self.problem(name) is None]

@@ -270,6 +270,10 @@ class SpendMeter(AsyncCallbackHandler):
         # Whether the last call ended because the model did not answer.
         self.silent = False
 
+    def use(self, settings: Settings) -> None:
+        """Another model than the server's usual one, before the first call."""
+        self.settings, self.price = settings, settings.price()
+
     async def on_chat_model_start(self, serialized, messages, *, run_id: UUID, **kwargs) -> None:
         if self.settings.uses_plan:
             person, from_settings = await self.queue.works_for(self.loop_run_id)
@@ -282,20 +286,22 @@ class SpendMeter(AsyncCallbackHandler):
         self.began[run_id] = time.monotonic()
         self.silent = False
         run, day, ends = await self.queue.spent(self.loop_run_id)
-        if run >= self.settings.max_run_usd:
+        # Read each time, as an admin can change them at any moment.
+        limits = self.settings.model_copy(update=await self.queue.limits())
+        if run >= limits.max_run_usd:
             raise SpendCapReached(
-                f"This run has spent ${run:.2f} of its ${self.settings.max_run_usd} limit."
+                f"This run has spent ${run:.2f} of its ${limits.max_run_usd} limit."
             )
-        if day >= self.settings.max_day_usd:
+        if day >= limits.max_day_usd:
             raise DayLimitReached(
-                f"Today's runs have spent ${day:.2f} of the ${self.settings.max_day_usd} daily "
+                f"Today's runs have spent ${day:.2f} of the ${limits.max_day_usd} daily "
                 "limit, which resets at midnight UTC.",
                 ends,
             )
 
         share, spent = await self.queue.spent_share(self.loop_run_id)
         outside = share == "outside"
-        limit = self.settings.max_outside_day_usd if outside else self.settings.max_person_day_usd
+        limit = limits.max_outside_day_usd if outside else limits.max_person_day_usd
         if share and spent >= limit:
             whose = "Emails and new pull requests have" if outside else f"{share} has"
             raise DayLimitReached(

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import aiohttp
 import uvicorn
+from langchain_core.language_models import BaseChatModel
+from langgraph.graph.state import CompiledStateGraph
 
 from loop_server import conversations, email, evals, pulls
 from loop_server.agents import CustomBuilder, build_agents
@@ -33,7 +35,7 @@ from loop_server.gmail import Gmail, Inboxes, login
 from loop_server.knowledge import make_knowledge
 from loop_server.loom import Loom, make_loom, write_keys
 from loop_server.memory import BadNote, Memory
-from loop_server.models import make_model
+from loop_server.models import Models, make_model
 from loop_server.people import as_person
 from loop_server.roles import ROLES, Role, Roles
 from loop_server.signin import GMAIL, make_sign_ins
@@ -59,9 +61,21 @@ async def run_worker(settings: Settings) -> None:
         shared = make_skills(settings, pool)
         connected = make_connections(pool, settings, sign_ins)
         parts = (sign_ins, settings.sandbox_folder, loom, known, written, shared, connected)
-        agents = build_agents(model, queue, *parts, settings.assistant_skills)
-        custom = CustomBuilder(model, queue, *parts)
-        await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)
+        models = Models(settings)
+
+        def build(model: BaseChatModel) -> dict[str, CompiledStateGraph]:
+            return build_agents(model, queue, *parts, settings.assistant_skills, models)
+
+        agents, custom = build(model), CustomBuilder(model, queue, *parts)
+        await Worker(
+            queue,
+            agents["assistant"],
+            settings,
+            agents,
+            custom.build,
+            models,
+            lambda model: build(model)["assistant"],
+        ).serve(stop)
 
 
 async def serve_slack(settings: SlackSettings) -> None:

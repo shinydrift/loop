@@ -842,6 +842,15 @@ class RunQueue:
             row = await cur.fetchone()
             return row["agent"] if row else None
 
+    async def limits(self, conn: AsyncConnection | None = None) -> dict[str, Decimal]:
+        """The spending limits that an admin set, by their names in the settings."""
+        if conn is None:
+            async with self.pool.connection() as conn:
+                return await self.limits(conn)
+        cur = await conn.execute("select limits from limit_versions order by seq desc limit 1")
+        row = await cur.fetchone()
+        return {name: Decimal(limit) for name, limit in row["limits"].items()} if row else {}
+
     async def spent_share(self, run_id: UUID) -> tuple[str | None, Decimal]:
         """Who has to share a part of the daily limit with this run, and what they spent today.
 
