@@ -7,6 +7,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import Any
+from uuid import UUID
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
@@ -24,6 +25,8 @@ from loop_server.guard import (
     HANDOVER,
     PURPOSE_KEY,
     RUN_KEY,
+    DayLimitReached,
+    ModelSilent,
     NotTheirPlan,
     SpendCapReached,
     SpendMeter,
@@ -114,7 +117,18 @@ def without_old_notes(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
     return cleaned
 
 
+# A model that said nothing gets this many tries. In between, the run gives up its place.
+SILENT_TRIES = 2
+SILENT_PAUSE = 30
+
+# For so many nights, a run waits for a daily limit to start over.
+MAX_NIGHTS = 3
+
+
 class Worker:
+    # Whether a run goes on tomorrow when a daily limit is reached.
+    puts_off = True
+
     def __init__(
         self,
         queue: RunQueue,
@@ -137,7 +151,10 @@ class Worker:
 
     async def serve(self, stop: asyncio.Event) -> None:
         """Work until stop is set, then hand unfinished runs back."""
-        active: set[asyncio.Task] = set()
+        active: dict[asyncio.Task, UUID] = {}
+        places = self.settings.concurrency
+        # A new limit in the settings starts the worker again. So this is when to look.
+        rechecked = False
         stopping = asyncio.create_task(stop.wait())
         try:
             while not stop.is_set():
@@ -146,17 +163,23 @@ class Worker:
                 except Exception:
                     log.exception("could not start scheduled work; trying again")
                 run = None
-                if len(active) < self.settings.concurrency:
+                if len(active) < places:
                     try:
+                        if not rechecked:
+                            await self.queue.try_put_off()
+                            rechecked = True
                         run = await self.queue.claim(
-                            self.settings.lease_seconds, self.settings.max_attempts
+                            self.settings.lease_seconds,
+                            self.settings.max_attempts,
+                            holds=list(active.values()),
+                            most_for_one=max(places - 1, 1),
                         )
                     except Exception:
                         log.exception("could not read the queue; trying again")
                 if run:
                     task = asyncio.create_task(self.process(run))
-                    active.add(task)
-                    task.add_done_callback(active.discard)
+                    active[task] = run.id
+                    task.add_done_callback(lambda done: active.pop(done, None))
                 else:
                     await asyncio.wait(
                         {stopping, *active},
@@ -165,9 +188,10 @@ class Worker:
                     )
         finally:
             stopping.cancel()
-            for task in active:
+            tasks = list(active)
+            for task in tasks:
                 task.cancel()
-            await asyncio.gather(*active, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def start_due(self) -> None:
         """Queue the work that is due by the clock."""
@@ -188,7 +212,7 @@ class Worker:
         try:
             await asyncio.wait({work, lease}, return_when=asyncio.FIRST_COMPLETED)
             if work.done():
-                await self._record(run, work)
+                await self._record(run, work, meter)
                 return
             reason = lease.result()
             log.warning("run %s: ending early, lease says %r", run.id, reason)
@@ -234,7 +258,7 @@ class Worker:
             agent, run, self.settings.max_steps, meter, self.conversations, memory, knows
         )
 
-    async def _record(self, run: Run, work: asyncio.Task) -> None:
+    async def _record(self, run: Run, work: asyncio.Task, meter: SpendMeter) -> None:
         error = work.exception()
         if error is None:
             answer = work.result()
@@ -250,17 +274,29 @@ class Worker:
                 await self.queue.succeed(run, answer, partial(self._keep_short, run))
                 log.info("run %s: succeeded", run.id)
             return
-        log.error("run %s: attempt %s failed", run.id, run.attempt, exc_info=error)
         text = f"{type(error).__name__}: {error}"
         # The next message would have to wait for a handover. It can go without.
-        if (
+        if isinstance(error, DayLimitReached) and self.puts_off and not run.purpose:
+            if await self.queue.days_put_off(run.id) < MAX_NIGHTS:
+                await self.queue.put_off(run, text, error.until)
+                log.info("run %s: waits for %s. %s", run.id, error.until, error)
+                return
+        log.error("run %s: attempt %s failed", run.id, run.attempt, exc_info=error)
+        silent = await self.queue.silent_calls(run.id) if meter.silent else 0
+        if silent >= SILENT_TRIES:
+            silence = ModelSilent(
+                "The model does not answer at the moment. Please try again later."
+            )
+            await self.queue.fail(run, f"{type(silence).__name__}: {silence}")
+        elif (
             run.purpose
             or isinstance(error, NOT_RETRIED)
             or run.attempt >= self.settings.max_attempts
         ):
             await self.queue.fail(run, text)
         else:
-            await self.queue.retry(run, text, delay_seconds=min(2**run.attempt, 60))
+            pause = SILENT_PAUSE if silent else min(2**run.attempt, 60)
+            await self.queue.retry(run, text, delay_seconds=pause)
 
     async def _keep_short(self, run: Run, conn: AsyncConnection) -> None:
         tokens = self.settings.conversation_tokens

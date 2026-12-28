@@ -555,6 +555,65 @@ async def test_a_slow_answer_is_announced_once(queue, slack):
     assert len(slack.texts("C1")) == 1
 
 
+async def limit(queue):
+    """The next run meets the daily limit. Returns it, and when it goes on."""
+    run = await queue.claim(30, 5)
+    until = (await queue.spent(run.id))[2]
+    await queue.put_off(run, "DayLimitReached: Today's runs have spent $10", until)
+    return run, f"<!date^{int(until.timestamp())}^"
+
+
+async def test_people_hear_once_that_an_answer_waits_for_tomorrow(queue, slack):
+    await slack.event("UALICE", "one", ts="5.0")
+    await slack.event("UBOB", "<@UBOT> two", "C1", ts="6.0")
+    (alice, when), _ = await limit(queue), await limit(queue)
+    async with queue.pool.connection() as conn:
+        await conn.execute("update runs set created_at = now() - interval '2 minutes'")
+    [in_dm], [in_channel] = await slack.said("D1", 1), await slack.said("C1", 1)
+    assert "spending limit is reached" in in_dm and when in in_dm and 'say "stop"' in in_dm
+    assert 'mention me with "stop"' in in_channel
+    assert {m["thread_ts"] for m in slack.calls["chat.postMessage"]} == {"5.0", "6.0"}
+    # It goes on the next day, without another note that it is slow.
+    async with queue.pool.connection() as conn:
+        await conn.execute("update runs set available_at = now()")
+    await asyncio.sleep(0.3)
+    again = await queue.claim(30, 5)
+    assert again.id == alice.id and again.attempt == 1
+    await queue.succeed(again, "done")
+    assert (await slack.said("D1", 2))[1:] == ["done"]
+    assert len(slack.texts("C1")) == 1
+    # Someone can still end it instead.
+    await slack.event("UBOB", "<@UBOT> stop", "C1", ts="7.0", thread_ts="6.0")
+    assert (await slack.said("C1", 2))[1:] == ["Stopped."]
+
+
+async def test_the_owner_of_an_inbox_hears_once_that_drafts_wait(queue, slack):
+    for person in ("alice@acme.test", "alice@acme.test", "nobody@acme.test"):
+        await queue.enqueue("mail", agent="email", requested_by=person)
+    await queue.enqueue("from the API", requested_by="bob@acme.test")
+    for _ in range(4):
+        await limit(queue)
+    [text] = await slack.said("UALICE", 1)
+    assert "drafts for new emails" in text
+    await asyncio.sleep(0.3)
+    assert len(slack.calls["chat.postMessage"]) == 1
+
+
+async def test_who_asked_hears_that_an_asked_agent_waits(queue, slack):
+    await slack.event("UALICE", "one", ts="5.0")
+    asker = await queue.claim(30, 5)
+    asked = await queue.ask(asker.id, "c1", "helper", "q", "q", "custom:x")
+    await queue.wait(asker)
+    run, _ = await limit(queue)
+    assert run.id == asked.id
+    async with queue.pool.connection() as conn:
+        await conn.execute("update runs set created_at = now() - interval '2 minutes'")
+    [text] = await slack.said("D1", 1)
+    assert "spending limit is reached" in text
+    await asyncio.sleep(0.3)
+    assert len(slack.texts("D1")) == 1
+
+
 async def test_time_spent_waiting_for_a_person_is_not_slow(queue, slack):
     await slack.event("UALICE", "one", ts="5.0")
     run = await queue.claim(30, 5)

@@ -12,7 +12,7 @@ from langgraph.prebuilt import ToolRuntime
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server.db import clean, insert_run
+from loop_server.db import clean, columns, insert_run
 from loop_server.guard import current_run_id
 
 MAX_PER_THREAD = 20
@@ -55,6 +55,9 @@ class Schedule:
         when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime(SHOWN_TIME)
         repeats = f", repeats ({self.cron})" if self.cron else ""
         return f"{self.id}: {when} {self.timezone}{repeats}: {self.task}"
+
+
+SCHEDULE = columns(Schedule)
 
 
 def time_at(at: str, timezone: str, now: datetime) -> datetime:
@@ -136,7 +139,9 @@ class Schedules:
 
         async with self.pool.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=class_row(Schedule))
-            await cur.execute("select * from schedules where booking_key = %s", (booking_key,))
+            await cur.execute(
+                f"select {SCHEDULE} from schedules where booking_key = %s", (booking_key,)
+            )
             if booked := await cur.fetchone():
                 return booked
             # Locking the thread keeps two bookings from both taking the last place.
@@ -146,13 +151,13 @@ class Schedules:
                 (run_id,),
             )
             await cur.execute(
-                """
+                f"""
                 insert into schedules (id, thread_id, task, requested_by, cron, timezone, next_at,
                                        booking_key)
                 select %s, thread_id, %s, requested_by, %s, %s, %s, %s from runs
                 where id = %s and (select count(*) from schedules
                                    where thread_id = runs.thread_id and ended_at is null) < %s
-                returning *
+                returning {SCHEDULE}
                 """,
                 (
                     uuid4(),
@@ -173,7 +178,8 @@ class Schedules:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Schedule))
             await cur.execute(
-                f"select * from schedules where ended_at is null and {IN_REACH} order by next_at",
+                f"select {SCHEDULE} from schedules where ended_at is null and {IN_REACH} "
+                "order by next_at",
                 {"run": run_id},
             )
             return await cur.fetchall()
@@ -192,7 +198,7 @@ class Schedules:
         async with self.pool.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=class_row(Schedule))
             await cur.execute(
-                "select * from schedules where ended_at is null and next_at <= now() "
+                f"select {SCHEDULE} from schedules where ended_at is null and next_at <= now() "
                 "order by next_at limit 1 for update skip locked"
             )
             due = await cur.fetchone()

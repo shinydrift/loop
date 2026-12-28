@@ -805,6 +805,24 @@ put https in front of it.
 
 Workers hand their runs back when the host sends `SIGTERM`.
 
+### Updates while it runs
+
+Run `loop-server migrate` first, and then replace the programs one by one. The earlier version goes on
+working meanwhile, and you can go back to it. For this, a new file in
+[`migrations/`](src/loop_server/migrations) has to keep to a few rules:
+
+- **Only add.** Do not rename or remove anything, or narrow what a column may hold, while a version
+  that is still running uses it. Give a new column a default, or let it be empty.
+- **No new value that an earlier version does not know** in a column that it reads, such as a new
+  `status`.
+- **Large changes of data go in a file of their own**, as a change to a table keeps others from
+  writing to it until the file is done.
+
+Queries name their columns, never `*`: see `columns` in [`db.py`](src/loop_server/db.py). Versions
+before this rule cannot take a new column in `runs`, `actions` or `run_events`. Stop those before you
+add one. A change that has to wait for a busy table gives up after 3 seconds and tries again, so that
+nobody waits behind it.
+
 Give each part only the secrets it needs, so that a flaw in one does not expose the rest. On one
 computer, all parts read the same `.env`.
 
@@ -828,6 +846,10 @@ plain environment variables and never restart by themselves.
 ## How it behaves
 
 - **One run at a time per thread, in order.** Different threads run side by side.
+- **People take turns.** Whoever has the fewest runs going on is next, and one person gets at most
+  all but one of a worker's places (`LOOP_CONCURRENCY`, 4). So with 4, at most 3 runs of yours go on
+  at once in a worker. All emails and new pull requests together count as one person, and so does the
+  API without a person.
 - **Leases.** A worker renews its claim on a run while it works. After 30 silent seconds
   (`LOOP_LEASE_SECONDS`) another worker may take over.
 - **A step that was cut off runs again.** Finished steps do not. Actions that need approval
@@ -838,6 +860,9 @@ plain environment variables and never restart by themselves.
 - **Failures** are retried with growing delays, up to 5 attempts (`LOOP_MAX_ATTEMPTS`). In each, a
   model call that fails for a passing reason is tried up to 4 times. The run log has each failure as
   `model_call_failed`, with the reason and how many seconds it took.
+- **A model that does not answer** is given up after 5 minutes. The run then makes room for others,
+  tries once more at least 30 seconds later, and fails if there is no answer again. So a
+  silent model takes up a place for 10 minutes at most, in two parts.
 - **No shell.** The agent's files live inside its saved state. Code runs in a
   [sandbox](#running-code), far from the server's secrets.
 
@@ -857,6 +882,11 @@ plain environment variables and never restart by themselves.
   day, in UTC, has reached `LOOP_MAX_DAY_USD` ($10). Calls already under way finish, so
   spending can pass a cap by one call per active run. A call cut off by a crash or a stop is
   billed by the provider but not counted here, so set a limit there too.
+- **A daily limit puts work off.** A run that reaches one goes on after midnight UTC, from its last
+  finished step. If you raise the limit, it goes on at once. In Slack, loop says so in the thread, and
+  the owner of an inbox hears once a day that drafts wait. Summaries of pull requests come later
+  without a note. After three such nights, a run fails. `LOOP_MAX_RUN_USD` still ends
+  a run for good.
 - **Nobody can use up the whole day.** Emails and new pull requests together get at most
   `LOOP_MAX_OUTSIDE_DAY_USD` ($5) of it, and each person `LOOP_MAX_PERSON_DAY_USD` ($5).
 - **A question waits three days** (`LOOP_APPROVAL_HOURS`). After that, silence counts as a no.

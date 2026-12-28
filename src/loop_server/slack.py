@@ -20,7 +20,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetryHandler
 from slack_sdk.web.async_client import AsyncWebClient
 
-from loop_server import leavers, pulls
+from loop_server import email, leavers, pulls
 from loop_server.asking import TOLD
 from loop_server.config import SlackSettings
 from loop_server.conversations import Conversations
@@ -65,6 +65,8 @@ STOPPED_ALL = "I stopped everything that was running in our direct messages."
 SLOW_SECONDS = 60
 WORKING = "This is taking a while. I am still working on it, and will answer here."
 NOT_STARTED = "I have not started on this yet. It is waiting for its turn, and I will answer here."
+
+LIMIT_REACHED = "Today's spending limit is reached. {what} {when}."
 
 LEAVERS_SECONDS = 3600
 MAX_NAMED = 10
@@ -608,6 +610,7 @@ class Delivery:
                     or await self.post_pull_request()
                     or await self.tell_trouble()
                     or await self.ask_runner()
+                    or await self.tell_limit()
                     or await self.tell_slow()
                 ):
                     pass
@@ -875,6 +878,75 @@ class Delivery:
             )
             return True
 
+    async def tell_limit(self) -> bool:
+        """Say once a day that something waits for a daily limit to start over."""
+        async with self.queue.pool.connection() as conn:
+            # For emails, one message to the owner of the inbox stands for all of them.
+            cur = await conn.execute(
+                """
+                with limited as materialized (
+                    select r.id, r.seq, r.thread_id, r.asked_by, r.available_at, r.agent,
+                           r.requested_by, r.post_to,
+                           bool_or(exists (
+                               select 1 from run_events e
+                               where e.run_id = r.id and e.kind = 'limit_told'
+                                 and e.created_at >= date_trunc('day', now(), 'UTC')
+                           )) over (partition by case when r.agent = %(email)s then r.requested_by
+                                                      else r.id::text end) as is_told
+                    from runs r
+                    where r.finished_at is null and r.status = 'queued' and r.available_at > now()
+                      and exists (select 1 from run_events e
+                                  where e.run_id = r.id and e.kind = 'limit_reached'
+                                    and e.created_at >= date_trunc('day', now(), 'UTC'))
+                )
+                select r.id, r.available_at, r.agent, r.requested_by, r.post_to, a.name,
+                       c.channel, c.thread_ts
+                from limited r left join runs asker on asker.id = r.asked_by
+                               left join slack_conversations c
+                                   on c.thread_id = coalesce(asker.thread_id, r.thread_id)
+                               left join custom_agent_versions v on r.agent = 'custom:' || v.id
+                               left join custom_agents a on a.id = v.agent_id
+                where not r.is_told
+                  and (c.channel is not null or r.post_to is not null or r.agent = %(email)s)
+                order by r.seq limit 1
+                """,
+                {"email": email.AGENT},
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return False
+        try:
+            await self._say_limit(row)
+        except SlackApiError as error:
+            if error.response["error"] in PASSING_ERRORS:
+                raise
+            log.error("Slack refused to say that run %s waits: %s", row["id"], error)
+        # Not in a transaction with the message, as stopping the run would have to wait for Slack.
+        await self.queue.log(row["id"], "limit_told")
+        return True
+
+    async def _say_limit(self, row: dict[str, Any]) -> None:
+        # Slack shows each reader their own time.
+        seconds = int(row["available_at"].timestamp())
+        when = f"<!date^{seconds}^{{date_short_pretty}} at {{time}}|at midnight UTC>"
+        if row["channel"]:
+            place = {"channel": row["channel"]}
+            if row["thread_ts"]:
+                place["thread_ts"] = row["thread_ts"]
+            text = LIMIT_REACHED.format(what="I will go on with this", when=when)
+            text += f" To end it, {how_to_stop(row['channel'])}."
+        elif row["post_to"]:
+            place = {"channel": row["post_to"]}
+            text = LIMIT_REACHED.format(what=f"The agent {row['name']} will go on", when=when)
+        else:
+            user = await with_address(self.client, row["requested_by"])
+            if user is None:
+                log.warning("nobody in Slack to tell that the drafts of %s wait", row["id"])
+                return
+            place = {"channel": user["id"]}
+            text = LIMIT_REACHED.format(what="I will write the drafts for new emails", when=when)
+        await self.client.chat_postMessage(**place, text=text)
+
     async def tell_slow(self) -> bool:
         """Say once that an answer takes long, to a person who waits for it."""
         async with self.queue.pool.connection() as conn, conn.transaction():
@@ -885,7 +957,7 @@ class Delivery:
                        exists (select 1 from run_events e
                                where e.run_id = r.id and e.kind = 'started') as started
                 from runs r join slack_conversations c on c.thread_id = r.thread_id
-                where r.finished_at is null and not r.stop_requested
+                where r.finished_at is null and not r.stop_requested and r.available_at <= now()
                   and (r.status <> 'waiting' or not exists (
                       select 1 from actions a join runs o on o.id = a.run_id
                       where r.id in (o.id, o.asked_by) and a.status = 'pending'))
@@ -896,6 +968,9 @@ class Delivery:
                       < now() - make_interval(secs => %s)
                   and not exists (select 1 from run_events e
                                   where e.run_id = r.id and e.kind = 'slow_told')
+                  -- It was told already when this, or what an agent was asked for it, goes on.
+                  and not exists (select 1 from run_events e join runs o on o.id = e.run_id
+                                  where r.id in (o.id, o.asked_by) and e.kind = 'limit_told')
                 order by r.created_at limit 1
                 """,
                 (SLOW_SECONDS,),
@@ -906,12 +981,11 @@ class Delivery:
             # Noted before it is posted: missing one matters less than repeating it. And the row is
             # not locked meanwhile, as the worker needs it.
             await log_event(conn, row["id"], "slow_told")
-        in_dm = row["channel"].startswith("D")
-        how = 'say "stop" in this thread' if in_dm else 'mention me with "stop" in this thread'
         place = {"channel": row["channel"]}
         if row["thread_ts"]:
             place["thread_ts"] = row["thread_ts"]
-        text = f"{WORKING if row['started'] else NOT_STARTED} To end it, {how}."
+        text = f"{WORKING if row['started'] else NOT_STARTED} To end it, "
+        text += f"{how_to_stop(row['channel'])}."
         try:
             await self.client.chat_postMessage(**place, text=text)
         except (SlackApiError, aiohttp.ClientError, TimeoutError):
@@ -949,6 +1023,11 @@ class Delivery:
                 await log_event(conn, row["run_id"], "slack_refused", error=reason)
             await conn.execute(mark, (row["id"],))
             return row
+
+
+def how_to_stop(channel: str) -> str:
+    in_dm = channel.startswith("D")
+    return 'say "stop" in this thread' if in_dm else 'mention me with "stop" in this thread'
 
 
 def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:

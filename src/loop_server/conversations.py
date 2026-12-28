@@ -225,18 +225,21 @@ with here as (
     select r.thread_id, coalesce(r.part, 0) as part, r.requested_by as person, c.channel
     from runs r join slack_conversations c on c.thread_id = r.thread_id
     where r.id = %(run)s and r.requested_by is not null
+), theirs as materialized (
+    -- First, as looking through what everyone wrote would take minutes one day.
+    select distinct mine.thread_id from here h join runs mine on mine.requested_by = h.person
 ), visible as (
     select r.id, r.seq, r.thread_id, r.created_at, r.message, r.output, c.channel, t.private_to,
            r.outside_text or exists (select 1 from runs o where o.thread_id = r.thread_id
                                      and o.requested_by is distinct from h.person) as outside
     from here h
-    join runs r on r.thread_id <> h.thread_id or coalesce(r.part, 0) <> h.part
+    cross join theirs
+    join runs r on r.thread_id = theirs.thread_id
+               and (r.thread_id <> h.thread_id or coalesce(r.part, 0) <> h.part)
     join slack_conversations c on c.thread_id = r.thread_id
     join threads t on t.id = r.thread_id
     where r.finished_at is not null and r.purpose is null and r.message <> ''
       and (r.agent = 'assistant' or r.agent like 'custom:%%')
-      and exists (select 1 from runs mine
-                  where mine.thread_id = r.thread_id and mine.requested_by = h.person)
       and not exists (select 1 from pull_requests p join runs f on f.id = p.run_id
                       where f.thread_id = r.thread_id)
       and case when h.channel like 'D%%' then t.private_to is null or t.private_to = h.person
