@@ -17,6 +17,9 @@ mcp:
   host: 0.0.0.0
   port: 8765
   allowed_hosts: ["loom:8765"]
+  # Each question holds all that it searches in memory. Two at once are nearly as fast as four, and
+  # need much less.
+  concurrent_reads: 2
   # Serves the actions in the ontology too. loop asks the person before each one.
   writes: true
   actor: loop

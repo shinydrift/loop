@@ -405,7 +405,10 @@ and daily sales.
   before it changes your notes. An agent that someone else made asks before it uses your access. In a
   channel, others still see the answers.
 - **Only the worker can reach Loom**, and Loom can reach neither the database nor the internet.
-- **Loom answers up to four questions at a time**, and further ones wait.
+- **Loom answers up to two questions at a time**, and further ones wait. Each holds what it searches
+  in memory, of which Loom has 2 GB. That was enough for 50 searches at once in 300,000 support
+  tickets. A table that is too large ends Loom, which then starts again. For more data, set
+  `LOOP_LOOM_MEMORY=4g` in `.env`, if the computer has it to spare.
 - What an agent reads goes to the model provider, and is kept in the database like the rest of the
   conversation.
 
@@ -445,21 +448,8 @@ ask loop: "Set ticket t3 to waiting".
 - The example's two actions that delete something for good are left out. The one for tickets is
   loop's own, in [`loom/retail`](loom/retail).
 
-Changes are kept in the volume whose name ends in `loom-data`, **which a backup of Postgres does not
-include**. To save a copy, and to replace what is there with it:
-
-```bash
-docker compose stop loom
-docker compose run --rm -T loom tar -c -C /loom/examples/retail/.warehouse . > loom-data.tar
-docker compose start loom
-```
-
-```bash
-docker compose stop loom
-docker compose run --rm -T loom sh -c \
-    'cd /loom/examples/retail/.warehouse && find . -mindepth 1 -delete && tar -x' < loom-data.tar
-docker compose start loom
-```
+Changes are kept in the volume whose name ends in `loom-data`, which a backup of Postgres does not
+include. It has [backups of its own](#upkeep-of-looms-data).
 
 To go back to the example as it was, or to take over new example data from the image, run `docker
 compose rm --stop loom`, delete that volume with `docker volume rm`, and start again.
@@ -688,15 +678,47 @@ uses it. Your personal [notes](#memory) and the conversations stay in loop's dat
   do not save secrets. What a removed agent knew stays there too, out of reach of other agents.
 - It runs in a Loom of its own, so a slow question about business data does not hold it up.
 
-It is kept in the volume whose name ends in `knowledge`, **which a backup of Postgres does not
-include**. To save a copy, and to put it back into an empty volume:
+It is kept in the volume whose name ends in `knowledge`, which a backup of Postgres does not include.
+It has backups of its own, as follows.
+
+## Upkeep of Loom's data
+
+Every change leaves small files behind, which make the next ones slower. So with `--profile loom`, the
+part `loom-upkeep` looks after the [business data](#business-data) and [what agents
+know](#what-an-agent-knows) once a day, at 10:00 UTC. It works while Loom goes on answering, and
+catches up if the computer was off or asleep. Its first time is right after the first start.
+
+- **It tidies the data.** What a table looked like is kept for 3 days, and who changed what is kept for
+  good.
+- **It backs the data up**, into the volume whose name ends in `loom-backups`, and keeps 7 days. Set
+  `LOOP_LOOM_BACKUP_DAYS` in `.env` to keep more or fewer. **`0` turns backups off**, and it still
+  tidies.
+- **That volume is on the same disk**, so it helps after a mistake, not after the disk breaks. For
+  that, set `LOOP_LOOM_BACKUP_FOLDER` to the full path of a folder on another disk. On Linux, the user
+  with the number 1002 has to be able to write there.
+- **Backups take about as much space again as the data itself**, as each day adds only what is new. Old
+  files are never deleted, from the data or from the backup. With less than 1 GB left on the disk, it
+  makes no backup and says so in its log.
+- After a change to these settings, run `docker compose --profile loom up -d`.
+
+`docker compose ps` shows each Loom as "unhealthy" when it does not answer or cannot read its data, and
+`loom-upkeep` when it has not worked for two days. Nobody gets a message about that.
 
 ```bash
-docker compose stop knowledge
-docker compose run --rm -T knowledge tar -c -C /data . > knowledge.tar    # save
-docker compose run --rm -T knowledge tar -x -C /data < knowledge.tar      # put back
+docker compose logs loom-upkeep                                 # how it went
+docker compose exec loom-upkeep python /upkeep.py now           # tidy and back up right away
+docker compose exec loom-upkeep python /upkeep.py list          # which backups there are
+```
+
+To go back to a backup, stop the Loom that it is for. Changes made since then are gone afterwards:
+
+```bash
+docker compose stop knowledge                                   # or loom
+docker compose run --rm loom-upkeep python /upkeep.py restore knowledge
 docker compose start knowledge
 ```
+
+That takes the newest. To take another, add its name from the list, such as `2026-12-28T10-00-04`.
 
 ## Documents
 
@@ -776,7 +798,10 @@ settings are environment variables.
 The images hold no [skills](#skills). Mount their folder into the worker and set `LOOP_SKILLS_PATH` to
 where it is. The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
 data](#business-data), and [what an agent knows](#what-an-agent-knows), which needs a disk that stays
-and only one copy. For [documents](#documents), mount the folder at `/files`. loop's messages to Loom are not encrypted, so run it in the worker's pod, or
+and only one copy. Give Loom's parts the health check `/readyz` on port 8765. Run `python /upkeep.py
+now` once a day with the same image and disks, and a disk for `/backups`. For
+[documents](#documents), mount the folder at `/files`. loop's messages to Loom are not encrypted, so run
+it in the worker's pod, or
 put https in front of it.
 
 Workers hand their runs back when the host sends `SIGTERM`.
