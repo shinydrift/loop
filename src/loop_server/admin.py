@@ -15,12 +15,14 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 from psycopg_pool import AsyncConnectionPool
 
+from loop_server import offers
 from loop_server.connection_admin import CHANGES as CONNECTION_CHANGES
 from loop_server.connection_admin import ConnectionAdmin
 from loop_server.custom import MAX_SKILLS, CustomAgents, Refused
 from loop_server.db import RunQueue, clean
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.manage import Manage
+from loop_server.offers import Offers
 from loop_server.skills import MAX_NAME, NAME, BadSkill, Skill, Skills, one_line
 from loop_server.wording import changed_lines, label, lines, value
 
@@ -255,11 +257,14 @@ class Rules:
         self.agents = agents
         self.connecting = connecting
         self.manage = Manage(agents)
+        self.offers = Offers(agents)
         self.admin = admin
 
     async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
         if tool_name == "change_agent":
             return await self.manage.refusal(run_id, args)
+        if tool_name in offers.ACCESS:
+            return await self.offers.refusal(run_id, tool_name, args)
         if tool_name in CONNECTION_CHANGES:
             return await self.connecting.refusal(run_id, tool_name, args)
         if tool_name in ACCESS:
@@ -271,6 +276,8 @@ class Rules:
     ) -> dict[str, Any] | None:
         if tool_name == "change_agent":
             return await self.manage.preview(run_id, args)
+        if tool_name in offers.ACCESS:
+            return await self.offers.preview(run_id, tool_name, args)
         if tool_name in CONNECTION_CHANGES:
             return await self.connecting.preview(run_id, tool_name, args)
         if tool_name in ACCESS:

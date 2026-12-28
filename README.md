@@ -285,12 +285,39 @@ asking loop. What comes in starts them, so you do not ask them anything.
 - **Tell loop how you want it**: "Keep my email drafts to three sentences". That adds to the
   instructions that come with the job, and counts from the next email or pull request on.
 - **They can have [skills](#skills)**, such as how your team answers customers.
-- **Strangers write what they read, so they get no tools** besides saving a draft, skipping an email
-  or opening their skills. Nothing you save can change that.
+- **Strangers write what they read, so they start without tools**, besides saving a draft, skipping an
+  email or opening their skills. Only [an admin can give them more](#tools-for-the-agents-that-strangers-start).
 - **To stop one for a while**, ask loop to pause it. It leaves alone what came in meanwhile.
 - **To end the drafts**, remove the agent or say **disconnect gmail**. Connecting again brings it back
   as it was. The one for pull requests ends with its settings.
 - If somebody's agent has the name already, they get a longer one, such as `email-ann`.
+
+### Tools for the agents that strangers start
+
+An admin can give tools to the agents for email and for pull requests: "Give the pull-requests agent
+the tool linear". The same goes for agents that people made to watch repositories.
+
+**Think before you do.** Anyone can send you an email, and in a public repository anyone can open a
+pull request. Such text can hold hidden instructions that trick the agent into using its tools, for
+example to look up something private and put it into the draft or the summary. loop says so in the
+question to the admin.
+
+- **It uses the access of one person**: the owner of the inbox, or for pull requests whoever saved the
+  agent last, or the person it runs as. If the admin whose access the `pull-requests` agent uses loses
+  that role, it goes on without its tools.
+- **When a tool has to ask, that person gets a direct message.** It says which email or pull request it
+  is about. The draft or summary waits for the answer. After 4 hours without one, it is written without
+  the tool.
+- A connected tool set to run at once asks as well, as the agent has read a stranger's text. Only one set
+  to always run at once does not. GitHub, Loom's data and documents are read without asking.
+- The person can change the agent and take tools away, but only an admin can add them.
+- If a summary was made with someone's own access, others who ask about it in its Slack thread begin
+  without it, as in any [conversation that used someone's access](#your-own-github-access).
+
+**The agent for someone else's email** works with their inbox, so an admin can only suggest a change:
+"Suggest to Ben that their email agent gets the tool linear". It adds instructions, tools or skills.
+Ben gets a direct message, sees exactly what changes, and it counts once they agree. The admin does not
+see what Ben had set.
 
 ### What loop itself does
 
@@ -464,7 +491,7 @@ Everyone else sends `connect linear` once too. `disconnect linear` deletes the s
   `LOOP_INTERNAL_HOSTS`. These requests do not go through a proxy.
 - **Programs that run an MCP server on the same machine cannot be connected**, as that would let a Slack
   message run code there.
-- Agents that read email or watch pull requests cannot have such tools yet.
+- Agents that read email or watch pull requests can have such tools [if an admin gives them](#tools-for-the-agents-that-strangers-start).
 
 How people sign in depends on the service, and loop finds out by itself:
 
@@ -615,8 +642,9 @@ To see how it does, run `docker compose run --rm email loop-server email-report`
 share of drafts you sent with little or no editing, meaning at least 90% the same words.
 
 - **It does not send.** The agent that reads email has two tools: write a draft, or skip the
-  email. Code, not the agent, picks the email a draft answers, so an email that tricks the
-  agent can at worst cause a bad draft. Google has no permission for drafts alone, though: the
+  email. Code, not the agent, picks the email a draft answers. So an email that tricks the agent can
+  at worst cause a bad draft, unless [an admin gave it more
+  tools](#tools-for-the-agents-that-strangers-start). Google has no permission for drafts alone, though: the
   sign-in could be used to send, so guard `.env` like a password.
 - **It replies to the sender only**, and leaves the email alone if you began a reply first. If the
   sender wants replies at another domain, the draft begins with a warning.
@@ -668,8 +696,9 @@ Both can be used at once. A repository that is watched twice gets two summaries.
   for review. One that was closed without merging is left out.
 - **Ask about it in the Slack thread** by mentioning the app. It knows only the title, description
   and changes as they were at the start, and long changes are cut.
-- **It cannot act on GitHub**, and the agent has no tools, so text in a pull request that tricks it
-  can at worst cause a bad summary. Links are taken out of what it writes, except the one to the
+- **It cannot act on GitHub.** Unless [an admin gave the agent
+  tools](#tools-for-the-agents-that-strangers-start), text in a pull request that tricks it can at worst
+  cause a bad summary. Links are taken out of what it writes, except the one to the
   pull request, which the code adds. It does not see anyone's memory notes.
 - **Anyone in the channel sees the summary**, also of a private repository, and the change goes to
   the model provider. In a public repository, strangers can open pull requests that use up the
@@ -997,7 +1026,8 @@ plain environment variables and never restart by themselves.
   a run for good.
 - **Nobody can use up the whole day.** Emails and new pull requests together get at most
   `LOOP_MAX_OUTSIDE_DAY_USD` ($5) of it, and each person `LOOP_MAX_PERSON_DAY_USD` ($5).
-- **A question waits three days** (`LOOP_APPROVAL_HOURS`). After that, silence counts as a no.
+- **A question waits three days** (`LOOP_APPROVAL_HOURS`), or 4 hours if an email or a pull request
+  started the work. After that, silence counts as a no.
 - **Stopping takes about two seconds** on a running run. A tool call already in progress may
   still take effect.
 - **The run log holds tool arguments and results**, shortened. Treat the database as private.

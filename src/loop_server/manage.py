@@ -22,6 +22,7 @@ from loop_server.custom import (
     CustomAgent,
     CustomAgents,
     Refused,
+    warning,
 )
 from loop_server.db import RunQueue
 from loop_server.guard import Access, NotPossible, current_run_id
@@ -132,6 +133,7 @@ class Manage:
                 restored = await self._restored(run_id, person, agent, new)
                 text = f"Back to version {new}.\n"
                 text += what_changes(agent, "save_agent", restored, person)
+                text += warning(restored, person)
         except Refused as error:
             raise NotPossible(str(error)) from None
         return {"text": text, "version": str(agent.version)}

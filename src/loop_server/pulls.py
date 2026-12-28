@@ -1,7 +1,7 @@
 """Watches GitHub for new pull requests, and starts a run that summarises each one.
 
-It asks GitHub every minute, so it needs no public address. The agent has no tools, and slack.py
-posts what it writes: a pull request that tricks the agent can at worst cause a bad summary.
+It asks GitHub every minute, so it needs no public address. slack.py posts what the agent writes.
+Unless an admin gave it tools, a pull request that tricks it can at worst cause a bad summary.
 """
 
 import asyncio
@@ -19,7 +19,7 @@ import aiohttp
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.custom import CustomAgent, CustomAgents
-from loop_server.db import RunQueue, clean, insert_run
+from loop_server.db import RunQueue, clean, insert_run, note_outside_text
 from loop_server.signin import NotConnected, SignIns
 
 log = logging.getLogger(__name__)
@@ -188,7 +188,7 @@ class Watching:
     async def check(self) -> None:
         repositories = self.fixed.repositories if self.fixed else ()
         if agent := await self.agents.from_settings(repositories):
-            self.fixed.agent_key = agent.key
+            self.fixed.agent_key, self.fixed.person = agent.key, _user_of_tools(agent)
             if agent.paused:
                 repositories = ()
         for repository in repositories:
@@ -239,6 +239,11 @@ async def began_with_one(pool: AsyncConnectionPool, thread_id: UUID) -> bool:
         return await cur.fetchone() is not None
 
 
+def _user_of_tools(agent: CustomAgent | None) -> str | None:
+    """Whose access the agent uses, if it has tools. Without any, its runs are nobody's."""
+    return agent.runner if agent and agent.tools else None
+
+
 class PullRequestWatcher:
     """Takes new pull requests for one agent: a custom one, or else the one in the settings."""
 
@@ -254,6 +259,7 @@ class PullRequestWatcher:
         self.repositories = repositories
         self.agent_id = agent.id if agent else None
         self.agent_key = agent.key if agent else AGENT
+        self.person = _user_of_tools(agent)
 
     async def take_new(self, repository: str) -> int:
         """Queue a run for each new pull request, once it is no longer a draft. Says how many."""
@@ -314,10 +320,11 @@ class PullRequestWatcher:
             key = f"pull:{repository}#{pull.number}"
             if self.agent_id:
                 key += f":{self.agent_id}"
-            run = await insert_run(conn, thread_id, message, key, agent=self.agent_key)
+            run = await insert_run(conn, thread_id, message, key, self.person, agent=self.agent_key)
             if run is None:  # Another watcher was first.
                 await conn.execute("delete from threads where id = %s", (thread_id,))
                 return
+            await note_outside_text(conn, run.id)
             await conn.execute(
                 "insert into pull_requests "
                 "(id, repository, number, title, author, run_id, agent_id) "
