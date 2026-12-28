@@ -6,8 +6,9 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
-from loop_server.api import WithoutQuery, create_app
+from loop_server.api import create_app
 from loop_server.config import ApiSettings
+from loop_server.connect import WithoutQuery
 
 KEY = "test-key-for-this-app"
 

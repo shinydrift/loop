@@ -32,14 +32,21 @@ jobs:
               -e 's|^LOOP_LOOM_URL=$|LOOP_LOOM_URL=http://loom:8765/mcp|' \
               -e 's|^LOOP_KNOWLEDGE_URL=$|LOOP_KNOWLEDGE_URL=http://knowledge:8765/mcp|' \
               -e 's|^LOOP_DOCUMENTS_URL=$|LOOP_DOCUMENTS_URL=http://documents:8765/mcp|' \
+              -e 's/^LOOP_GMAIL_CLIENT_ID=$/LOOP_GMAIL_CLIENT_ID=made-up/' \
+              -e 's/^LOOP_GMAIL_CLIENT_SECRET=$/LOOP_GMAIL_CLIENT_SECRET=made-up/' \
               -e 's/^LOOP_CLAUDE_RELAY_KEY=$/LOOP_CLAUDE_RELAY_KEY=only-for-this-check/' \
               .env.example > .env
           echo ANTHROPIC_BASE_URL=http://localhost:9 >> .env
       # Ubuntu keeps programs from making namespaces of their own, which gVisor's walls are built
       # with. "Running code" in the README has more on this.
       - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-      - run: docker compose --profile loom --profile documents --profile claude up --build --detach
-      - run: curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
+      - run: docker compose --profile loom --profile documents --profile claude --profile ui up --build --detach
+      - run: curl --fail --retry 60 --retry-delay 1 --retry-all-errors localhost:8000/healthz
+      # The web application sends people to Google.
+      - run: |
+          curl --fail --retry 60 --retry-delay 1 --retry-all-errors localhost:8001/healthz
+          curl --silent 127.0.0.1:8001/ -L | grep "Sign in with Google"
+          curl --silent --head -X GET 127.0.0.1:8001/sign-in | grep "location: https://accounts.google.com/"
       # So a failed attempt shows that the worker took the run.
       - run: |
           curl --fail localhost:8000/runs -H "Authorization: Bearer only-for-this-check" \
@@ -60,7 +67,7 @@ jobs:
           docker compose exec -T backup bash /backup.sh healthy
           first=$(backup list)
           if backup restore; then exit 1; fi
-          docker compose stop api worker
+          docker compose stop api ui worker
           ask "update runs set message = 'changed'"
           backup restore
           is hi
@@ -71,8 +78,8 @@ jobs:
           backup restore "$first"
           is hi
           test "$(ask "select count(*) from pg_database where datname like 'loop%'")" = 1
-          docker compose up --detach api worker
-          curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
+          docker compose up --detach api ui worker
+          curl --fail --retry 60 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       - run: |
           for _ in $(seq 40); do docker compose logs sandbox | grep ready && break; sleep 1; done
           docker compose exec -T worker python /config/sandbox/attack.py

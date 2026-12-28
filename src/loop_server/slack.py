@@ -521,6 +521,7 @@ def make_app(
             if person is None:
                 await client.chat_postMessage(**place, text=NO_EMAIL)
                 return
+            await leavers.is_back(queue.pool, person)
             text = await name_mentions(members, read_text(event))
             if not text:
                 return

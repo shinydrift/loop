@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}{{ turn.title }}{% endblock %}
+{% block style %}
+.parts { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start }
+.parts > section { min-width: 0; display: flex; flex-direction: column; gap: 12px }
+.said { flex: 1 1 280px } .steps { flex: 3 1 420px } .facts { flex: 1 1 260px }
+.turn { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 14px }
+.turn[aria-current] { outline: 2px solid var(--accent) }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow-y: auto }
+.legend { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 14px }
+.legend span { display: inline-flex; align-items: center; gap: 6px; margin-left: 14px }
+.legend i { width: 10px; height: 10px; border-radius: 2px }
+.steps .card { padding: 6px }
+.step { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 10px; border-radius: 4px; color: var(--ink); text-decoration: none; font-size: 14px }
+.step:hover { background: #f3f6fa } .step[aria-current] { background: #dfe7f1 }
+.step .what { flex: 0 1 46%; min-width: 0; overflow-wrap: anywhere }
+.step .bar { flex: 1; min-width: 0; position: relative; height: 24px; background: linear-gradient(to right, #e9edf1 1px, transparent 1px) 0 0 / 25% 100% }
+.step .bar span { position: absolute; top: 5px; height: 14px; min-width: 3px; border-radius: 3px }
+.step .time { flex: 0 0 84px; text-align: right; font-variant-numeric: tabular-nums }
+.agent .what { font-weight: 600 } .wait .what { color: var(--wait) } .bad .what { color: var(--bad) }
+.model i, .model .bar span { background: #257de0 } .tool i, .tool .bar span { background: #f47230 }
+.agent i, .agent .bar span { background: #6b7686 } .step.agent .bar span { top: 10px; height: 4px } .legend .agent i { height: 4px }
+.step.wait .bar span, .step.problem .bar span { top: 0; height: 24px }
+.wait .bar span { background: var(--wait) } .problem .bar span { background: var(--bad) }
+dl { margin: 0; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px } dd { margin: 0; font-size: 14px }
+{% endblock %}
+{% block main %}
+<a href="/conversations">Back to all conversations</a>
+<h1>{{ turn.title }}</h1>
+<div class="row"><span class="outcome {{ turn.outcome }}">{{ turn.outcome }}</span><span class="soft">{{ turn.agent }} for {{ turn.person or "the team" }}. {{ turn.began }}, {{ turn.at | when(visitor) }}</span></div>
+<div class="parts">
+<section class="said" aria-label="What was said"><h2>What was said</h2>
+{% if trace.has_more %}<p class="soft">Only the newest {{ trace.turns | length }} messages are shown.</p>{% endif %}
+{% for one in trace.turns %}
+<div class="card turn"{% if one.id == turn.id %} aria-current="true"{% endif %}>
+<div><div class="soft">{{ one.person or "The team" }}, {{ one.at | when(visitor) }}</div><div class="text">{{ one.asked or "Deleted, as it is old" }}</div></div>
+<div><div class="soft">{{ one.agent }}</div><div class="text">{{ one.answer or "No answer" }}</div></div>
+<div class="soft">{{ one.outcome }}{% if one.seconds %}, {{ one.seconds | took }}{% endif %}, {{ one.cost | dollars }}{% if one.id != turn.id %}. <a href="{{ here }}?run={{ one.id }}">Show its steps</a>{% endif %}</div>
+</div>
+{% endfor %}
+</section>
+<section class="steps" aria-label="What happened"><div class="legend"><h2>What happened</h2><div class="soft"><span class="model"><i></i>Model</span><span class="tool"><i></i>Tool</span><span class="agent"><i></i>Agent</span></div></div>
+<div class="card">
+{% for step in trace.steps %}
+<a class="step {{ step.kind }}{% if step.failed %} bad{% endif %}" href="{{ here }}?run={{ turn.id }}&amp;step={{ loop.index0 }}"{% if loop.index0 == chosen %} aria-current="true"{% endif %}><span class="what" style="padding-left: {{ step.depth * 18 }}px">{{ step.name }}</span><span class="bar" aria-hidden="true"><span style="left: {{ "%.2f" | format([step.left, 99] | min) }}%; width: {{ "%.2f" | format(step.width) }}%"></span></span><span class="soft time">{% if step.kind != "problem" %}{{ step.seconds | took }}{% endif %}</span></a>
+{% else %}
+<p class="soft" style="padding: 12px 10px">{% if turn.outcome == "In progress" %}It has not begun yet.{% else %}Its steps were deleted, as it is old.{% endif %}</p>
+{% endfor %}
+{% if trace.steps %}<p class="soft" style="padding: 8px 10px">{{ turn.seconds | took }} of work, {{ turn.cost | dollars }}{% if trace.waited %}. Waiting for a person: {{ trace.waited | took }}{% endif %}</p>{% endif %}
+</div></section>
+{% if trace.steps %}
+{% set step = trace.steps[chosen] %}
+<section class="facts" aria-label="The chosen step"><h2>{{ step.name }}</h2>
+<dl class="card">
+{% for what, text in step.facts %}
+<div><dt class="soft">{{ what }}</dt><dd class="text">{{ text }}</dd></div>
+{% endfor %}
+{% if step.kind != "problem" %}<div><dt class="soft">{{ "Waited" if step.kind == "wait" else "Time" }}</dt><dd>{{ step.seconds | took }}{% if step.is_open %} so far{% endif %}</dd></div>{% endif %}
+</dl></section>
+{% endif %}
+</div>
+{% endblock %}

@@ -6,7 +6,14 @@ import aiohttp
 from pydantic import ValidationError
 from slack_sdk.errors import SlackApiError
 
-from loop_server.config import ApiSettings, GitHubSettings, GmailSettings, Settings, SlackSettings
+from loop_server.config import (
+    ApiSettings,
+    GitHubSettings,
+    GmailSettings,
+    Settings,
+    SlackSettings,
+    UiSettings,
+)
 from loop_server.gmail import Gmail, GmailError, SignInExpired
 from loop_server.loom import make_loom
 from loop_server.models import KEYS, make_model
@@ -40,6 +47,9 @@ async def problem_with(part: str) -> str | None:
             return await _github(GitHubSettings())
         if part == "slack":
             return await _slack(SlackSettings())
+        if part == "ui":
+            UiSettings()
+            return None
         ApiSettings()
     except ValidationError as error:
         # Its own text would show the values.

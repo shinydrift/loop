@@ -171,21 +171,22 @@ class ToolGuard(AgentMiddleware):
 
     async def _run(self, run_id: UUID, request, handler):
         call = request.tool_call
-        await self.queue.log(run_id, "tool_started", tool=call["name"], args=_short(call["args"]))
+        which = {"tool": call["name"], "call": call["id"]}
+        await self.queue.log(run_id, "tool_started", args=_short(call["args"]), **which)
         try:
             reply = await handler(request)
         except GraphBubbleUp:
             raise  # Not a failure. The tool waits for something, and will be called again.
         except Exception as error:
-            await self.queue.log(run_id, "tool_failed", tool=call["name"], error=_short(error))
+            await self.queue.log(run_id, "tool_failed", error=_short(error), **which)
             raise
         result = reply.text if isinstance(reply, ToolMessage) else ""
         failed = isinstance(reply, ToolMessage) and reply.status == "error"
         await self.queue.log(
             run_id,
             "tool_failed" if failed else "tool_finished",
-            tool=call["name"],
             result=_short(result),
+            **which,
         )
         return reply
 
@@ -339,6 +340,7 @@ class SpendMeter(AsyncCallbackHandler):
                 self.loop_run_id,
                 "model_call",
                 cost_of(usage, self.price),
+                model=self.settings.model,
                 input_tokens=usage["input_tokens"],
                 cached_tokens=(usage.get("input_token_details") or {}).get("cache_read") or 0,
                 output_tokens=usage["output_tokens"],

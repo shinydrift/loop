@@ -27,6 +27,7 @@ from loop_server.config import (
     GmailSettings,
     Settings,
     SlackSettings,
+    UiSettings,
 )
 from loop_server.connections import make_connections
 from loop_server.db import RunQueue, migrate, open_pool
@@ -41,6 +42,8 @@ from loop_server.roles import ROLES, Role, Roles
 from loop_server.signin import GMAIL, make_sign_ins
 from loop_server.skills import make_skills
 from loop_server.slack import run_slack
+from loop_server.supervise import WATCHED
+from loop_server.ui import create_ui
 from loop_server.worker import Worker
 
 
@@ -273,6 +276,9 @@ def main() -> None:
     api = commands.add_parser("api", help="serve the HTTP API")
     api.add_argument("--host", default="127.0.0.1")
     api.add_argument("--port", type=int, default=8000)
+    ui = commands.add_parser("ui", help="serve the web application")
+    ui.add_argument("--host", default="127.0.0.1")
+    ui.add_argument("--port", type=int, default=8001)
     commands.add_parser("worker", help="run agents from the queue")
     commands.add_parser("slack", help="connect the agent to Slack")
     commands.add_parser("email", help="watch the Gmail inbox and save reply drafts")
@@ -286,7 +292,7 @@ def main() -> None:
     signin.add_argument("--port", type=int, default=8765)
     signin.add_argument("--person", help="who it is for, if their address is not the inbox")
     check = commands.add_parser("check", help="try out the settings of the parts you use")
-    check.add_argument("parts", nargs="+", choices=["api", "worker", "slack", "email", "github"])
+    check.add_argument("parts", nargs="+", choices=WATCHED)
     notes = commands.add_parser("memory", help="show, add, remove or restore what it remembers")
     notes.add_argument("change", nargs="?", choices=["add", "remove", "restore"])
     notes.add_argument("values", nargs="*", help="the notes to add, or their numbers")
@@ -322,6 +328,8 @@ def main() -> None:
         asyncio.run(migrate(Settings().database_url))
     elif args.command == "api":
         uvicorn.run(create_app(ApiSettings()), host=args.host, port=args.port)
+    elif args.command == "ui":
+        uvicorn.run(create_ui(UiSettings()), host=args.host, port=args.port)
     elif args.command == "slack":
         asyncio.run(serve_slack(SlackSettings()))
     elif args.command == "email":

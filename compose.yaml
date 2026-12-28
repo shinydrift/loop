@@ -77,6 +77,13 @@ services:
     <<: *server
     ports: ["127.0.0.1:8000:8000"]
 
+  # The web application. Needs the Google client in .env: docker compose --profile ui up --build
+  ui:
+    <<: *server
+    command: loop-server ui --host 0.0.0.0
+    ports: ["127.0.0.1:8001:8001"]
+    profiles: [ui]
+
   worker:
     <<: *server
     command: loop-server worker

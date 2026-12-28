@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Conversations{% endblock %}
+{% block style %}
+.wide { overflow-x: auto; padding: 4px 8px }
+table { width: 100%; min-width: 860px; border-collapse: collapse; font-size: 14px }
+th, td { padding: 10px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid #edf0f3 }
+th { font-size: 13px; font-weight: 500; color: var(--soft) }
+tr:last-child td { border-bottom: 0 }
+tbody tr:hover { background: #f7f9fb }
+.number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums }
+.name { width: 34%; overflow-wrap: anywhere }
+.name a { color: var(--ink); font-weight: 500; text-decoration-color: #b9c2cd; text-underline-offset: 3px }
+td.soft { padding: 16px 12px }
+.brief { display: none }
+@media (max-width: 700px) {
+  table { min-width: 0 }
+  thead, td:not(.name, .soft) { display: none }
+  .brief { display: inline }
+}
+{% endblock %}
+{% block main %}
+<h1>Conversations</h1>
+<div class="row">
+<form class="row" action="/conversations">
+{% if show != "all" %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+<label for="agent" class="soft">Agent</label>
+<select id="agent" name="agent"><option value="">All agents</option>
+{% for name in agents %}<option{% if name == agent %} selected{% endif %}>{{ name }}</option>{% endfor %}
+</select><button>Filter</button></form>
+{% for text, link, is_on in shows %}<a class="button" href="{{ link }}"{% if is_on %} aria-current="true"{% endif %}>{{ text }}</a>
+{% endfor %}
+</div>
+<div class="card wide"><table>
+<thead><tr><th scope="col">Conversation</th><th scope="col">Agent</th><th scope="col">For</th><th scope="col">Outcome</th><th scope="col" class="number">Time</th><th scope="col" class="number">Spent</th><th scope="col" class="number">Last</th></tr></thead>
+<tbody>
+{% for turn in turns %}
+<tr><td class="name"><a href="/conversations/{{ turn.thread_id }}">{{ turn.title }}</a><div class="soft"><span class="brief"><span class="outcome {{ turn.outcome }}">{{ turn.outcome }}</span>, {{ turn.agent }}{% if turn.person and turn.person != visitor.person %} for {{ turn.person }}{% endif %}, {{ turn.at | when(visitor) }}. </span>{{ turn.began }}</div></td><td>{{ turn.agent }}</td><td>{{ turn.person or "The team" }}</td><td><span class="outcome {{ turn.outcome }}">{{ turn.outcome }}</span></td><td class="number">{{ turn.seconds | took if turn.seconds else "" }}</td><td class="number">{{ turn.cost | dollars }}</td><td class="number">{{ turn.at | when(visitor) }}</td></tr>
+{% else %}
+<tr><td class="soft" colspan="7">No conversations fit this.</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% if more or newest %}<div class="row">{% if newest %}<a class="button" href="{{ newest }}">Newest</a>{% endif %}{% if more %}<a class="button" href="{{ more }}">Older</a>{% endif %}</div>{% endif %}
+<p class="soft">{% if visitor.is_admin %}Admins can read every conversation and email draft. Everyone else sees only their own.{% else %}These are yours.{% endif %}
+ Outcome, time and cost are those of the last message in each.{% if keep_days %} What was written is deleted after {{ keep_days }} days.{% endif %}</p>
+{% endblock %}

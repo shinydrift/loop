@@ -582,7 +582,9 @@ class RunQueue:
             if asker.outside_text:
                 # It could have talked the assistant into the question.
                 await note_outside_text(conn, made.id)
-            await log_event(conn, run_id, "agent_asked", agent=name, asked=str(made.id))
+            await log_event(
+                conn, run_id, "agent_asked", agent=name, asked=str(made.id), call=call_id
+            )
             return made
 
     async def _stop_asked(self, run_id: UUID) -> None:
