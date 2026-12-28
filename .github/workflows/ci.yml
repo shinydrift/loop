@@ -50,6 +50,29 @@ jobs:
             sleep 1
           done
           exit 1
+      # A backup brings the database back, and so does the copy of what was there before.
+      - run: |
+          ask() { docker compose exec -T postgres psql -U postgres loop -tAc "$1"; }
+          backup() { docker compose run --rm -T backup bash /backup.sh "$@"; }
+          is() { test "$(ask "select message from runs")" = "$1"; }
+          docker compose exec -T backup bash /check.sh
+          docker compose exec -T backup bash /backup.sh now
+          docker compose exec -T backup bash /backup.sh healthy
+          first=$(backup list)
+          if backup restore; then exit 1; fi
+          docker compose stop api worker
+          ask "update runs set message = 'changed'"
+          backup restore
+          is hi
+          backup restore "$(backup list | tail -1)"
+          is changed
+          if backup restore 2020-01-01T00-00-00; then exit 1; fi
+          is changed
+          backup restore "$first"
+          is hi
+          test "$(ask "select count(*) from pg_database where datname like 'loop%'")" = 1
+          docker compose up --detach api worker
+          curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       - run: |
           for _ in $(seq 40); do docker compose logs sandbox | grep ready && break; sleep 1; done
           docker compose exec -T worker python /config/sandbox/attack.py

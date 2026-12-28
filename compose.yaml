@@ -45,6 +45,34 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Copies the database once a day. See "Backups" in the README.
+  backup:
+    image: loop-backup
+    build: backup
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: loop
+      BACKUP_DAYS: ${LOOP_BACKUP_DAYS:-7}
+    volumes: ["${LOOP_BACKUP_FOLDER:-backups}:/backups"]
+    init: true
+    read_only: true
+    # The second only keeps Docker from making a volume that the image asks for and nothing uses.
+    tmpfs: ["/tmp:size=16m,mode=1777", "/var/lib/postgresql/data:size=1m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    # Unhealthy when there is no copy from the last two days.
+    healthcheck:
+      test: bash /backup.sh healthy
+      interval: 5m
+      start_period: 10m
+    # Not on "migrate", as restoring a backup would then fill the database first.
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   api:
     <<: *server
     ports: ["127.0.0.1:8000:8000"]
@@ -246,6 +274,7 @@ networks:
 
 volumes:
   postgres:
+  backups:
   sandbox:
   loom-key:
   loom-public:
