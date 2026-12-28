@@ -30,7 +30,7 @@ from loop_server.pulls import (
     PullRequestWatcher,
     Watching,
     heading,
-    only_github_links,
+    only_safe_links,
     prompt,
     without_links,
 )
@@ -422,15 +422,15 @@ async def test_a_wrong_token_is_found(monkeypatch, database_url, github):
     ],
 )
 def test_links_that_could_carry_something_away_are_removed(text):
-    shown = only_github_links(text)
+    shown = only_safe_links(text)
     assert "secret" not in shown and "](" not in shown and "][" not in shown
 
 
 def test_links_to_github_stay_and_show_where_they_lead():
     link = "https://github.com/acme/shop/blob/main/src/a_b.py#L10-L12"
-    assert only_github_links(f"See [the code]({link}).") == f"See [the code] ({link})."
-    assert only_github_links(f"({link})") == f"({link})"
+    assert only_safe_links(f"See [the code]({link}).") == f"See [the code] ({link})."
+    assert only_safe_links(f"({link})") == f"({link})"
     # Not one that Slack could make a link of, unless it is code.
-    assert "evil.\u200bexample/x" in only_github_links("see evil.example/x")
+    assert "evil.\u200bexample/x" in only_safe_links("see evil.example/x")
     code = "`loop_server.db` 1.2.3\n```\na.py/b\n```"
-    assert only_github_links(code) == code
+    assert only_safe_links(code) == code

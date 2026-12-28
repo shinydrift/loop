@@ -26,6 +26,7 @@ from loop_server.config import (
     Settings,
     SlackSettings,
 )
+from loop_server.connections import make_connections
 from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.documents import make_documents
 from loop_server.gmail import Gmail, Inboxes, login
@@ -56,7 +57,8 @@ async def run_worker(settings: Settings) -> None:
         sign_ins, loom = make_sign_ins(pool, settings), make_loom(settings)
         known, written = make_knowledge(settings), make_documents(settings)
         shared = make_skills(settings, pool)
-        parts = (sign_ins, settings.sandbox_folder, loom, known, written, shared)
+        connected = make_connections(pool, settings, sign_ins)
+        parts = (sign_ins, settings.sandbox_folder, loom, known, written, shared, connected)
         agents = build_agents(model, queue, *parts, settings.assistant_skills)
         custom = CustomBuilder(model, queue, *parts)
         await Worker(queue, agents["assistant"], settings, agents, custom.build).serve(stop)

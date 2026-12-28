@@ -1,5 +1,6 @@
 """Guardrails that hold whatever the model says: tool access, approvals and spend caps."""
 
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
@@ -57,6 +58,12 @@ Refusal = Callable[[UUID, str, dict[str, Any]], Awaitable[str | None]]
 Preview = Callable[[UUID, str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
 
+def connection_of(tool: str) -> str | None:
+    """The connection that a tool belongs to, if it does. See connections.py."""
+    found = re.match(r"([a-z][a-z0-9]{1,19})__", tool)
+    return found[1] if found else None
+
+
 class NotPossible(Exception):
     """The call would fail, so nobody should be asked. The message is meant for the agent."""
 
@@ -97,7 +104,8 @@ class ToolGuard(AgentMiddleware):
             return _reply(call, "This tool is not allowed.", error=True)
         if access is Access.ASK:
             return await self._ask(run_id, request, handler, self.refusal, self.preview)
-        if access is Access.CAREFUL and await self.queue.has_outside_text(run_id):
+        own = connection_of(call["name"])
+        if access is Access.CAREFUL and await self.queue.has_outside_text(run_id, besides=own):
             return await self._ask(run_id, request, handler)
         return await self._run(run_id, request, handler)
 

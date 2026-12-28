@@ -15,6 +15,8 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 from psycopg_pool import AsyncConnectionPool
 
+from loop_server.connection_admin import CHANGES as CONNECTION_CHANGES
+from loop_server.connection_admin import ConnectionAdmin
 from loop_server.custom import MAX_SKILLS, CustomAgents, Refused
 from loop_server.db import RunQueue, clean
 from loop_server.guard import Access, NotPossible, current_run_id
@@ -244,14 +246,22 @@ def _about_itself(old: Itself, new: Itself) -> str:
 class Rules:
     """What the assistant's guard asks before it puts a change to a person."""
 
-    def __init__(self, agents: CustomAgents, admin: Admin | None = None) -> None:
+    def __init__(
+        self,
+        agents: CustomAgents,
+        admin: Admin | None = None,
+        connecting: ConnectionAdmin | None = None,
+    ) -> None:
         self.agents = agents
+        self.connecting = connecting
         self.manage = Manage(agents)
         self.admin = admin
 
     async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
         if tool_name == "change_agent":
             return await self.manage.refusal(run_id, args)
+        if tool_name in CONNECTION_CHANGES:
+            return await self.connecting.refusal(run_id, tool_name, args)
         if tool_name in ACCESS:
             return await self.admin.refusal(run_id, tool_name, args)
         return await self.agents.refusal(run_id, tool_name, args)
@@ -261,6 +271,8 @@ class Rules:
     ) -> dict[str, Any] | None:
         if tool_name == "change_agent":
             return await self.manage.preview(run_id, args)
+        if tool_name in CONNECTION_CHANGES:
+            return await self.connecting.preview(run_id, tool_name, args)
         if tool_name in ACCESS:
             return await self.admin.preview(run_id, tool_name, args)
         return await self.agents.preview(run_id, tool_name, args)

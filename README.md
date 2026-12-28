@@ -245,15 +245,15 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 - **It can watch GitHub** and summarise each new pull request in a channel. See [Pull request
   summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, running Python code, reading GitHub,
-  looking up [business data](#business-data), searching [documents](#documents), and keeping
-  [knowledge](#what-an-agent-knows). None can make or change agents. Several agents can share
+  looking up [business data](#business-data), searching [documents](#documents), keeping
+  [knowledge](#what-an-agent-knows), and those of [other systems](#connecting-other-systems). None can make or change agents. Several agents can share
   [skills](#skills).
 
 | Role | What it adds |
 |---|---|
 | member | Talks to every agent. Everyone in the workspace starts here |
 | builder | Adds agents, and changes or removes their own |
-| admin | Changes or removes any agent, writes [skills](#skills), changes [what loop itself does](#what-loop-itself-does), and gives roles |
+| admin | Changes or removes any agent, writes [skills](#skills), connects [other systems](#connecting-other-systems), changes [what loop itself does](#what-loop-itself-does), and gives roles |
 
 Name the first admin on the server, by the email address in their Slack profile. After that,
 admins can ask loop: "Make @Ann a builder".
@@ -431,6 +431,52 @@ To set it up, once per server:
   of the old one with a comma between them, and remove the old one after six months.
 - The model never sees a code or a token. What an agent reads goes to the model provider, and is
   kept in the database like the rest of the conversation.
+
+## Connecting other systems
+
+Admins can connect any system that has an MCP server, the common way for services to give agents
+tools, by asking loop in Slack. Nothing has to be installed or restarted.
+
+1. "Connect Linear, https://mcp.linear.app/mcp". loop shows the address, and contacts it after Approve.
+2. Send `connect linear`, to sign in there with your own account.
+3. "Which tools does linear have?" All are off at first.
+4. "Switch on list_issues at once, and create_issue so that it asks". loop shows word for word what
+   agents will be told about each tool.
+5. "Give the agent standup the tool linear", or only one of its tools: `linear:list_issues`. loop itself
+   gets none, and asks an agent that has them.
+
+Everyone else sends `connect linear` once too. `disconnect linear` deletes the sign-in.
+
+| A tool that | When it is used |
+|---|---|
+| asks each time | The person sees exactly what is sent, and approves it. An agent that runs on a schedule cannot use it, as nobody is there |
+| runs at once | Without asking, until the agent has read text from another system, such as a document. Then it asks |
+| always runs at once | Never asks because of that. loop warns the admin first |
+
+- **Agents use the account of the person they work for**, never one for the whole team. In an agent that
+  someone else had a hand in, each tool asks you the first time.
+- **If the service changes what it says about a tool, the tool is off** until an admin has seen the
+  difference and switches it on again. Admins get a message. loop cannot see when a tool does something
+  else but says the same, so connect only services you trust.
+- **Links** in answers are taken out, as they could carry data away. Name the service's site when you
+  connect it, such as linear.app, to keep links to that one.
+- **Only public https addresses can be connected.** To allow a host in your own network, add it to
+  `LOOP_INTERNAL_HOSTS`. These requests do not go through a proxy.
+- **Programs that run an MCP server on the same machine cannot be connected**, as that would let a Slack
+  message run code there.
+- Agents that read email or watch pull requests cannot have such tools yet.
+
+How people sign in depends on the service, and loop finds out by itself:
+
+| The service | What to do |
+|---|---|
+| needs no sign-in | Nothing |
+| lets loop introduce itself | Open the link. If the service has to read about loop first, `LOOP_PUBLIC_URL` has to be a public https address |
+| needs an app set up by hand | An admin sends `connect` and the name, and enters the app's client ID and secret in the form that comes |
+| takes a key | Enter your own key in the form that comes. Never send it as a message |
+
+This needs `LOOP_ENCRYPTION_KEY`, except for services without a sign-in, and `loop-server api` running, as
+the link leads back to it. With `LOOP_PUBLIC_URL` on this computer, only links opened on this computer work.
 
 ## Business data
 
@@ -894,7 +940,7 @@ computer, all parts read the same `.env`.
 | The key of the model provider | worker |
 | `LOOP_CLAUDE_RELAY_KEY` | worker, relay |
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
-| `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, and api for connecting Gmail |
+| `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, and api for connecting Gmail and other systems |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
 | `LOOP_GITHUB_TOKEN` | github |
