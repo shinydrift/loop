@@ -35,6 +35,7 @@ from loop_server.custom import CustomAgent, CustomAgents
 from loop_server.db import RunQueue
 from loop_server.documents import Documents
 from loop_server.dreams import INSTRUCTIONS as DREAM_INSTRUCTIONS
+from loop_server.dreams import TEAM_INSTRUCTIONS
 from loop_server.guard import Access, connection_of
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
@@ -136,9 +137,12 @@ def build_agents(
         tools = [tool for tool in tools if tool.name in access]
         agents[name] = build_agent(model, saver, queue, tools, access, instructions)
     tools = suggestions.suggestion_tools(Suggestions(queue.pool, admins, known))
-    agents[memory.DREAMER] = build_agent(
-        model, saver, queue, tools, suggestions.ACCESS, DREAM_INSTRUCTIONS
-    )
+    for name, access, instructions in (
+        (memory.DREAMER, suggestions.ACCESS, DREAM_INSTRUCTIONS),
+        (memory.TEAM_DREAMER, suggestions.TEAM_ACCESS, TEAM_INSTRUCTIONS),
+    ):
+        having = [tool for tool in tools if tool.name in access]
+        agents[name] = build_agent(model, saver, queue, having, access, instructions)
     return agents
 
 

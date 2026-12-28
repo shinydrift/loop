@@ -20,8 +20,9 @@ from loop_server.db import RUN, Run, clean, columns, insert_run
 from loop_server.guard import Access, current_run_id
 
 LEARNER, TIDIER, DREAMER = "learner", "tidier", "dreamer"
+TEAM_DREAMER = "team-dreamer"
 # What loop does by itself, which nobody asks for.
-UPKEEP = (LEARNER, TIDIER, DREAMER)
+UPKEEP = (LEARNER, TIDIER, DREAMER, TEAM_DREAMER)
 LEARN_INSTRUCTIONS = (files("loop_server") / "memory_learn.md").read_text()
 TIDY_INSTRUCTIONS = (files("loop_server") / "memory_tidy.md").read_text()
 LEARN_ACCESS = {"add_note": Access.ALLOW, "merge_notes": Access.ALLOW}

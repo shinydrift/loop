@@ -35,7 +35,7 @@ from loop_server.guard import (
     SpendMeter,
 )
 from loop_server.knowledge import make_knowledge
-from loop_server.memory import DREAMER, Memory, owner_of
+from loop_server.memory import DREAMER, TEAM_DREAMER, Memory, owner_of
 from loop_server.models import Models
 from loop_server.plan import PlanProblem, PlanUsedUp
 from loop_server.retention import delete_old
@@ -227,6 +227,7 @@ class Worker:
             if self.settings.max_dream_usd and DREAMER in self.agents:
                 plan = self.settings.claude_person if self.settings.uses_plan else None
                 await self.dreams.queue_dreams(only_for=plan)
+                await self.dreams.queue_team_dreams(only_for=plan)
             self._tidied_at = time.monotonic()
 
     async def process(self, run: Run) -> None:
@@ -267,7 +268,7 @@ class Worker:
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
         is_own, knows = True, ""
         chosen = await self._chosen_model(run)
-        if run.agent == DREAMER:
+        if run.agent in (DREAMER, TEAM_DREAMER):
             meter.most = self.settings.max_dream_usd
         if chosen:
             meter.use(self.models.settings_for(chosen))

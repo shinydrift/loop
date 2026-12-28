@@ -24,7 +24,7 @@ from loop_server.config import REPOSITORY
 from loop_server.connections import known_tools
 from loop_server.db import RunQueue, clean, insert_run, note_outside_text
 from loop_server.guard import Access, NotPossible, connection_of, current_run_id
-from loop_server.memory import DREAMER, LEARNER, TIDIER, UPKEEP
+from loop_server.memory import DREAMER, LEARNER, TEAM_DREAMER, TIDIER, UPKEEP
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
@@ -92,7 +92,8 @@ The job:
 BACKGROUND = f"""In the background, loop also has:
 {LEARNER}, notes how someone likes their email answered, from how they changed a draft
 {TIDIER}, merges those notes at night
-{DREAMER}, rereads conversations at night, and suggests in the morning what to do better"""
+{DREAMER}, rereads conversations at night, and suggests in the morning what to do better
+{TEAM_DREAMER}, suggests to admins what to improve for everyone, from what that brought up"""
 NO_WISHES = "It has only the instructions that come with the job, and nobody added any."
 
 # For the two jobs that strangers start, once an admin gave the agent tools.

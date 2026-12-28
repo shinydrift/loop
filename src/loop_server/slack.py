@@ -139,6 +139,7 @@ SUGGESTED = {
     "note": "Remember this about you",
     "agent": "Change the agent {name}, for everyone who uses it",
     "skill": "Save the skill {name}, for every agent that has it",
+    "loop": "Change what I do for everyone",
     "knowledge": "Have the agent {name} know this, for everyone who uses it",
 }
 BECAME = {
@@ -1616,8 +1617,15 @@ def not_before_morning(now: datetime, timezone: str | None) -> datetime | None:
 def suggestion_message(suggestions: list[Suggestion]) -> dict[str, Any]:
     """All suggestions of a night, each with its buttons or with what became of it."""
     count = len(suggestions)
+    # Those from what others ran into never mix with a person's own.
+    of_team = bool(suggestions) and suggestions[0].source is None
+    looked = (
+        "I looked at what people on the team ran into with me and the agents, and have"
+        if of_team
+        else "I went through our latest conversations and have"
+    )
     text = (
-        f"I went through our latest conversations and have {count} "
+        f"{looked} {count} "
         f"{'suggestion' if count == 1 else 'suggestions'} for how I could do better. Nothing "
         f"changes unless you approve it. After {DAYS} days without an answer, I drop them."
     )

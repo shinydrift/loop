@@ -21,12 +21,13 @@ from loop_server.dreams import Dreams
 from loop_server.memory import Memory
 from loop_server.retention import delete_old
 from loop_server.skills import Skills
-from loop_server.slack import not_before_morning
+from loop_server.slack import not_before_morning, suggestion_message
 from loop_server.slack_threads import HEADING
 from loop_server.suggestions import (
     ACCESS,
     MAX_SHOWN,
     MOST,
+    TEAM_ACCESS,
     Suggestions,
     decide,
     edited,
@@ -111,9 +112,9 @@ async def wrote(queue, text, person=ALICE, channel="D1", answer="ok", others="",
     return made
 
 
-async def dreaming(queue):
-    query = "select id from runs where agent = 'dreamer' order by seq"
-    return [await queue.get(row["id"]) for row in await (await sql(queue, query)).fetchall()]
+async def dreaming(queue, agent="dreamer"):
+    query = "select id from runs where agent = %s order by seq"
+    return [await queue.get(row["id"]) for row in await (await sql(queue, query, agent)).fetchall()]
 
 
 async def night(queue):
@@ -250,6 +251,83 @@ async def test_one_night_for_each_person_and_only_if_there_is_something_new(queu
     assert await dreams.queue_dreams(tomorrow() + timedelta(days=2)) == 0
     await wrote(queue, "again")
     assert await dreams.queue_dreams(tomorrow() + timedelta(days=2)) == 1
+
+
+async def test_admins_get_suggestions_from_what_others_ran_into(
+    queue, settings, shared, agents, dreams
+):
+    await agents.save(await ask(queue, ADA), HAIKU)
+    await sql(queue, "update runs set status = 'stopped', finished_at = now()")
+    for person in (ALICE, BOB):
+        await wrote(queue, f"my secret question, {person[:3]}", person=person)
+    model = ScriptedModel(steps=["tell_admins"])
+    model.args_of["tell_admins"] = {"about": HAIKU["name"], "problem": "Refunds are unknown."}
+    async with serving(make_worker(queue, settings, model, shared)):
+        assert await dreams.queue_team_dreams(tomorrow(12)) == 0
+        assert await dreams.queue_dreams(tomorrow(4)) == 2
+        await finish(queue, *await dreaming(queue))
+        # Too early for an admin whose timezone is unknown, so UTC.
+        assert await dreams.queue_team_dreams(tomorrow(4)) == 0
+
+        change = {"name": HAIKU["name"], "new_text": "Ann decides on refunds."}
+        model.steps = ["suggest_agent_change", "suggest_loop_change"]
+        model.args_of["suggest_agent_change"] = {**change, "why": "Two people asked."}
+        model.args_of["suggest_loop_change"] = {"new_text": "Be brief.", "why": "Two people asked."}
+        assert await dreams.queue_team_dreams(tomorrow(5)) == 1
+        [run] = await finish(queue, *await dreaming(queue, "team-dreamer"))
+        assert await dreams.queue_team_dreams(tomorrow(6)) == 0
+        assert await dreams.queue_team_dreams(tomorrow(5) + timedelta(days=1)) == 0
+    assert set(model.offered) >= set(TEAM_ACCESS) and "suggest_note" not in model.offered
+    assert "person 1, about haiku: Refunds are unknown." in run.message
+    assert "person 2, about haiku" in run.message and "agent haiku" in run.message
+    for hidden in ("secret", ALICE, BOB):
+        assert hidden not in run.message
+
+    async with queue.pool.connection() as conn:
+        for_agent, for_loop = found = await of_night(conn, run.id)
+    assert {one.person for one in found} == {ADA} and for_agent.source is None
+    message = suggestion_message(found)
+    assert "people on the team ran into" in message["text"]
+    assert "See the conversation" not in str(message)
+    worker = make_worker(queue, settings, ScriptedModel(), shared)
+    for one in found:
+        assert await decide(queue.pool, one.id, ADA, True)
+        assert await worker.suggestions.save_next()
+    assert (await agents.named(HAIKU["name"])).instructions.endswith("Ann decides on refunds.")
+    assert (await worker.itself.itself()).wishes == "Be brief."
+
+
+async def test_what_admins_are_not_told(queue, suggestions, dreams, agents):
+    await sql(
+        queue,
+        "insert into custom_agents (id, name, owner, built_in) "
+        "values (gen_random_uuid(), 'email', %s, 'email')",
+        BOB,
+    )
+    [agent] = await (await sql(queue, "select id from custom_agents")).fetchall()
+    await sql(
+        queue,
+        "insert into custom_agent_versions (id, agent_id, instructions, tools, timezone, saved_by) "
+        "values (gen_random_uuid(), %s, 'Mine.', '{}', 'UTC', %s)",
+        agent["id"],
+        BOB,
+    )
+    source = await wrote(queue, "hi", person=BOB)
+    run = await queue.enqueue("x", requested_by=BOB, agent="dreamer")
+    change = await suggestions.agent_change(run.id, BOB, "email", "My private wish.")
+    await suggestions.add(run.id, "1", change, WHY, str(source.id))
+    note = await suggestions.note(BOB, "Bob likes tea.", None)
+    await suggestions.add(run.id, "2", note, WHY, str(source.id))
+    for about, reason in (("email", "no such shared"), ("nope", "no such shared")):
+        with pytest.raises(Refused, match=reason):
+            await suggestions.tell_admins(run.id, "3", BOB, about, "It failed.")
+    with pytest.raises(Refused, match="an admin"):
+        await suggestions.tell_admins(run.id, "3", ADA, "", "It failed.")
+    await suggestions.tell_admins(run.id, "3", BOB, "", "It failed.")
+    await suggestions.tell_admins(run.id, "3", BOB, "", "It failed.")  # After a crash.
+    message = await dreams._team_message(ADA, tomorrow())
+    assert message.count("about loop itself: It failed.") == 1
+    assert "private wish" not in message and "tea" not in message
 
 
 async def test_an_owner_improves_their_agent(queue, settings, shared, agents, dreams):

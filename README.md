@@ -283,7 +283,7 @@ asking loop. What comes in starts them, so you do not ask them anything.
 | `email`, one for each person who [connected Gmail](#email-drafts) | A new email | That person, without any role |
 | `pull-requests`, for the repositories [in the settings](#pull-request-summaries) | A new pull request | Admins |
 | `learner` and `tidier`, for [notes](#memory) | A draft that you changed, and the night | Nobody, as they are upkeep |
-| `dreamer`, for [suggestions](#dreaming) | The night | Nobody, as it is upkeep |
+| `dreamer` and `team-dreamer`, for [suggestions](#dreaming) | The night | Nobody, as they are upkeep |
 
 - **Tell loop how you want it**: "Keep my email drafts to three sentences". That adds to the
   instructions that come with the job, and counts from the next email or pull request on.
@@ -952,13 +952,21 @@ the point. In the morning, they get up to three suggestions in one direct messag
 reason, a link to the conversation and two buttons. **Nothing changes until they press Approve.**
 
 - **What it can suggest**: a note about the person, a change to an agent's instructions, something for
-  an agent to [know](#what-an-agent-knows), and a new or changed [skill](#skills).
+  an agent to [know](#what-an-agent-knows), a new or changed [skill](#skills), and, for admins, what
+  loop itself does for everyone.
 - **Only what the person could change themselves.** Members get suggestions for notes, builders also
   for their own agents, and admins for all agents and skills. That is checked when it is suggested and
   again when it is saved. If someone changed the agent, skill or note meanwhile, loop leaves it alone
   and says so.
 - **Each person's conversations are read by themselves**, and only that person gets the suggestions. An
   approved change to a shared agent or skill reaches everyone who uses it, so read those with care.
+- **Admins hear what the team runs into.** When something shared went wrong for someone who cannot
+  change it, loop notes the problem in general, for example "Asked how refunds work, and the agent did
+  not know". Two hours after the night's rereading, it looks at these notes from the last 30 days and
+  at what became of suggestions for shared things, and sends each admin up to three suggestions in a
+  message of their own. That happens only if there is a new note.
+- **Admins do not get the conversations behind that**, and no names. But the notes are a model's words,
+  and in a small team an admin may guess who it was. So tell your team that this happens.
 - **What others wrote is left out.** Where an answer drew on GitHub, documents, other systems or other
   people's messages, loop rereads only the person's own words. Emails and pull requests are not reread.
 - **When**: after 03:00 in the person's own timezone, and only if they wrote something new. The message
@@ -967,8 +975,9 @@ reason, a link to the conversation and two buttons. **Nothing changes until they
   `LOOP_KEEP_DAYS`, loop forgets older suggestions too. Whoever leaves six unanswered gets no more for
   the time being.
 - **What it costs**: up to `LOOP_MAX_DREAM_USD` ($0.50) for each person and night, as part of the
-  person's daily share. One model call that is under way can pass that. **`0` turns dreaming off.** With
-  [your own Claude plan](#your-own-claude-plan), it uses some of the plan, and only for you.
+  person's daily share, and as much again for an admin when there are new notes from the team. One model call that is under way can pass that. **`0` turns dreaming off.** With
+  [your own Claude plan](#your-own-claude-plan), it uses some of the plan, and only for you. Nobody else can
+  then use loop, so there are no notes from the team either.
 
 ## Backups
 
