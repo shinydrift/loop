@@ -22,7 +22,7 @@ from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetry
 from slack_sdk.web.async_client import AsyncWebClient
 
 from loop_server import email, leavers, pulls
-from loop_server.asking import TOLD
+from loop_server.asking import TOLD, can_be_asked
 from loop_server.config import SlackSettings
 from loop_server.conversations import Conversations
 from loop_server.custom import (
@@ -352,7 +352,7 @@ def make_app(
             chosen = "assistant"
             # "name: message" starts a conversation with an agent that someone made.
             if not event.get("thread_ts") and (parts := addressed(text)):
-                if found := await custom.named(parts[0]):
+                if (found := await custom.named(parts[0])) and can_be_asked(found):
                     chosen, text = found.key, parts[1]
             is_stop = text.lower().strip(" .!") == "stop"
             if is_stop and channel.startswith("D") and not event.get("thread_ts"):
@@ -376,7 +376,7 @@ def make_app(
             if agent != "assistant" and event.get("thread_ts") and (parts := addressed(text)):
                 # The assistant passes such a message on by itself. Another agent cannot, so the
                 # one that is named takes over, without seeing what was said before.
-                if found := await custom.named(parts[0]):
+                if (found := await custom.named(parts[0])) and can_be_asked(found):
                     if not await is_version_of(custom, agent, found):
                         if not await hand_to(queue, thread_id, found.key):
                             await client.chat_postMessage(**place, text=STILL_BUSY)
@@ -889,20 +889,23 @@ class Delivery:
                 """
                 with limited as materialized (
                     select r.id, r.seq, r.thread_id, r.asked_by, r.available_at, r.agent,
-                           r.requested_by, r.post_to, r.error,
+                           r.is_email, r.requested_by, r.post_to, r.error,
                            bool_or(exists (
                                select 1 from run_events e
                                where e.run_id = r.id and e.kind = 'limit_told'
                                  and (e.detail->>'until')::timestamptz >= r.available_at
-                           )) over (partition by case when r.agent = %(email)s then r.requested_by
+                           )) over (partition by case when r.is_email then r.requested_by
                                                       else r.id::text end) as is_told
-                    from runs r
-                    where r.finished_at is null and r.status = 'queued' and r.available_at > now()
+                    from (select id, seq, thread_id, asked_by, available_at, agent, requested_by,
+                                 post_to, error, agent = %(email)s or exists (
+                                     select 1 from emails where run_id = runs.id) as is_email
+                          from runs where finished_at is null and status = 'queued') r
+                    where r.available_at > now()
                       and exists (select 1 from run_events e
                                   where e.run_id = r.id and e.kind = 'limit_reached'
                                     and (e.detail->>'until')::timestamptz = r.available_at)
                 )
-                select r.id, r.available_at, r.agent, r.requested_by, r.post_to, r.error,
+                select r.id, r.available_at, r.requested_by, r.post_to, r.error,
                        a.name, c.channel, c.thread_ts
                 from limited r left join runs asker on asker.id = r.asked_by
                                left join slack_conversations c
@@ -910,7 +913,7 @@ class Delivery:
                                left join custom_agent_versions v on r.agent = 'custom:' || v.id
                                left join custom_agents a on a.id = v.agent_id
                 where not r.is_told
-                  and (c.channel is not null or r.post_to is not null or r.agent = %(email)s)
+                  and (c.channel is not null or r.post_to is not null or r.is_email)
                 order by r.seq limit 1
                 """,
                 {"email": email.AGENT},
@@ -1098,16 +1101,20 @@ def question_for(tool: str) -> str:
 def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any], saver: str) -> str:
     """How the agent that is there now differs from what would take its place."""
     if tool == "remove_agent":
+        if existing.built_in:
+            return f"{existing.describe()}.\nNew email then gets no more drafts."
         return f"{existing.name}, made by {existing.owner}. It will be gone for everyone."
+    # Whom it runs as can only change where it is a person's choice.
+    by_itself = bool(existing.cron or existing.watches) and not existing.built_in
     now = {
         "tools": sorted(existing.tools),
         "skills": sorted(existing.skills),
         "cron": existing.cron,
         "timezone": existing.timezone,
         "watch_repositories": existing.watches,
-        "runs_as": existing.runner if existing.cron or existing.watches else None,
+        "runs_as": existing.runner if by_itself else None,
     }
-    if args.get("cron") or args.get("watch_repositories"):
+    if args.get("cron") or (args.get("watch_repositories") and not existing.built_in):
         args = {**args, "runs_as": as_person(args.get("runs_as") or saver)}
     changes = []
     for name, old in now.items():
@@ -1122,7 +1129,7 @@ def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any], saver: 
     diff = list(unified_diff(old, new, n=0, lineterm=""))[2:]
     if diff := [line for line in diff if not line.startswith("@@")]:
         changes += ["Instructions (- goes, + is new):", *diff]
-    title = f"{existing.name}, made by {existing.owner}"
+    title = existing.describe().splitlines()[0]
     return "\n".join([title, *(changes or ["Nothing changes"])])
 
 

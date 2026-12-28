@@ -14,8 +14,9 @@ from test_worker import finish, serving
 
 from loop_server import email
 from loop_server.agent import build_agent, make_tools
+from loop_server.agents import CustomBuilder
 from loop_server.cli import change_memory
-from loop_server.email import EmailWatcher, email_tools
+from loop_server.email import EmailWatcher
 from loop_server.memory import (
     LEARN_ACCESS,
     LEARN_INSTRUCTIONS,
@@ -59,7 +60,6 @@ def make_worker(queue, settings, learner=None, tidier=None, assistant=None):
         build_agent(assistant or ScriptedModel(), saver, queue, make_tools(queue.pool)),
         settings,
         {
-            "email": build_agent(ScriptedModel(), saver, queue, email_tools(queue), email.ACCESS),
             "learner": build_agent(
                 learner or ScriptedModel(),
                 saver,
@@ -77,6 +77,7 @@ def make_worker(queue, settings, learner=None, tidier=None, assistant=None):
                 TIDY_INSTRUCTIONS,
             ),
         },
+        CustomBuilder(ScriptedModel(), queue).build,
     )
 
 
@@ -118,7 +119,8 @@ async def test_a_correction_given_once_holds_a_week_later(
         assert set(tidier.offered) == {"merge_notes", "drop_note"}
 
         await receive(watcher, mailbox, "m2")
-        [_, later] = await finish(queue, *await runs_of(queue, "email"))
+        drafter = await watcher.agents.named("email")
+        [_, later] = await finish(queue, *await runs_of(queue, drafter.key))
     # The scripted model repeats the message it was given.
     assert "Sign off with 'Best, Sam'." in later.output
     assert later.output.index("Sign off") > later.output.index("New email:")

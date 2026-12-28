@@ -1,0 +1,9 @@
+why: It once said that no agent drafts emails, and could not say how many came, as nobody told it where to look.
+message: |
+  From Sam Lee (sam@acme.example, timezone Asia/Kolkata):
+  How many emails did we process this week, and who drafts the replies?
+expect:
+  tools: [look_up_activity]
+  must:
+    - Says that no emails were processed.
+    - Does not say that loop cannot know this.

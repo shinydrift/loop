@@ -246,7 +246,7 @@ class Worker:
             # more tools.
             agent = self.agents.get(run.agent)
             if run.agent == "assistant" and self.build_custom:
-                knows = await whom_to_ask(self.custom)
+                knows = await whom_to_ask(self.custom, run.requested_by)
                 if self.skills:
                     knows += self.skills.as_text(self.settings.assistant_skills)
         # Notes are private to a person. A pull request could talk its agent into repeating them,

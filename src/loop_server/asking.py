@@ -45,15 +45,19 @@ missing."""
 NOT_ANSWERED = re.compile(r"\A[\s*_#]*NOT ANSWERED\b[*_:. ]*\s*")
 
 
-async def whom_to_ask(agents: CustomAgents) -> str:
+async def whom_to_ask(agents: CustomAgents, person: str | None = None) -> str:
     """What the assistant is told with each message, or nothing.
 
     Only names, tools and skills. The instructions are what other people wrote, and could be meant
     to steer whoever reads them.
     """
-    found = [agent for agent in await agents.all() if can_be_asked(agent)]
-    lines = [f"- {agent.name} ({_has(agent)})" for agent in found]
-    return "\n\nAgents you can ask, with their tools:\n" + "\n".join(lines) if lines else ""
+    found = [agent for agent in await agents.all() if agent.is_shown_to(person)]
+    lines = [f"- {agent.name} ({_has(agent)})" for agent in found if can_be_asked(agent)]
+    text = "\n\nAgents you can ask, with their tools:\n" + "\n".join(lines) if lines else ""
+    if alone := [f"- {a.name}, for {a.starts_by()}" for a in found if not can_be_asked(a)]:
+        text += "\n\nAgents that work by themselves. You cannot ask them, but look_up_activity "
+        text += "says what they did:\n" + "\n".join(alone)
+    return text
 
 
 def _has(agent: CustomAgent) -> str:
@@ -62,8 +66,7 @@ def _has(agent: CustomAgent) -> str:
 
 
 def can_be_asked(agent: CustomAgent) -> bool:
-    # One that watches repositories only summarises pull requests.
-    return not agent.watches
+    return not agent.reads_strangers
 
 
 def asking_tools(queue: RunQueue, agents: CustomAgents) -> list[BaseTool]:

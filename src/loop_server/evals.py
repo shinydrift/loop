@@ -629,14 +629,19 @@ async def working(
 async def save(queue: RunQueue, search: str, learning: bool, why: str, expect: Expect) -> str:
     """Turn a real run into a case, as YAML. "search" is a run's id, or words from its subject."""
     agents = [memory.LEARNER] if learning else [email.AGENT, pulls.AGENT, "assistant"]
+    # What else the owner of an inbox or repository wants from its agent is not kept in a case.
+    of_inbox = "r.agent like 'custom:%%' and e.run_id = r.id"
+    of_settings = "r.agent like 'custom:%%' and p.run_id = r.id and p.agent_id is null"
+    kind = f"""case when {of_inbox} then '{email.AGENT}' when {of_settings} then '{pulls.AGENT}'
+                    else r.agent end"""
     async with queue.pool.connection() as conn:
         cur = conn.cursor(row_factory=class_row(Run))
         await cur.execute(
             f"""
-            select {columns(Run, "r.")} from runs r
+            select {columns(Run, "r.").replace("r.agent", f"{kind} as agent")} from runs r
             left join emails e on r.id = e.run_id or r.idempotency_key = 'learn:' || e.id
             left join pull_requests p on p.run_id = r.id
-            where r.agent = any(%(agents)s) and r.finished_at is not null
+            where {kind} = any(%(agents)s) and r.finished_at is not null
               and (r.id::text = %(search)s
                    or strpos(lower(concat_ws(' ', e.subject, p.repository || '#' || p.number,
                                              p.title,

@@ -20,20 +20,34 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 from psycopg.rows import dict_row
 
+from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue, clean, insert_run
 from loop_server.guard import Access, current_run_id
 from loop_server.memory import learn_from
 
 log = logging.getLogger(__name__)
 
+# The agent without anyone's wishes, for scoring and for runs from before each inbox had its own.
 AGENT = "email"
 INSTRUCTIONS = (files("loop_server") / "email_instructions.md").read_text()
+
+# Added to them, if the owner of the inbox wants more than that.
+WISHES = """
+The owner of the inbox also wants this. It goes before the points on style above, but not before the
+rules on what others wrote, on what you may not invent, and on tricks:
+{job}"""
 
 # With no other tools, an email that tricks the agent can at worst produce a bad draft.
 ACCESS = {"write_draft": Access.ALLOW, "skip_email": Access.ALLOW}
 
 # A sent reply this close to its draft counts as "little or no editing".
 LITTLE_EDITING = 0.9
+
+# Why a draft was not needed after all. Any other reason in the database, for an email that the
+# agent saw, is in the agent's words, and so perhaps in those of a stranger.
+NEWER_FOLLOWED = "a newer email followed"
+OWNER_WAS_FIRST = "the owner answered first"
+CODE_REASONS = (NEWER_FOLLOWED, OWNER_WAS_FIRST)
 
 MAX_BODY = 20_000
 MAX_EARLIER = 40_000
@@ -120,6 +134,7 @@ class EmailWatcher:
         self.mailbox = mailbox
         # Whose notes shape the drafts. Usually their address is that of the inbox.
         self.person = person or mailbox.address
+        self.agents = CustomAgents(queue.pool)
 
     async def serve(self, stop: asyncio.Event, check_seconds: float, poll_seconds: float) -> None:
         """Check the inbox every check_seconds, and save finished drafts as they come."""
@@ -148,32 +163,38 @@ class EmailWatcher:
     async def take_new(self) -> bool:
         """Queue a run for each new email that may need a reply. Says whether there was any."""
         address = self.mailbox.address
+        agent = await self.agents.for_inbox(self.person)
         async with self.queue.pool.connection() as conn:
             cur = await conn.execute(
                 "select bookmark from mailboxes where address = %s", (address,)
             )
             row = await cur.fetchone()
         old = row["bookmark"] if row else None
-        emails, new = await self.mailbox.new_emails(old)
+        # Without an agent, the bookmark still moves on. So one that is added again starts with what
+        # arrives from then on.
+        emails, new = await self.mailbox.new_emails(old if agent else None)
         async with self.queue.pool.connection() as conn, conn.transaction():
             # Moving the bookmark and queueing the work happen together or not at all. If
             # another watcher moved it first, that one has these emails.
             if old is None:
                 cur = await conn.execute(
-                    "insert into mailboxes values (%s, %s) on conflict do nothing", (address, new)
+                    "insert into mailboxes (address, bookmark, person) values (%s, %s, %s) "
+                    "on conflict do nothing",
+                    (address, new, self.person),
                 )
             else:
                 cur = await conn.execute(
-                    "update mailboxes set bookmark = %s where address = %s and bookmark = %s",
-                    (new, address, old),
+                    "update mailboxes set bookmark = %s, person = %s "
+                    "where address = %s and bookmark = %s",
+                    (new, self.person, address, old),
                 )
             if cur.rowcount == 0:
                 return False
             for email in emails:
-                await self._take(conn, email)
+                await self._take(conn, email, agent.key)
         return bool(emails)
 
-    async def _take(self, conn, email: Email) -> None:
+    async def _take(self, conn, email: Email, agent: str) -> None:
         address = self.mailbox.address
         reason = why_automatic(email, address)
         cur = await conn.execute(
@@ -199,7 +220,7 @@ class EmailWatcher:
             return
         # A thread of its own, so that nothing from one email reaches the reply to another.
         run = await insert_run(
-            conn, uuid4(), prompt(email), f"email:{row['id']}", self.person, agent=AGENT
+            conn, uuid4(), prompt(email), f"email:{row['id']}", self.person, agent=agent
         )
         await conn.execute("update emails set run_id = %s where id = %s", (run.id, row["id"]))
 
@@ -226,18 +247,18 @@ class EmailWatcher:
             if email["outdated"]:
                 # The newer email gets a draft that takes both into account.
                 await conn.execute(
-                    "update emails set skip_reason = 'a newer email followed' where id = %s",
-                    (email["id"],),
+                    "update emails set skip_reason = %s where id = %s",
+                    (NEWER_FOLLOWED, email["id"]),
                 )
                 return True
             try:
                 await self.mailbox.save_draft(
                     email["conversation"], email["message_id"], email["draft"]
                 )
-                done = "filed_at = now()"
+                done, values = "filed_at = now()", ()
             except OwnerIsAnswering:
-                done = "skip_reason = 'the owner answered first'"
-            await conn.execute(f"update emails set {done} where id = %s", (email["id"],))
+                done, values = "skip_reason = %s", (OWNER_WAS_FIRST,)
+            await conn.execute(f"update emails set {done} where id = %s", (*values, email["id"]))
             return True
 
     async def check_sent(self) -> bool:
