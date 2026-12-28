@@ -32,6 +32,8 @@ class Visitor:
     person: str
     timezone: ZoneInfo
     is_admin: bool
+    # Every form of theirs carries it. Another site can send a form too, but cannot know this.
+    form_key: str = ""
 
 
 class Visits:
@@ -69,11 +71,15 @@ class Visits:
             zone = ZoneInfo(row["timezone"])
         except (ZoneInfoNotFoundError, ValueError):
             zone = ZoneInfo("UTC")
-        return Visitor(row["person"], zone, row["role"] == "admin")
+        return Visitor(row["person"], zone, row["role"] == "admin", _form_key(secret))
 
     async def end(self, secret: str) -> None:
         async with self.pool.connection() as conn:
             await conn.execute("delete from visits where visit_hash = %s", (_hash(secret),))
+
+
+def _form_key(secret: str) -> str:
+    return hashlib.sha256(f"form {secret}".encode()).hexdigest()
 
 
 def _hash(secret: str) -> bytes:

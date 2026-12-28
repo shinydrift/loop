@@ -19,6 +19,7 @@ from loop_server.custom import (
     MAX_PER_PERSON,
     NAME,
     RESERVED,
+    By,
     CustomAgent,
     CustomAgents,
     Refused,
@@ -39,17 +40,17 @@ class Manage:
         self.agents = agents
         self.pool = agents.pool
 
-    async def refusal(self, run_id: UUID, args: dict[str, Any]) -> str | None:
+    async def refusal(self, by: By, args: dict[str, Any]) -> str | None:
         try:
-            await self._check(run_id, args)
+            await self._check(by, args)
         except Refused as error:
             return str(error)
         return None
 
-    async def _check(self, run_id: UUID, args: dict[str, Any]) -> tuple[str, CustomAgent, str]:
+    async def _check(self, by: By, args: dict[str, Any]) -> tuple[str, CustomAgent, str]:
         """Who asks, for which agent, and which of the changes it is."""
         agents = self.agents
-        person = await agents.person_of(run_id)
+        person = await agents.person_of(by)
         if not person:
             raise Refused("This only works in Slack, where it is clear who is asking.")
         agent = await agents.named(str(args.get("name", "")))
@@ -73,7 +74,7 @@ class Manage:
         if change == "new_owner":
             await self._check_owner(agent, new)
         if change == "version":
-            await self._restored(run_id, person, agent, new)
+            await self._restored(by, person, agent, new)
         return person, agent, change
 
     async def _check_owner(self, agent: CustomAgent, new: Any) -> None:
@@ -90,7 +91,7 @@ class Manage:
             raise Refused(f"One person can have {MAX_PER_PERSON} agents.")
 
     async def _restored(
-        self, run_id: UUID, person: str, agent: CustomAgent, number: Any
+        self, by: By, person: str, agent: CustomAgent, number: Any
     ) -> dict[str, Any]:
         """What to save, for the agent to be as it was in this version."""
         versions = await self.agents.versions(agent)
@@ -98,13 +99,13 @@ class Manage:
             raise Refused(f"Give the number of an earlier version, from 1 to {len(versions) - 1}.")
         old, _ = versions[number - 1]
         args = to_save(old, person)
-        if reason := await self.agents.refusal(run_id, "save_agent", args):
+        if reason := await self.agents.refusal(by, "save_agent", args):
             raise Refused(f"That version cannot come back: {reason}")
         return args
 
-    async def preview(self, run_id: UUID, args: dict[str, Any]) -> dict[str, Any]:
+    async def preview(self, by: By, args: dict[str, Any]) -> dict[str, Any]:
         try:
-            person, agent, change = await self._check(run_id, args)
+            person, agent, change = await self._check(by, args)
             new = args[change]
             if change == "pause":
                 text = _about_pausing(agent, new)
@@ -118,7 +119,7 @@ class Manage:
                 if agent.starts_by():
                     text += f" By itself, it still runs as {agent.runner}."
             else:
-                restored = await self._restored(run_id, person, agent, new)
+                restored = await self._restored(by, person, agent, new)
                 text = f"Back to version {new}.\n"
                 text += what_changes(agent, "save_agent", restored, person)
                 text += warning(restored, person)
@@ -127,14 +128,19 @@ class Manage:
         return {"text": text, "version": str(agent.version)}
 
     async def make(self, run_id: UUID, call_id: str, args: dict[str, Any]) -> str:
-        person, agent, change = await self._check(run_id, args)
+        await self._check(run_id, args)
         shown = await RunQueue(self.pool).preview_of(run_id, call_id)
-        if shown["version"] != str(agent.version):
+        return await self.change(run_id, args, shown["version"])
+
+    async def change(self, by: By, args: dict[str, Any], seen: str) -> str:
+        """seen: the version of the agent that the person saw when they said yes."""
+        person, agent, change = await self._check(by, args)
+        if seen != str(agent.version):
             raise Refused("The agent was changed since they were asked. Ask them again.")
         new = args[change]
         if change == "version":
-            restored = await self._restored(run_id, person, agent, new)
-            saved = await self.agents.save(run_id, restored, keeps_channel=True)
+            restored = await self._restored(by, person, agent, new)
+            saved = await self.agents.save(by, restored, keeps_channel=True)
             waits = f"\n{saved.waits_for} is asked to agree first." if saved.waits_for else ""
             return f"It is as in version {new} again.{waits}\n{saved.describe()}"
         async with self.pool.connection() as conn, conn.transaction():

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ review.title }}{% endblock %}
+{% block style %}
+.review { border: 2px solid var(--accent); padding: 16px 20px; display: flex; flex-direction: column; gap: 16px }
+{% include "changes.css" %}
+.text { white-space: pre-wrap; overflow-wrap: anywhere }
+{% endblock %}
+{% from "changes.html" import listed %}
+{% block main %}
+<h1>{{ review.title }}</h1>
+<section class="card review">
+{{ listed(review.changes) }}
+{% if review.text %}<p class="text">{{ review.text }}</p>{% endif %}
+<form class="row" method="post" action="/agents/{{ name }}">
+{% for key, value in form %}<input type="hidden" name="{{ key }}" value="{{ value }}">
+{% endfor %}
+<button class="main" name="sure" value="yes">{{ review.button }}</button>
+{% if tab == "setup" and review.changes %}<button name="edit" value="yes">Keep editing</button>{% endif %}
+<a class="button" href="/agents/{{ name }}{% if tab != "setup" %}?tab={{ tab }}{% endif %}">Cancel</a>
+{% if review.changes %}<span class="soft">Counts from the next conversation on.</span>{% endif %}
+</form></section>
+{% endblock %}

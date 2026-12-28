@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% from "changes.html" import listed %}
+{% block title %}{{ one.row.name }}{% endblock %}
+{% block style %}
+{% include "changes.css" %}
+.tabs { display: flex; flex-wrap: wrap; gap: 4px 24px; border-bottom: 1px solid #cbd2da }
+.tabs a { display: flex; align-items: center; min-height: 44px; padding: 0 4px; border-bottom: 3px solid transparent; color: var(--ink); font-weight: 500; text-decoration: none } .tabs a[aria-current] { border-color: var(--accent) }
+.parts { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start }
+.box { padding: 16px 20px; display: flex; flex-direction: column; gap: 18px; min-width: 0 } .big { flex: 3 1 420px } .small { flex: 1 1 260px; display: flex; flex-direction: column; gap: 20px; min-width: 0 }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 500 } .field select, .field input { width: 100% }
+textarea { padding: 12px; line-height: 1.55; resize: vertical; width: 100% }
+.pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 16px; border-top: 1px solid #edf0f3; min-height: 48px; padding: 4px 0; font-size: 14px }
+.pick label { display: flex; align-items: center; gap: 12px; flex: 1 1 240px; min-height: 44px; min-width: 0; overflow-wrap: anywhere; cursor: pointer }
+.pick input { width: 20px; height: 20px; min-height: 0; padding: 0; flex: none; accent-color: var(--accent) } .pick b { font-weight: 500 }
+@media (max-width: 700px) { .pick label + .soft { padding-left: 32px } }
+.read { white-space: pre-wrap; overflow-wrap: anywhere }
+.line { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 20px; padding: 14px 20px; border-bottom: 1px solid #edf0f3 } .line > div { flex: 1 1 300px; min-width: 0; overflow-wrap: anywhere } .line > strong { flex: 0 0 90px }
+.line details { margin-top: 6px } .line summary { cursor: pointer; font-size: 13px; color: var(--accent) } .line .change { margin-top: 8px }
+.bad { color: var(--bad) } .problem { border-color: var(--bad); padding: 14px 20px }
+{% endblock %}
+{% set agent = one.agent %}
+{% set may = one.row.can_change %}
+{% set action = "/agents/" ~ one.row.name %}
+{% macro hidden(do) %}<input type="hidden" name="key" value="{{ visitor.form_key }}"><input type="hidden" name="version" value="{{ agent.version }}"><input type="hidden" name="do" value="{{ do }}">{% endmacro %}
+{% macro picks(name, choices) %}
+{% for choice in choices %}{% if may or choice.is_on %}
+<div class="pick">{% if may %}<label><input type="checkbox" name="{{ name }}" value="{{ choice.name }}"{% if choice.is_on %} checked{% endif %}><span><b>{{ choice.title }}</b><br><span class="soft">{{ choice.about }}</span></span></label>{% else %}<span><b>{{ choice.title }}</b><br><span class="soft">{{ choice.about }}</span></span>{% endif %}<span class="soft">{{ choice.rule }}</span></div>
+{% endif %}{% endfor %}
+{% endmacro %}
+{% block main %}
+<a href="/agents">Back to all agents</a>
+<h1>{{ one.row.name }}</h1>
+<p class="soft">{% if agent.built_in %}Comes with loop. {% else %}Owned by {{ agent.owner }}. {% endif %}{{ one.row.runs }} {{ "run" if one.row.runs == 1 else "runs" }}{% if not visitor.is_admin %} for you{% endif %} in 7 days, {{ one.row.failed or "none" }} failed. Now at version {{ one.versions[0].number }}. <a href="/conversations?agent={{ one.row.name }}">Its conversations</a>, <a href="/health?agent={{ one.row.name }}">its health</a></p>
+{% if one.row.trouble %}<p class="bad">{{ one.row.trouble }}</p>{% endif %}
+{% if problem %}<p class="card problem bad" role="alert">{{ problem }}</p>{% endif %}
+<nav class="tabs" aria-label="Parts of this agent">{% for id, title in tabs.items() %}<a href="{{ action }}{% if id != "setup" %}?tab={{ id }}{% endif %}"{% if id == tab %} aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}</nav>
+{% if tab == "setup" %}
+<div class="parts">
+<form id="setup" class="card box big" method="post" action="{{ action }}">{{ hidden("setup") }}
+{% set title = "Instructions, besides those that come with the job" if agent.built_in or agent.watches else "Instructions" %}
+{% if may %}<label class="field">{{ title }}<textarea name="instructions" rows="10" maxlength="8000">
+{{ one.args.instructions }}</textarea></label>
+{% else %}<div class="field">{{ title }}</div><div class="read">{{ one.args.instructions or "None" }}</div>{% endif %}
+<div><h2>Tools</h2>{{ picks("tools", one.tools) }}{% if one.tools and not agent.reads_strangers %}<p class="soft">"Others" are all but the person who saved the agent last.</p>{% endif %}{% if agent.reads_strangers %}<p class="soft">Text that strangers wrote starts this agent, so only an admin can give it tools.</p>{% elif not one.args.tools and not may %}<p class="soft">None</p>{% endif %}</div>
+{% if one.skills %}<div><h2>Skills</h2>{{ picks("skills", one.skills) }}</div>{% endif %}
+{% if may %}
+{% if one.can_schedule %}
+<div class="parts"><label class="field">Runs by itself<select name="days"><option value="">Only when asked</option>
+{% if one.days == "as-it-is" %}<option value="as-it-is" selected>As it is: {{ agent.cron }}</option>{% endif %}
+{% for value, title in all_days.items() %}<option value="{{ value }}"{% if value == one.days %} selected{% endif %}>{{ title }}</option>{% endfor %}</select></label>
+<label class="field">At<input name="time" type="time" value="{{ one.time }}"></label>
+<label class="field">Timezone<input name="timezone" value="{{ one.timezone }}" autocomplete="off"></label></div>
+{% elif not agent.reads_strangers %}<p class="soft">To have it run by itself, ask loop in the Slack channel where its answers should go.</p>{% endif %}
+<div class="row"><button class="main">Look at the changes</button><span class="soft">Nothing is saved yet.</span></div>
+{% endif %}
+</form>
+<div class="small">
+<section class="card box"><div><span class="soft">Starts with</span><br>{{ one.row.starts }}</div>
+{% if agent.cron or agent.watches %}<div><span class="soft">Works as</span><br>{{ agent.runner }}</div>{% elif not agent.built_in %}<p class="soft">It works for whoever asks, with that person's own access.</p>{% endif %}
+<div><span class="soft">State</span><br>{{ "Paused" if agent.paused else "On" }}</div>
+{% if may %}<form method="post" action="{{ action }}">{{ hidden("resume" if agent.paused else "pause") }}<button>{{ "Resume" if agent.paused else "Pause" }}</button></form>{% endif %}</section>
+<section class="card box">
+{% if one.models %}<form class="field" method="post" action="{{ action }}">{{ hidden("model") }}<label class="field">Model<select name="model"><option value="">As in the settings: {{ one.default_model }}</option>
+{% for model in one.models %}<option value="{{ model }}"{% if model == one.own_model %} selected{% endif %}>{{ model }}</option>{% endfor %}</select></label><div><button>See what it costs</button></div></form>
+{% else %}<div><span class="soft">Model</span><br>{{ one.row.model }}</div><p class="soft">Only admins can change it.</p>{% endif %}</section>
+{% if may and not agent.is_from_settings %}<form method="post" action="{{ action }}">{{ hidden("remove") }}<button class="bad">Remove this agent</button></form>{% endif %}
+</div></div>
+{% elif tab == "versions" %}
+<section class="card">
+{% for version in one.versions %}
+<div class="line"><strong>Version {{ version.number }}</strong><div>{{ version.what }}<br><span class="soft">{{ version.saved_by }}, {{ version.at | when(visitor) }}</span>{% if version.changes %}<details><summary>Show what changed</summary>{{ listed(version.changes) }}</details>{% endif %}</div>
+{% if loop.first %}<span class="In outcome">In use</span>{% elif may %}<form method="post" action="{{ action }}">{{ hidden("restore") }}<input type="hidden" name="number" value="{{ version.number }}"><button aria-label="Go back to version {{ version.number }}">Go back to this</button></form>{% endif %}</div>
+{% endfor %}
+</section>
+{% else %}
+<section class="card">
+{% if not one.keeps_knowledge %}<p class="line soft">Agents cannot keep knowledge on this server.</p>
+{% elif one.knows is none %}<p class="line bad">What it knows could not be loaded right now. Try again later.</p>
+{% else %}
+{% for entry in one.knows %}
+<div class="line"><div>{{ entry.text }}<br><span class="soft">Told by {{ entry.added_by }}, {{ entry.added_at | when(visitor) }}</span></div>{% if may %}<form method="post" action="{{ action }}">{{ hidden("unteach") }}<input type="hidden" name="text" value="{{ entry.text }}"><button aria-label="Remove: {{ entry.text }}">Remove</button></form>{% endif %}</div>
+{% else %}<p class="line soft">It has learned nothing yet.</p>
+{% endfor %}
+{% if "knowledge" not in agent.tools %}<p class="line soft">It does not use this now. For that, it needs the tool "Keep knowledge", under Setup.</p>
+{% elif may %}<form class="line" method="post" action="{{ action }}">{{ hidden("teach") }}<div><label class="field">One fact or rule<input name="text" value="{{ text }}" maxlength="500" required autocomplete="off"></label></div><button class="main">Add it</button></form>{% endif %}
+{% endif %}
+</section>
+<p class="soft">Everyone who asks this agent gets answers based on these.</p>
+{% endif %}
+{% endblock %}
