@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Evals{% endblock %}
+{% block style %}
+{% include "table.css" %}
+.runs { min-width: 640px }
+.tiles { display: flex; flex-wrap: wrap; gap: 1px; background: var(--line); overflow: hidden }
+.tiles div { flex: 1 1 180px; padding: 14px 20px; background: #fff; overflow-wrap: anywhere }
+.tiles b { display: block; font-size: 26px; font-weight: 600 }
+.passed { color: #1c7a3d }
+ul { margin: 0; padding-left: 20px } li { margin: 4px 0; overflow-wrap: anywhere }
+summary { cursor: pointer; min-height: 32px; color: var(--accent) }
+.answer { padding: 10px 14px; background: #f7f9fb; font-size: 14px }
+.top { justify-content: space-between }
+tr.on td { background: #eef3fa }
+code { overflow-wrap: anywhere }
+{% endblock %}
+{% set OUTCOMES = {"passed": "Passed", "failed": "Failed", "void": "Did not count"} %}
+{% block main %}
+<h1>Evals</h1>
+<p class="soft">Practice cases with a known good result, run against the real agents. They cover the agents that come with loop, not those your team made.</p>
+{% if not runs %}
+<section class="card"><h2>No results yet</h2><div class="item"><p>Results are kept from now on. Earlier ones were only printed.</p>
+<p>To run the cases, use this on the server. It calls your model provider and costs money, up to $2 unless you say otherwise:</p>
+<p><code>docker compose run --rm worker loop-server eval</code></p></div></section>
+{% else %}
+<div class="card tiles">
+{% for one in standings %}<div><span class="soft">{{ one.agent }}</span><b>{{ one.passed }} of {{ one.cases }}</b><span class="soft">{% if one.failing %}failing: {{ one.failing | join(", ") }}{% else %}cases passed{% endif %}</span></div>
+{% endfor %}</div>
+<p class="soft">Each case counts as it did the last time it was run.</p>
+<section class="card"><h2>Runs</h2><div class="wide"><table class="runs">
+<thead><tr><th scope="col">When</th><th scope="col">Model</th><th scope="col">Checked by</th><th scope="col" class="number">Passed</th><th scope="col" class="number">Cost</th></tr></thead><tbody>
+{% for run in runs %}
+<tr{% if run.id == chosen.id %} class="on"{% endif %}><td><a href="/evals?run={{ run.id }}"{% if run.id == chosen.id %} aria-current="true"{% endif %}>{{ run.started_at | when(visitor) }}</a></td><td>{{ run.model.partition(":")[2] or run.model }}</td><td>{{ run.judge.partition(":")[2] or run.judge }}</td><td class="number">{{ run.passed }} of {{ run.cases }}{% if run.void %}<div class="soft">{{ run.void }} did not count</div>{% endif %}</td><td class="number">{{ run.cost_usd | dollars }}</td></tr>
+{% endfor %}
+</tbody></table></div></section>
+<section class="card"><h2>Cases of the run from {{ chosen.started_at | when(visitor) }}</h2>
+{% for one in results %}
+<article class="item"><div class="row top"><div><strong>{{ one.name }}</strong><div class="soft">{{ one.agent }}{% if one.verdicts %}, {{ one.met }} of {{ one.verdicts | length }} goals met{% endif %}</div></div><span class="outcome {{ "Failed" if one.outcome == "failed" else one.outcome }}">{{ OUTCOMES[one.outcome] }}</span></div>
+{% if one.problems %}<ul>{% for problem in one.problems %}<li>{{ problem }}</li>{% endfor %}</ul>{% endif %}
+{% if one.verdicts or one.answer %}<details><summary>Details</summary>
+{% if one.verdicts %}<ul>{% for goal, met, reason in one.verdicts %}<li><strong>{{ "Met" if met else "Never came up" if met is none else "Not met" }}:</strong> {{ goal }}{% if reason %}<div class="soft">{{ reason }}</div>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if one.answer %}<div class="answer text">{{ one.answer }}</div>{% endif %}</details>{% endif %}</article>
+{% endfor %}</section>
+{% endif %}
+{% if cases %}<details class="soft"><summary>All {{ cases | length }} cases on this server</summary><ul>{% for name in cases %}<li>{{ name }}</li>{% endfor %}</ul></details>{% endif %}
+{% endblock %}

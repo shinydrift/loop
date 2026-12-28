@@ -41,13 +41,13 @@ LET_GO = {
 _SEEN = """{0}.asked_by is null and {0}.purpose is null and {0}.agent <> all(%(upkeep)s)
            and (%(is_admin)s or {0}.requested_by = %(person)s)"""
 
-_NAME = "coalesce(a.name, case {0}.agent when 'assistant' then 'loop' else {0}.agent end)"
-_AGENT = """left join custom_agent_versions {1} on {0}.agent = 'custom:' || {1}.id
+NAME = "coalesce(a.name, case {0}.agent when 'assistant' then 'loop' else {0}.agent end)"
+AGENT = """left join custom_agent_versions {1} on {0}.agent = 'custom:' || {1}.id
             left join custom_agents {2} on {2}.id = {1}.agent_id"""
 
 _TURN = f"""
     select r.id, r.seq, r.thread_id, r.status, r.message, r.output, r.error, r.requested_by,
-           r.created_at, r.finished_at, {_NAME.format("r")} as agent, e.id as email, e.sender,
+           r.created_at, r.finished_at, {NAME.format("r")} as agent, e.id as email, e.sender,
            e.subject, e.draft, e.skip_reason, p.repository, p.number, p.title as pull_title,
            case when e.id is not null then 'Email' when p.id is not null then 'Pull request'
                 when r.schedule_id is not null or r.post_to is not null then 'Booked work'
@@ -55,7 +55,7 @@ _TURN = f"""
            r.finished_at is null and exists (
                select 1 from actions w join runs o on o.id = w.run_id
                where w.status = 'pending' and r.id in (o.id, o.asked_by)) as waits
-    from runs r {_AGENT.format("r", "v", "a")}
+    from runs r {AGENT.format("r", "v", "a")}
                 left join emails e on e.run_id = r.id left join pull_requests p on p.run_id = r.id
 """
 
@@ -187,8 +187,8 @@ class Traces:
               and (%(show)s <> 'waiting' or r.finished_at is null and exists (
                    select 1 from actions w join runs o on o.id = w.run_id
                    where w.status = 'pending' and r.id in (o.id, o.asked_by)))
-              and (%(agent)s::text is null or {_NAME.format("r")} = %(agent)s or exists (
-                   select 1 from runs o {_AGENT.format("o", "ov", "oa")}
+              and (%(agent)s::text is null or {NAME.format("r")} = %(agent)s or exists (
+                   select 1 from runs o {AGENT.format("o", "ov", "oa")}
                    where o.asked_by = r.id and oa.name = %(agent)s))
             order by r.seq desc limit {PAGE + 1}"""
         values = {"show": show, "agent": agent, "before": before, **_who(visitor)}
@@ -236,8 +236,8 @@ def _who(visitor: Visitor) -> dict[str, Any]:
 
 async def _with_asked(conn, run_id: UUID) -> list[dict[str, Any]]:
     cur = await conn.execute(
-        f"select r.id, r.message, r.output, r.error, r.finished_at, {_NAME.format('r')} as agent "
-        f"from runs r {_AGENT.format('r', 'v', 'a')} where %s in (r.id, r.asked_by)",
+        f"select r.id, r.message, r.output, r.error, r.finished_at, {NAME.format('r')} as agent "
+        f"from runs r {AGENT.format('r', 'v', 'a')} where %s in (r.id, r.asked_by)",
         (run_id,),
     )
     return [{**row, "events": []} for row in await cur.fetchall()]
@@ -319,10 +319,10 @@ def _asked(row: dict[str, Any]) -> str:
             return f"By {read['author']}\n\n{read['description']}"
         except (ValueError, KeyError, TypeError):
             return message
-    return _without_sender(message).removeprefix(SCHEDULED)
+    return without_sender(message).removeprefix(SCHEDULED)
 
 
-def _without_sender(message: str) -> str:
+def without_sender(message: str) -> str:
     found = SENDER.match(message)
     return message[found.end() :] if found else message
 
@@ -434,7 +434,7 @@ def _of_run(
             if asked is None:
                 continue
             answer = asked["output"] or asked["error"]
-            facts = [("Asked", _without_sender(asked["message"])), ("Answered", answer)]
+            facts = [("Asked", without_sender(asked["message"])), ("Answered", answer)]
             ended = asked["finished_at"]
             step = add("agent", asked["agent"], at, ended or now, *facts, is_open=ended is None)
             step.failed = bool(asked["error"])

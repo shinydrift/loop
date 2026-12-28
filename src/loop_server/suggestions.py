@@ -57,8 +57,19 @@ MAX_FINDING = 500
 DAYS = 7
 # Saving takes seconds. After so many minutes, whoever did it was cut off.
 CUT_OFF_MINUTES = 5
+MOST_LISTED = 50
 
 UNKNOWN = "I was interrupted while saving it, so it may or may not have been saved."
+
+
+# What each kind is called, by loop itself.
+SUGGESTED = {
+    "note": "Remember this about you",
+    "agent": "Change the agent {name}, for everyone who uses it",
+    "skill": "Save the skill {name}, for every agent that has it",
+    "loop": "Change what I do for everyone",
+    "knowledge": "Have the agent {name} know this, for everyone who uses it",
+}
 
 
 @dataclass(frozen=True)
@@ -84,6 +95,21 @@ SUGGESTION = columns(Suggestion)
 
 
 @dataclass(frozen=True)
+class Made(Suggestion):
+    """A suggestion as its page shows it: with where the message behind it is, and the last news."""
+
+    thread_id: UUID | None
+    decided_at: datetime | None
+
+
+@dataclass(frozen=True)
+class Finding:
+    about: str
+    text: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class Change:
     """What would be saved, as the person gets to see it."""
 
@@ -101,6 +127,31 @@ async def of_night(conn: AsyncConnection, run_id: UUID) -> list[Suggestion]:
         f"select {SUGGESTION} from suggestions where run_id = %s order by seq", (run_id,)
     )
     return await cur.fetchall()
+
+
+async def made_for(pool: AsyncConnectionPool, person: str) -> list[Made]:
+    """What was suggested to this person, the newest first."""
+    async with pool.connection() as conn:
+        cur = conn.cursor(row_factory=class_row(Made))
+        await cur.execute(
+            f"select {columns(Suggestion, 's.')}, s.decided_at, m.thread_id from suggestions s "
+            "join runs r on r.id = s.run_id left join runs m on m.id = s.source "
+            # Until the night's work is done, there may be more of it to come.
+            "where s.person = %s and r.finished_at is not null order by s.seq desc limit %s",
+            (person, MOST_LISTED),
+        )
+        return await cur.fetchall()
+
+
+async def findings(pool: AsyncConnectionPool) -> list[Finding]:
+    """What people ran into with something shared, for admins."""
+    async with pool.connection() as conn:
+        cur = conn.cursor(row_factory=class_row(Finding))
+        await cur.execute(
+            "select about, text, created_at from findings order by seq desc limit %s",
+            (MOST_LISTED,),
+        )
+        return await cur.fetchall()
 
 
 async def decide(pool: AsyncConnectionPool, id: UUID, person: str | None, approve: bool) -> bool:

@@ -4,10 +4,10 @@ import argparse
 import asyncio
 import json
 import logging
-import os
 import signal
 import sys
 from collections import defaultdict
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -15,8 +15,9 @@ import aiohttp
 import uvicorn
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph.state import CompiledStateGraph
+from psycopg.errors import UndefinedTable
 
-from loop_server import conversations, email, evals, pulls
+from loop_server import conversations, email, evals, pulls, scores
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.api import create_app
 from loop_server.check import problem_with
@@ -193,7 +194,7 @@ async def change_roles(settings: Settings, email: str | None, role: Role | None)
 
 
 async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
-    folder = args.folder or Path(os.environ.get("LOOP_CONFIG_FILE", ".env")).parent / "evals"
+    folder, began = args.folder or scores.folder(), datetime.now(UTC)
     settings = settings.model_copy(update={"model": args.model or settings.model})
     judge = settings.model_copy(update={"model": args.judge or settings.model})
     person = settings.model_copy(update={"model": args.person or settings.model})
@@ -233,6 +234,12 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
     # A case that was void each time has shown nothing, so it has not passed.
     passed = sum(bool(tries) and all(tries) for tries in found.values())
     void = sum(result.void for result in results)
+    used = settings.model, judge.model, person.model
+    try:
+        async with open_pool(settings.database_url) as pool:
+            await scores.Scores(pool).keep(cases, results, costs, began, used)
+    except UndefinedTable:
+        print('Not kept for the web application. Run "loop-server migrate" first.')
     if args.repeat > 1:
         for name, tries in sorted(found.items()):
             print(f"{sum(tries)} of {len(tries)}  {name}")

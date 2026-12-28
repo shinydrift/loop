@@ -29,10 +29,9 @@ from loop_server.slack import (
     make_client,
     result_messages,
     run_slack,
-    show_hidden,
     use_emails,
 )
-from loop_server.wording import lines
+from loop_server.wording import lines, show_hidden
 from loop_server.worker import Worker
 
 USERS = {

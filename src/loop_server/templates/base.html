@@ -39,7 +39,7 @@ input, textarea { cursor: text; font-weight: 400 }
 <div class="side">
 <b>loop</b>
 <nav aria-label="Main">
-{% for text, path in (("Health", "/health"), ("Conversations", "/conversations"), ("Agents", "/agents")) %}<a href="{{ path }}"{% if path == section %} aria-current="page"{% endif %}>{{ text }}</a>
+{% for text, path in (("Health", "/health"), ("Conversations", "/conversations"), ("Between agents", "/between"), ("Agents", "/agents"), ("Evals", "/evals"), ("Suggestions", "/suggestions")) if path != "/evals" or visitor.is_admin %}<a href="{{ path }}"{% if path == section %} aria-current="page"{% endif %}>{{ text }}</a>
 {% endfor %}</nav>
 <div class="soft">{{ visitor.person }}{% if visitor.is_admin %}, admin{% endif %}<br>Times are in {{ visitor.timezone }}
 <form method="post" action="/sign-out"><button class="plain">Sign out</button></form></div>
