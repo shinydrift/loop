@@ -13,6 +13,14 @@ x-server: &server
   volumes: [".:/config:ro"]
   restart: unless-stopped
 
+# Whether a Loom answers and can read its tables. "docker compose ps" shows it.
+x-loom-health: &loom-health
+  test: >-
+    python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/readyz', timeout=8)"
+  interval: 30s
+  timeout: 10s
+  start_period: 60s
+
 services:
   postgres:
     image: postgres:16
@@ -142,7 +150,9 @@ services:
     tmpfs: ["/tmp:size=64m,mode=1777"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges]
-    mem_limit: 1g
+    # A question holds what it searches in memory. See "Business data" in the README.
+    mem_limit: ${LOOP_LOOM_MEMORY:-2g}
+    healthcheck: *loom-health
     depends_on:
       loom-key:
         condition: service_completed_successfully
@@ -161,9 +171,38 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges]
     mem_limit: 1g
+    healthcheck: *loom-health
     depends_on:
       loom-key:
         condition: service_completed_successfully
+    restart: unless-stopped
+    profiles: [loom]
+
+  # Tidies the data of both once a day, which keeps them quick, and backs it up. See "Upkeep of Loom's
+  # data" in the README.
+  loom-upkeep:
+    image: loop-loom
+    build: loom
+    command: python /upkeep.py
+    environment:
+      BACKUP_DAYS: ${LOOP_LOOM_BACKUP_DAYS:-7}
+    volumes:
+      - "loom-data:/loom/examples/retail/.warehouse"
+      - "knowledge:/data"
+      - "${LOOP_LOOM_BACKUP_FOLDER:-loom-backups}:/backups"
+    network_mode: none
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 1g
+    # Unhealthy when it has not worked for two days.
+    healthcheck:
+      test: python /upkeep.py healthy
+      interval: 5m
+      start_period: 10m
+    # It waits a minute by itself. With "depends_on", restoring a backup would start what has to be off.
     restart: unless-stopped
     profiles: [loom]
 
@@ -184,6 +223,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges]
     mem_limit: 1g
+    healthcheck: *loom-health
     depends_on:
       loom-key:
         condition: service_completed_successfully
@@ -210,5 +250,6 @@ volumes:
   loom-key:
   loom-public:
   loom-data:
+  loom-backups:
   knowledge:
   claude-sign-in:

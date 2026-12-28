@@ -81,6 +81,19 @@ jobs:
           docker compose --profile loom up --detach knowledge
           started
           docker compose exec -T worker python /config/loom/check_knowledge.py remove
+      # A backup brings back what an agent knew, and Loom goes on from there.
+      - run: |
+          check() { docker compose exec -T worker python /config/loom/check_knowledge.py $1; }
+          check save
+          docker compose exec -T loom-upkeep python /upkeep.py now
+          docker compose exec -T loom-upkeep python /upkeep.py healthy
+          docker compose exec -T loom-upkeep python /upkeep.py list | tee /tmp/copies
+          grep "^loom " /tmp/copies
+          check remove
+          docker compose stop knowledge
+          docker compose run --rm -T loom-upkeep python /upkeep.py restore knowledge
+          docker compose --profile loom up --detach --wait knowledge
+          check remove
       - run: |
           for _ in $(seq 40); do docker compose logs documents | grep listening && break; sleep 1; done
           docker compose exec -T worker python /config/loom/check_documents.py

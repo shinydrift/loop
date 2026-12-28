@@ -19,9 +19,9 @@ RUN cd /loom/examples/retail && rm ontology/actions/delete-ticket.yaml \
     ontology/actions/forget-customer.yaml && python seed.py && chown -R 1002:1002 .warehouse
 COPY knowledge /knowledge
 COPY documents /documents
-COPY serve.py load_documents.py /
-# The volume takes its owner from this folder.
-RUN mkdir /data && chown 1002:1002 /data
+COPY serve.py load_documents.py upkeep.py /
+# The volumes take their owner from these folders.
+RUN mkdir /data /backups && chown 1002:1002 /data /backups
 # Not the user of the other parts.
 USER 1002:1002
 CMD ["python", "/serve.py", "/loom/examples/retail/ontology"]
