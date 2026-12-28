@@ -228,6 +228,9 @@ need no Slack for it.
   whatever waits for a yes.
 - **Conversations**: what was asked and answered, and each step in between, with how long it took and
   what it cost. Pick a step to see what went into it and what came back.
+- **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
+  agent's page are its instructions, tools, skills and schedule, its earlier versions, and
+  [what it knows](#what-an-agent-knows). People can add and change agents there.
 
 To set it up:
 
@@ -261,7 +264,20 @@ To set it up:
   https address of its own, set it as `LOOP_UI_URL`, and add it with `/signed-in` to a "Web
   application" client.
 
-The pages only show things. To change an agent, ask loop.
+Changes to agents follow the same [roles](#your-own-agents) as in Slack, which are checked again when
+a change is saved. Before a change to what an agent does, the page shows once more exactly what will be
+different.
+
+- **Everyone sees every agent**, except that the one for somebody's email is theirs alone, also for
+  admins. Only its owner or an admin can change an agent, and only admins choose models.
+- **An agent that somebody else runs as** stops running by itself when you change it, until that person
+  agrees again. loop asks them in Slack.
+- **A new agent has no place for its answers**, so it cannot run by itself until you ask loop for that
+  in the Slack channel where they should go.
+- Renaming an agent, handing it over, watching repositories, and changing loop itself, skills and
+  connections work only by asking loop.
+- This part has the key for Loom and the folder of skills, as the worker does. Without Loom, all but
+  what agents know still works.
 
 ## Your own agents
 

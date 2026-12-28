@@ -17,7 +17,7 @@ from psycopg.types.json import Json
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import PLAN, Price
-from loop_server.custom import PREFIX, CustomAgent, CustomAgents, Refused
+from loop_server.custom import PREFIX, By, CustomAgent, CustomAgents, Refused
 from loop_server.db import RunQueue
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.models import Models
@@ -137,8 +137,8 @@ class TuningAdmin:
         now = {name: getattr(settings, name) for name, _ in LIMITS.values()}
         return now | await self.tuning.queue.limits()
 
-    async def _check(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> tuple[str, Any]:
-        person = await self.agents.person_of(run_id)
+    async def _check(self, by: By, tool_name: str, args: dict[str, Any]) -> tuple[str, Any]:
+        person = await self.agents.person_of(by)
         if await self.agents.roles.of(person) != "admin":
             raise Refused(await self.agents.who_can("Only an admin can change this."))
         if tool_name == "change_limits":
@@ -163,9 +163,9 @@ class TuningAdmin:
         old = (await self.tuning.models()).get(agent and agent.id) or default
         return _Choice(agent, old, model or default, model or None)
 
-    async def preview(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
-            _, found = await self._check(run_id, tool_name, args)
+            _, found = await self._check(by, tool_name, args)
         except Refused as error:
             raise NotPossible(str(error)) from None
         if tool_name == "change_limits":
@@ -213,11 +213,16 @@ class TuningAdmin:
         return f"{model} costs {shown}"
 
     async def make(self, run_id: UUID, call_id: str, tool_name: str, args: dict[str, Any]) -> None:
-        person, found = await self._check(run_id, tool_name, args)
+        await self._check(run_id, tool_name, args)
         shown = await RunQueue(self.tuning.pool).preview_of(run_id, call_id)
+        await self.change(run_id, tool_name, args, shown["version"])
+
+    async def change(self, by: By, tool_name: str, args: dict[str, Any], seen: str) -> None:
+        """seen: what was set when the person said yes, as preview() told it."""
+        person, found = await self._check(by, tool_name, args)
         is_limits = tool_name == "change_limits"
         now = _version(await self._limits()) if is_limits else found.old
-        if shown["version"] != now:
+        if seen != now:
             raise Refused("It was changed since they were asked. Look at it again.")
         if is_limits:
             await self.tuning.set_limits(found, person)

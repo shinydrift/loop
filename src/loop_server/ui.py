@@ -1,4 +1,4 @@
-"""loop's web application: what loop did, for people to see in a browser.
+"""loop's web application: what loop did and its agents, for people to see in a browser.
 
 It runs as a part of its own, at an address of its own, and people sign in with Google. The pages
 are plain HTML without any script, and show text that strangers wrote, such as emails. So the
@@ -19,11 +19,16 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from psycopg.errors import QueryCanceled
 
+from loop_server import agent_pages
 from loop_server.config import LOCAL_HOSTS, UiSettings
 from loop_server.connect import HEADERS, WithoutQuery
 from loop_server.db import open_pool
+from loop_server.desk import Desk
 from loop_server.google import GoogleIdentity, GoogleRefused
 from loop_server.health import ITS_UPKEEP, RANGES, Watch
+from loop_server.knowledge import make_knowledge
+from loop_server.models import Models
+from loop_server.skills import make_skills
 from loop_server.traces import SHOWS, Traces
 from loop_server.visits import VISIT_DAYS, Visitor, Visits
 
@@ -34,15 +39,25 @@ LIST_PATH = "/conversations"
 # Where Google sends people back to.
 RETURN_PATH = "/signed-in"
 SIGN_IN_SECONDS = 600
+SECTIONS = {"health.html": HOME} | dict.fromkeys(agent_pages.TEMPLATES, agent_pages.PATH)
 SHOWN_AS = {"all": "All", "failed": "Failed", "waiting": "Waiting for a yes", "mine": "Mine"}
 
 
-def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> FastAPI:
+def create_ui(
+    settings: UiSettings, google: GoogleIdentity | None = None, models: Models | None = None
+) -> FastAPI:
     logging.getLogger("uvicorn.access").addFilter(WithoutQuery())
     pool = open_pool(settings.database_url)
     ui_url = settings.ui_url
     google = google or GoogleIdentity(settings, ui_url + RETURN_PATH)
     visits, traces, watch = Visits(pool), Traces(pool), Watch(pool, settings)
+    desk = Desk(
+        pool,
+        settings,
+        make_skills(settings, pool),
+        models or Models(settings),
+        make_knowledge(settings),
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -67,8 +82,10 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
     )
     kept = {"secure": secure, "httponly": True, "samesite": "lax"}
 
-    def page(name: str, status: int = 200, visitor: Visitor | None = None, **values: Any):
-        section = HOME if name == "health.html" else LIST_PATH
+    def page(
+        name: str, /, status: int = 200, visitor: Visitor | None = None, **values: Any
+    ) -> Response:
+        section = SECTIONS.get(name, LIST_PATH)
         text = templates.get_template(name).render(visitor=visitor, section=section, **values)
         return HTMLResponse(text, status, HEADERS)
 
@@ -85,7 +102,9 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
 
     def signed_out(request: Request) -> Response:
         path, query = request.url.path, request.url.query
-        return ask_in("Sign in to see what loop did.", 401, f"{path}?{query}" if query else path)
+        return ask_in(
+            "Sign in to see loop and its agents.", 401, f"{path}?{query}" if query else path
+        )
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:
@@ -240,13 +259,16 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
             here=f"{LIST_PATH}/{found}",
         )
 
+    agent_pages.add(app, desk, page, visitor_of, signed_out)
+
     return app
 
 
 def _own_path(path: str) -> str:
     """Where to go after signing in. Never to another site."""
-    begins = f"{LIST_PATH}/", f"{LIST_PATH}?", f"{HOME}?"
-    is_own = path == LIST_PATH or path.startswith(begins) and len(path) < 1_000
+    pages = LIST_PATH, agent_pages.PATH
+    begins = f"{HOME}?", *(f"{one}{sign}" for one in pages for sign in "/?")
+    is_own = path in pages or path.startswith(begins) and len(path) < 1_000
     return path if is_own else HOME
 
 

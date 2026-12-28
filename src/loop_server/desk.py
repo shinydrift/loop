@@ -1,0 +1,566 @@
+"""Agents as people see and change them in the web application.
+
+The rules are those of custom.py, manage.py, tuning.py and knowledge.py, the same as for changes
+that people ask loop for. Here is what the pages show, and how what someone filled in becomes such a
+change. Before a change to what an agent does, they see it once more in full.
+"""
+
+import asyncio
+import logging
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from psycopg_pool import AsyncConnectionPool
+
+from loop_server.config import Settings
+from loop_server.connections import MODES
+from loop_server.custom import EMAIL, PREFIX, CustomAgent, CustomAgents, Person, Refused, warning
+from loop_server.knowledge import Changes, Entry, Knowledge, one_line
+from loop_server.loom import Unavailable
+from loop_server.manage import Manage, to_save
+from loop_server.models import Models
+from loop_server.skills import Skills
+from loop_server.traces import ITSELF
+from loop_server.tuning import Tuning, TuningAdmin
+from loop_server.visits import Visitor
+from loop_server.wording import changed_lines
+
+log = logging.getLogger(__name__)
+
+# The name of each tool, what it is for, and when a person is asked before it is used.
+TOOLS = {
+    "loom": ("Look up business data", "In Loom", "Asks others once"),
+    "loom_changes": ("Change business data", "In Loom", "Asks each time"),
+    "documents": ("Search documents", "Such as policies and guides", "Runs at once"),
+    "knowledge": (
+        "Keep knowledge",
+        "Facts and rules for its job, the same for everyone",
+        "Asks each time",
+    ),
+    "github": ("Read GitHub", "Code, issues and pull requests", "Asks others once"),
+    "run_python": ("Run Python", "In a sandbox without internet", "Runs at once"),
+    "current_time": ("Tell the time", "In any timezone", "Runs at once"),
+    "remember": ("Save notes", "About the person it works for", "Asks others"),
+    "forget": ("Remove notes", "About the person it works for", "Asks others"),
+}
+# Which of them need a setting, and which one.
+NEEDS = {
+    "loom": "loom_url",
+    "loom_changes": "loom_url",
+    "documents": "documents_url",
+    "knowledge": "knowledge_url",
+}
+DAYS = {
+    "*": "Every day",
+    "1-5": "Weekdays",
+    "1": "Mondays",
+    "2": "Tuesdays",
+    "3": "Wednesdays",
+    "4": "Thursdays",
+    "5": "Fridays",
+    "6": "Saturdays",
+    "0": "Sundays",
+}
+AS_IT_IS = "as-it-is"
+CHANGED_MEANWHILE = "Someone changed this agent since you opened the page. Look at it again."
+
+_RUNS = f"""
+    select v.agent_id, count(*) as runs, count(*) filter (where r.status = 'failed') as failed
+    from runs r left join custom_agent_versions v on r.agent = '{PREFIX}' || v.id
+    where r.created_at > now() - interval '7 days' and r.purpose is null
+      and (r.agent = 'assistant' or v.id is not null) and (%s or r.requested_by = %s)
+    group by v.agent_id
+"""
+
+
+@dataclass(frozen=True)
+class Row:
+    """An agent in the list. Without the agent, it is loop itself."""
+
+    name: str
+    does: str
+    owner: str
+    starts: str
+    model: str
+    runs: int
+    failed: int
+    agent: CustomAgent | None = None
+    can_change: bool = False
+    trouble: str = ""
+
+
+@dataclass(frozen=True)
+class Choice:
+    """A tool or a skill that an agent can be given."""
+
+    name: str
+    title: str
+    about: str
+    rule: str
+    is_on: bool
+
+
+@dataclass(frozen=True)
+class Change:
+    what: str
+    now: str = ""
+    then: str = ""
+    # In place of the two, for a long text.
+    lines: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Version:
+    number: int
+    what: str
+    saved_by: str
+    at: datetime
+    changes: list[Change]
+
+
+@dataclass(frozen=True)
+class Page:
+    """Everything about one agent."""
+
+    row: Row
+    args: dict[str, Any]
+    tools: list[Choice]
+    skills: list[Choice]
+    days: str
+    time: str
+    timezone: str
+    can_schedule: bool
+    versions: list[Version]
+    # None if they could not be loaded, or are not kept on this server.
+    knows: list[Entry] | None
+    keeps_knowledge: bool
+    # The models to choose from. Empty for those who may not.
+    models: list[str]
+    default_model: str
+    own_model: str
+
+    @property
+    def agent(self) -> CustomAgent:
+        return self.row.agent
+
+
+@dataclass(frozen=True)
+class Review:
+    """A change that waits for the yes of whoever asked for it."""
+
+    title: str
+    button: str
+    changes: list[Change] = field(default_factory=list)
+    text: str = ""
+
+
+class Desk:
+    def __init__(
+        self,
+        pool: AsyncConnectionPool,
+        settings: Settings,
+        skills: Skills | None,
+        models: Models,
+        knowledge: Knowledge | None,
+    ) -> None:
+        self.pool = pool
+        self.settings = settings
+        self.agents = CustomAgents(pool, skills)
+        self.manage = Manage(self.agents)
+        self.tuning = Tuning(pool)
+        self.models = models
+        self.model_admin = TuningAdmin(self.tuning, self.agents, models)
+        self.changes = Changes(pool, knowledge) if knowledge else None
+
+    # What the pages show.
+
+    async def rows(self, visitor: Visitor) -> list[Row]:
+        role = await self.agents.roles.of(visitor.person)
+        models, runs = await self.tuning.models(), await self._runs(visitor)
+        default = self.settings.model
+        rows = [
+            Row(
+                name=ITSELF,
+                does="Talks with people, picks the right agent and manages the others",
+                owner="Admins",
+                starts="A message in Slack",
+                model=models.get(None, default),
+                runs=runs.get(None, (0, 0))[0],
+                failed=runs.get(None, (0, 0))[1],
+            )
+        ]
+        for agent in await self.agents.all():
+            if agent.is_shown_to(visitor.person):
+                count = runs.get(agent.id, (0, 0))
+                rows.append(self._row(agent, visitor, role, models.get(agent.id, default), count))
+        return rows
+
+    def _row(
+        self, agent: CustomAgent, visitor: Visitor, role: str, model: str, count: tuple[int, int]
+    ) -> Row:
+        trouble = agent.trouble or ""
+        if agent.waits_for:
+            trouble = f"{agent.waits_for} has to agree before it runs by itself"
+        return Row(
+            name=agent.name,
+            does=_does(agent),
+            owner="Admins" if agent.is_from_settings else agent.owner,
+            starts=_starts(agent),
+            model=model,
+            runs=count[0],
+            failed=count[1],
+            agent=agent,
+            can_change=_can_change(agent, visitor.person, role),
+            trouble=trouble,
+        )
+
+    async def _runs(self, visitor: Visitor) -> dict[UUID | None, tuple[int, int]]:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(_RUNS, (visitor.is_admin, visitor.person))
+            return {row["agent_id"]: (row["runs"], row["failed"]) for row in await cur.fetchall()}
+
+    async def can_add(self, visitor: Visitor) -> bool:
+        return await self.agents.roles.of(visitor.person) != "member"
+
+    async def find(self, visitor: Visitor, name: str) -> CustomAgent:
+        """Raises Refused, with the same words whether it is not there or not theirs to see."""
+        agent = await self.agents.named(name)
+        if agent is None or not agent.is_shown_to(visitor.person):
+            raise Refused("There is no agent with that name.")
+        return agent
+
+    async def page(
+        self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]] | None = None
+    ) -> Page:
+        """form: what someone filled in and did not save, to go on with."""
+        role = await self.agents.roles.of(visitor.person)
+        models, runs = await self.tuning.models(), await self._runs(visitor)
+        default = self.settings.model
+        model = models.get(agent.id, default)
+        row = self._row(agent, visitor, role, model, runs.get(agent.id, (0, 0)))
+        args = to_save(agent, visitor.person)
+        days, time = _split(agent.cron)
+        timezone = agent.timezone if agent.cron else visitor.timezone.key
+        if form is not None:
+            args |= {name: form.get(name, []) for name in ("tools", "skills")}
+            args["instructions"] = _one(form, "instructions")
+            days, time = _one(form, "days", days), _one(form, "time", time)
+            timezone = _one(form, "timezone", timezone)
+        # Only an admin gives tools to an agent that strangers start.
+        only = {*agent.tools} if agent.reads_strangers and role != "admin" else None
+        usable: list[str] = []
+        if role == "admin":
+            # The first time, this loads what each provider needs.
+            usable = await asyncio.to_thread(self.models.usable)
+            usable = list(dict.fromkeys([*usable, model]))
+        return Page(
+            row=row,
+            args=args,
+            tools=await self._tools(args["tools"], only),
+            skills=await self._skills(args["skills"]),
+            days=days,
+            time=time,
+            timezone=timezone,
+            # Its answers go to where it was made, and what is made here has no such place.
+            can_schedule=not agent.reads_strangers and bool(agent.channel),
+            versions=await self._versions(agent),
+            knows=await self._knows(agent, visitor.person),
+            keeps_knowledge=self.changes is not None,
+            models=usable,
+            default_model=default,
+            own_model=models.get(agent.id, ""),
+        )
+
+    async def _tools(self, on: list[str], only: set[str] | None) -> list[Choice]:
+        found = []
+        for name, (title, about, rule) in TOOLS.items():
+            if name in NEEDS and not getattr(self.settings, NEEDS[name]):
+                about = f"{about}. Not set up on this server"
+            found.append(Choice(name, title, about, rule, name in on))
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select c.name, c.url, t.name as tool, t.mode from connections c "
+                "left join connection_tools t on t.connection_id = c.id "
+                "where c.removed_at is null order by c.name, t.name"
+            )
+            rows = await cur.fetchall()
+        for name, url in dict.fromkeys((row["name"], row["url"]) for row in rows):
+            rule = "As set for each tool"
+            found.append(Choice(name, f"All of {name}", url, rule, name in on))
+        for row in rows:
+            if row["tool"]:
+                name, rule = f"{row['name']}:{row['tool']}", MODES[row["mode"]].capitalize()
+                about = f"Only this tool of {row['name']}"
+                found.append(Choice(name, row["tool"], about, rule, name in on))
+        there = {one.name for one in found}
+        gone = [Choice(one, one, "No longer there", "", True) for one in on if one not in there]
+        return [one for one in [*found, *gone] if only is None or one.name in only]
+
+    async def _skills(self, on: list[str]) -> list[Choice]:
+        skills = await self.agents.skills.current() if self.agents.skills else None
+        found = []
+        for name in skills.names() if skills else []:
+            problem = skills.problem(name)
+            about = f"Cannot be used: {problem}" if problem else skills.load(name).description
+            found.append(Choice(name, name, about, "", name in on))
+        there = {one.name for one in found}
+        return found + [
+            Choice(one, one, "No longer there", "", True) for one in on if one not in there
+        ]
+
+    async def _versions(self, agent: CustomAgent) -> list[Version]:
+        """The newest first, each with what it changed."""
+        found, before = [], None
+        for number, (one, at) in enumerate(await self.agents.versions(agent), 1):
+            changes = differences(before, one) if before else []
+            what = ", ".join(change.what for change in changes)
+            words = f"Changed: {what.lower()}" if what else "Saved again" if before else "Made"
+            found.append(Version(number, words, one.saved_by, at, changes))
+            before = one
+        return found[::-1]
+
+    async def _knows(self, agent: CustomAgent, person: str) -> list[Entry] | None:
+        if self.changes is None:
+            return None
+        try:
+            return await self.changes.knowledge.entries(agent.id, person)
+        except Unavailable as error:
+            log.warning("could not load what %s knows: %s", agent.name, error)
+            return None
+
+    # What people change. All of it raises Refused.
+
+    async def add(self, visitor: Visitor, name: str, instructions: str) -> CustomAgent:
+        args = {"name": name, "instructions": instructions, "timezone": visitor.timezone.key}
+        if await self.agents.named(name):
+            # Saving would replace that one.
+            raise Refused("That name is taken. Choose another one.")
+        return await self.agents.save(Person(visitor.person), args)
+
+    def filled_in(
+        self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]]
+    ) -> dict[str, Any]:
+        """What to save for the agent to be as in the form."""
+        args = to_save(agent, visitor.person)
+        args["instructions"] = _one(form, "instructions")
+        args["tools"], args["skills"] = form.get("tools", []), form.get("skills", [])
+        if (days := _one(form, "days", AS_IT_IS)) == AS_IT_IS:
+            return args
+        args["cron"], args["timezone"] = None, "UTC"
+        if days:
+            time = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", _one(form, "time"))
+            if days not in DAYS or not time:
+                raise Refused("Give the time as hours and minutes, such as 09:00.")
+            args["cron"] = f"{int(time[2])} {int(time[1])} * * {days}"
+            args["timezone"] = _one(form, "timezone").strip()
+        else:
+            args.pop("runs_as", None)
+        return args
+
+    async def review_setup(
+        self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]]
+    ) -> Review:
+        self._check_seen(agent, form)
+        args = self.filled_in(visitor, agent, form)
+        if problem := await self.agents.refusal(Person(visitor.person), "save_agent", args):
+            raise Refused(problem)
+        changes = differences(agent, args, visitor.person)
+        if not changes:
+            raise Refused("Nothing is different from what is saved.")
+        number = len(await self.agents.versions(agent)) + 1
+        notes = [warning(args, visitor.person).strip()]
+        if runner := args.get("runs_as"):
+            notes.append(f"{runner} has to agree again before it runs by itself.")
+        count = "1 change" if len(changes) == 1 else f"{len(changes)} changes"
+        return Review(
+            f"{count} to {agent.name}, not saved yet",
+            f"Save as version {number}",
+            changes,
+            "\n\n".join(filter(None, notes)),
+        )
+
+    async def save_setup(
+        self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]]
+    ) -> None:
+        self._check_seen(agent, form)
+        args = self.filled_in(visitor, agent, form)
+        await self.agents.save(Person(visitor.person), args, keeps_channel=True)
+
+    async def pause(self, visitor: Visitor, agent: CustomAgent, pause: bool) -> None:
+        args = {"name": agent.name, "pause": pause}
+        await self.manage.change(Person(visitor.person), args, str(agent.version))
+
+    async def review_restore(self, visitor: Visitor, agent: CustomAgent, number: int) -> Review:
+        by, args = Person(visitor.person), {"name": agent.name, "version": number}
+        if problem := await self.manage.refusal(by, args):
+            raise Refused(problem)
+        versions = await self.agents.versions(agent)
+        new = to_save(versions[number - 1][0], visitor.person)
+        notes = [warning(new, visitor.person).strip()]
+        if runner := new.get("runs_as"):
+            notes.append(f"{runner} has to agree again before it runs by itself.")
+        return Review(
+            f"Take {agent.name} back to version {number}",
+            f"Save as version {len(versions) + 1}",
+            differences(agent, new, visitor.person),
+            "\n\n".join(filter(None, notes)),
+        )
+
+    async def restore(self, visitor: Visitor, agent: CustomAgent, number: int, seen: str) -> None:
+        self._check_seen(agent, {"version": [seen]})
+        args = {"name": agent.name, "version": number}
+        await self.manage.change(Person(visitor.person), args, seen)
+
+    async def review_remove(self, visitor: Visitor, agent: CustomAgent) -> Review:
+        by, args = Person(visitor.person), {"name": agent.name}
+        if problem := await self.agents.refusal(by, "remove_agent", args):
+            raise Refused(problem)
+        text = (
+            "New email then gets no more drafts."
+            if agent.built_in == EMAIL
+            else "It will be gone for everyone, and cannot be brought back here."
+        )
+        return Review(f"Remove {agent.name}", "Remove it", text=text)
+
+    async def remove(self, visitor: Visitor, agent: CustomAgent) -> None:
+        await self.agents.remove(Person(visitor.person), agent.name)
+
+    async def review_model(
+        self, visitor: Visitor, agent: CustomAgent, model: str
+    ) -> tuple[Review, str]:
+        """With what the model is now, to notice if somebody changes that meanwhile."""
+        by, args = Person(visitor.person), {"agent": agent.name, "model": model or None}
+        if problem := await self.model_admin.refusal(by, "choose_model", args):
+            raise Refused(problem)
+        shown = await self.model_admin.preview(by, "choose_model", args)
+        return Review("Change the model", "Change it", text=shown["text"]), shown["version"]
+
+    async def set_model(self, visitor: Visitor, agent: CustomAgent, model: str, seen: str) -> None:
+        args = {"agent": agent.name, "model": model or None}
+        try:
+            await self.model_admin.change(Person(visitor.person), "choose_model", args, seen)
+        except Refused as error:
+            raise Refused(str(error).replace("they were asked", "you were asked")) from None
+
+    async def teach(self, visitor: Visitor, agent: CustomAgent, text: str) -> None:
+        changes, text = self._knowledge(), one_line(text)
+        await self._may_teach(changes, visitor, agent, "add_knowledge", text)
+        await self._loom(changes.knowledge.add(agent.id, visitor.person, str(uuid4()), text))
+
+    async def unteach(self, visitor: Visitor, agent: CustomAgent, text: str) -> None:
+        changes = self._knowledge()
+        there = await self._may_teach(changes, visitor, agent, "remove_knowledge", text)
+        for entry in there:
+            await self._loom(changes.knowledge.remove(agent.id, visitor.person, entry.id))
+
+    async def _may_teach(
+        self, changes: Changes, visitor: Visitor, agent: CustomAgent, how: str, text: str
+    ) -> list[Entry]:
+        try:
+            return await changes.check(agent, visitor.person, how, {"text": text})
+        except Refused as error:
+            # Those words are for the agent.
+            said = str(error).replace("You know", "It knows").replace("You do not", "It does not")
+            raise Refused(said) from None
+
+    def _knowledge(self) -> Changes:
+        if self.changes is None:
+            raise Refused("Agents cannot keep knowledge on this server.")
+        return self.changes
+
+    async def _loom(self, call: Any) -> None:
+        try:
+            await call
+        except Unavailable as error:
+            raise Refused(f"That may not have been saved. Loom said: {error}") from None
+
+    def _check_seen(self, agent: CustomAgent, form: Mapping[str, list[str]]) -> None:
+        if _one(form, "version") != str(agent.version):
+            raise Refused(CHANGED_MEANWHILE)
+
+
+def differences(
+    old: CustomAgent, new: CustomAgent | dict[str, Any], person: str = ""
+) -> list[Change]:
+    """How an agent changes. person: who saves it, if new is what they would save."""
+    if isinstance(new, CustomAgent):
+        new_runner = new.runner
+        new = to_save(new, "")
+    else:
+        new_runner = new.get("runs_as") or person
+    changes = []
+    if lines := changed_lines(old.instructions, new["instructions"]):
+        changes.append(Change("Instructions", lines=lines))
+    pairs = [
+        ("Tools", _titles(old.tools), _titles(new["tools"])),
+        ("Skills", ", ".join(sorted(old.skills)), ", ".join(sorted(new["skills"]))),
+        (
+            "Runs by itself",
+            schedule(old.cron, old.timezone),
+            schedule(new["cron"], new["timezone"]),
+        ),
+        ("Repositories", ", ".join(old.watches), ", ".join(new["watch_repositories"])),
+    ]
+    # An agent that somebody else saves would else use their access without a word about it.
+    if (old.cron or old.watches or new["cron"]) and not old.built_in:
+        now = old.runner if old.cron or old.watches else ""
+        then = new_runner if new["cron"] or new["watch_repositories"] else ""
+        pairs.append(("Runs as", now, then))
+    changes += [
+        Change(what, now or "None", then or "None") for what, now, then in pairs if now != then
+    ]
+    return changes
+
+
+def _titles(tools: list[str]) -> str:
+    known = [one[0] for name, one in TOOLS.items() if name in tools]
+    return ", ".join([*known, *sorted(name for name in tools if name not in TOOLS)])
+
+
+def schedule(cron: str | None, timezone: str) -> str:
+    if not cron:
+        return "Only when asked"
+    days, time = _split(cron)
+    return f"{cron} ({timezone})" if days == AS_IT_IS else f"{DAYS[days]} at {time} ({timezone})"
+
+
+def _split(cron: str | None) -> tuple[str, str]:
+    """The days and the time that the form has for it."""
+    if not cron:
+        return "", "09:00"
+    found = re.fullmatch(r"(\d{1,2}) (\d{1,2}) \* \* (\S+)", cron)
+    if not found or found[3] not in DAYS:
+        return AS_IT_IS, "09:00"
+    return found[3], f"{int(found[2]):02}:{int(found[1]):02}"
+
+
+def _can_change(agent: CustomAgent, person: str, role: str) -> bool:
+    """Only for what to show. Each change is checked again when it is made."""
+    if agent.built_in == EMAIL:
+        return agent.owner == person
+    return role == "admin" or role == "builder" and agent.owner == person
+
+
+def _does(agent: CustomAgent) -> str:
+    if agent.built_in == EMAIL:
+        return "Drafts replies to new email, and never sends one"
+    if agent.watches:
+        return f"Summarises new pull requests in {', '.join(agent.watches)}"
+    first = next((line.strip() for line in agent.instructions.splitlines() if line.strip()), "")
+    return first if len(first) <= 140 else f"{first[:139].rstrip()}…"
+
+
+def _starts(agent: CustomAgent) -> str:
+    if agent.built_in == EMAIL:
+        return "A new email"
+    if agent.watches:
+        return "A new pull request"
+    return schedule(agent.cron, agent.timezone)
+
+
+def _one(form: Mapping[str, list[str]], name: str, otherwise: str = "") -> str:
+    return form[name][0] if form.get(name) else otherwise

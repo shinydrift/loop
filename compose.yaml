@@ -82,6 +82,16 @@ services:
     <<: *server
     command: loop-server ui --host 0.0.0.0
     ports: ["127.0.0.1:8001:8001"]
+    # What agents can be given and what they know, as people change that there too.
+    environment:
+      <<: *environment
+      LOOP_LOOM_KEY_FILE: /run/loom-key/private.pem
+      LOOP_SKILLS_PATH: /skills
+    volumes:
+      - ".:/config:ro"
+      - "loom-key:/run/loom-key:ro"
+      - "${LOOP_SKILLS_FOLDER:-./skills}:/skills:ro"
+    networks: [default, loom]
     profiles: [ui]
 
   worker:

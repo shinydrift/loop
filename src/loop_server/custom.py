@@ -119,6 +119,17 @@ class AgentRemoved(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Person:
+    """Someone who changes agents in the web application, where their sign-in says who it is."""
+
+    email: str
+
+
+# Who asks for a change: whoever this run works for, or this person.
+type By = UUID | Person
+
+
 class Definition(BaseModel):
     name: str = Field(pattern=f"^{NAME}$")
     instructions: str = Field(max_length=8_000)
@@ -372,23 +383,23 @@ class CustomAgents:
             await cur.execute(query, values)
             return await cur.fetchall()
 
-    async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
+    async def refusal(self, by: By, tool_name: str, args: dict[str, Any]) -> str | None:
         """Why a change cannot be made, so that nobody is asked to approve it."""
         try:
-            await self._check(run_id, tool_name, args)
+            await self._check(by, tool_name, args)
         except Refused as error:
             return str(error)
         return None
 
     async def _check(
         self,
-        run_id: UUID,
+        by: By,
         tool_name: str,
         args: dict[str, Any],
         granted: Collection[str] = (),
     ) -> Any:
         """granted: tools that an admin already allowed, whoever saves the agent."""
-        person, channel = await self._asked_by(run_id)
+        person, channel = await self._asked_by(by)
         role = await self.roles.of(person)
         if tool_name in ("save_agent", "remove_agent"):
             built_in = await self._check_built_in(person, role, tool_name, args, granted)
@@ -537,9 +548,11 @@ class CustomAgents:
             if problem := skills.problem(name):
                 raise Refused(f"The skill {name} cannot be used: {problem}")
 
-    async def person_of(self, run_id: UUID) -> str | None:
+    async def person_of(self, by: By) -> str | None:
+        if isinstance(by, Person):
+            return by.email
         async with self.pool.connection() as conn:
-            cur = await conn.execute("select requested_by from runs where id = %s", (run_id,))
+            cur = await conn.execute("select requested_by from runs where id = %s", (by,))
             return (await cur.fetchone())["requested_by"]
 
     async def paused_name(self, key: str) -> str | None:
@@ -552,13 +565,15 @@ class CustomAgents:
             return None
         return agent.name if agent.paused else None
 
-    async def _asked_by(self, run_id: UUID) -> tuple[str, str | None]:
+    async def _asked_by(self, by: By) -> tuple[str, str | None]:
+        if isinstance(by, Person):
+            return by.email, None
         # From the run itself, so that nothing in a message can claim to be someone else.
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "select r.requested_by, c.channel from runs r "
                 "left join slack_conversations c on c.thread_id = r.thread_id where r.id = %s",
-                (run_id,),
+                (by,),
             )
             row = await cur.fetchone()
         if not row["requested_by"]:
@@ -669,14 +684,14 @@ class CustomAgents:
 
     async def save(
         self,
-        run_id: UUID,
+        by: By,
         args: dict[str, Any],
         keeps_channel: bool = False,
         granted: Collection[str] = (),
     ) -> CustomAgent:
         """keeps_channel: its answers go on to where they went, not to where it is changed.
         granted: tools that an admin already allowed, whoever saves the agent."""
-        person, new, existing, channel = await self._check(run_id, "save_agent", args, granted)
+        person, new, existing, channel = await self._check(by, "save_agent", args, granted)
         if keeps_channel and existing:
             channel = existing.channel or channel
         built_in = EMAIL if new.watch_inbox else existing and existing.built_in
@@ -733,8 +748,8 @@ class CustomAgents:
             raise Refused("Someone else just used that name.") from None
         return await self.named(new.name)
 
-    async def remove(self, run_id: UUID, name: str) -> None:
-        _, existing = await self._check(run_id, "remove_agent", {"name": name})
+    async def remove(self, by: By, name: str) -> None:
+        _, existing = await self._check(by, "remove_agent", {"name": name})
         async with self.pool.connection() as conn:
             await conn.execute(
                 "update custom_agents set removed_at = now() where id = %s", (existing.id,)
