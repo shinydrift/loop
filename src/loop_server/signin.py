@@ -14,6 +14,7 @@ from typing import Any
 
 import aiohttp
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
@@ -188,6 +189,8 @@ class SignIns:
                 "delete from sign_ins where person = %s and service = coalesce(%s, service)",
                 (person, service),
             )
+            if cur.rowcount and service in (None, GMAIL):
+                await end_email_agent(conn, person)
             return cur.rowcount > 0
 
     async def start_link(self, person: str) -> str:
@@ -291,6 +294,15 @@ class SignIns:
             # Encrypted with a key that is no longer in the settings.
             return None
         return tokens if whose == [person, service] else None
+
+
+async def end_email_agent(conn: AsyncConnection, person: str) -> None:
+    """Without the inbox there is nothing for it to do. CustomAgents.for_inbox brings it back."""
+    await conn.execute(
+        "update custom_agents set removed_at = now() "
+        "where built_in = 'email' and owner = %s and removed_at is null",
+        (person,),
+    )
 
 
 def make_sign_ins(pool: AsyncConnectionPool, settings: Settings) -> SignIns | None:

@@ -232,7 +232,7 @@ async def _wake_asker(conn: AsyncConnection, run_id: UUID) -> None:
 
 # Who shares the workers and the daily limit with others: a person, or all strangers together, who
 # start runs by email or a pull request. Null is the API without a person.
-_SHARE = """case when r.agent = 'email'
+_SHARE = """case when r.agent = 'email' or exists (select 1 from emails m where m.run_id = r.id)
                   or exists (select 1 from pull_requests p where p.run_id = r.id)
              then 'outside' else r.requested_by end"""
 

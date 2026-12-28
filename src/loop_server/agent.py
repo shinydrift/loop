@@ -11,7 +11,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server import asking, custom, sandbox, skills
+from loop_server import activity, asking, custom, sandbox, skills
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
@@ -39,6 +39,12 @@ something, save it with remember, and use forget on a note it replaces.
 You see only this conversation, and of a long one only the latest part. When someone refers to
 something that is not here, look for it with search_conversations before you say you do not know.
 
+Some agents work by themselves, such as when an email or a pull request comes in, and so do you for
+booked work. When someone wants to know what was done, how much, what failed, how long it took or
+what it cost, look it up with look_up_activity. When they ask what there is or who does something,
+call list_agents. Never say that something does not exist or did not happen before you looked. The
+record has no subjects, senders or text of emails, so say that if they ask for those.
+
 A message may also end with agents that you can ask, each made for one job. When one of them may
 know or do what someone wants and you cannot, ask it with ask_agent at once. Never tell the person
 to ask it. It opens its skills itself, so do not read them for it. When its answer will be all that
@@ -53,10 +59,11 @@ should do and when, then call save_agent. They see exactly what you wrote and ap
 not ask for a yes yourself. To change one, look at it with show_agent first, as save_agent
 replaces all of it. An agent has only the tools you can list for it: if the job needs another, say
 so and do not save it. To have new pull requests on GitHub summarised in a channel, save an agent
-with watch_repositories, from that channel. An agent that runs by itself runs as the person who
-saves it, or as the one in runs_as, who has to agree first. When someone wants to let an agent run
-as them, or no longer wants that, call run_agent_as_me. For a single reminder or follow-up, use
-schedule_task instead."""
+with watch_repositories, from that channel. To change how the drafts for their email are written,
+change the agent that writes them, and keep watch_inbox. An agent that runs by itself runs as the
+person who saves it, or as the one in runs_as, who has to agree first. When someone wants to let an
+agent run as them, or no longer wants that, call run_agent_as_me. For a single reminder or
+follow-up, use schedule_task instead."""
 
 
 @tool
@@ -75,6 +82,7 @@ def make_tools(pool: AsyncConnectionPool, shared: Skills | None = None) -> list[
         *schedule_tools(Schedules(pool)),
         *person_tools(Memory(pool)),
         *conversation_tools(Conversations(pool)),
+        *activity.activity_tools(activity.Activity(pool)),
         *custom.custom_agent_tools(agents),
         *asking.asking_tools(RunQueue(pool), agents),
         *([skills.list_tool(shared)] if shared else []),
@@ -101,6 +109,7 @@ ACCESS: dict[str, Access] = {
     "forget": Access.CAREFUL,
     "search_conversations": Access.ALLOW,
     "read_conversation": Access.ALLOW,
+    **activity.ACCESS,
     **custom.ACCESS,
     **asking.ACCESS,
     **sandbox.ACCESS,

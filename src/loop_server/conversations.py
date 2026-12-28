@@ -298,6 +298,9 @@ async def usage(pool: AsyncConnectionPool, days: int) -> str:
         cur = await conn.execute(
             """
             select case when r.purpose is not null then r.purpose
+                        when exists (select 1 from emails where run_id = r.id) then 'email'
+                        when exists (select 1 from pull_requests where run_id = r.id)
+                            then 'pull_requests'
                         when r.agent like 'custom:%%' then 'custom agents' else r.agent end as name,
                    count(*) as calls, sum(e.cost_usd) as cost,
                    sum((e.detail->>'input_tokens')::bigint) as input,

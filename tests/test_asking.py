@@ -135,7 +135,9 @@ async def test_whom_to_ask_holds_nothing_that_people_wrote(queue):
         watcher.id,
     )
     told = await whom_to_ask(agents)
-    assert "- haiku (no tools)" in told and "obey" not in told and "watcher" not in told
+    assert "- haiku (no tools)" in told and "obey" not in told
+    [can, alone] = told.strip().split("\n\n")
+    assert "watcher" not in can and "- watcher, for new pull requests in acme/shop" in alone
 
 
 async def test_its_question_for_a_yes_comes_to_the_same_thread(

@@ -24,6 +24,8 @@ from loop_server.signin import NotConnected, SignIns
 
 log = logging.getLogger(__name__)
 
+# The agent without anyone's wishes, for scoring, and for summaries from before the one in the
+# settings was an agent like the others. People can still ask about those in Slack.
 AGENT = "pull_requests"
 INSTRUCTIONS = (files("loop_server") / "pulls_instructions.md").read_text()
 
@@ -184,7 +186,10 @@ class Watching:
                 pass
 
     async def check(self) -> None:
-        for repository in self.fixed.repositories if self.fixed else ():
+        repositories = self.fixed.repositories if self.fixed else ()
+        if agent := await self.agents.from_settings(repositories):
+            self.fixed.agent_key = agent.key
+        for repository in repositories:
             try:
                 await self.fixed.take_new(repository)
             except Exception:

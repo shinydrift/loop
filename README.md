@@ -230,7 +230,8 @@ instructions, shows exactly what it will save, and saves it after you press Appr
   over from there, and sees nothing that was said before.
 - **It can also run on a schedule**, at most once an hour. Each time, the answer starts a new
   thread in the channel where you set it up.
-- Ask loop to list, show, change or remove agents. Everyone can see and use every agent.
+- Ask loop to list, show, change or remove agents. Everyone can see and use every agent, except that
+  the one for your email is yours alone.
 - **An agent works for the person who talks to it.** It sees that person's notes only if they
   saved it, or let it run as them. Someone else's agent does not, and asks before it changes a note.
 - **When it runs by itself, it has one person to run as**: whoever last saved it, unless you name
@@ -267,6 +268,38 @@ Roles are checked in code, before anyone is asked to approve and again when the 
 agent stays when its owner loses their role, until an admin removes it. A new version applies to
 new conversations.
 
+### The agents that come with loop
+
+They are agents like all others, with a name and a place in the list, and you can change them by
+asking loop. What comes in starts them, so you do not ask them anything.
+
+| Agent | Started by | Who can change it |
+|---|---|---|
+| `email`, one for each person who [connected Gmail](#email-drafts) | A new email | That person, without any role |
+| `pull-requests`, for the repositories [in the settings](#pull-request-summaries) | A new pull request | Admins |
+| `learner` and `tidier`, for [notes](#memory) | A draft that you changed, and the night | Nobody, as they are upkeep |
+
+- **Tell loop how you want it**: "Keep my email drafts to three sentences". That adds to the
+  instructions that come with the job, and counts from the next email or pull request on.
+- **Strangers write what they read, so they get no tools** besides saving a draft or skipping an
+  email. Nothing you save can change that.
+- **To end the drafts**, remove the agent or say **disconnect gmail**. Connecting again brings it back
+  as it was. The one for pull requests ends with its settings.
+- If somebody's agent has the name already, they get a longer one, such as `email-ann`.
+
+### What loop and its agents did
+
+Ask loop, in your own words: "How many emails came this week, and how many needed no reply?", "What
+failed yesterday?", "Which agent costs most?" It looks that up in one record of all emails, pull
+requests, messages and scheduled runs, and can filter, count and group it. See
+[`activity.py`](src/loop_server/activity.py).
+
+- **You see only what was done for you.** Admins also see the pull requests from the settings.
+- **It holds no text**: no subjects, senders, titles, messages or answers, as strangers wrote some of
+  that. So it can say how many emails were skipped, but not which.
+- Costs are at the prices of the API, also on a [Claude plan](#your-own-claude-plan).
+- Only loop itself can look there, not the agents that people make.
+
 ### How loop asks an agent
 
 - **The agent works for the person who asked loop**, with its own tools and rules, and nobody gets
@@ -286,7 +319,8 @@ new conversations.
   them.
 - **Agents cannot ask each other**, and loop asks at most five times for one message. "stop" ends the
   agent too.
-- loop is told only the names, tools and skills of the agents, as their instructions are what other people
+- loop is told only the names, tools and skills of the agents, and what starts those that work by
+  themselves, as their instructions are what other people
   wrote.
 
 ## Skills
@@ -506,8 +540,8 @@ docker compose run --rm -p 127.0.0.1:8765:8765 email loop-server gmail-login --h
 
 Add `--person` with their address in Slack if it is not that of the inbox, because sign-ins of people
 who are not in the Slack workspace are deleted. Without `LOOP_ENCRYPTION_KEY`, this prints
-a line with `LOOP_GMAIL_REFRESH_TOKEN` to put in `.env` instead. That inbox is watched as long as the
-line is there, also after "disconnect gmail".
+a line with `LOOP_GMAIL_REFRESH_TOKEN` to put in `.env` instead. That inbox stays connected as long
+as the line is there. To end its drafts, remove its agent.
 
 To see how it does, run `docker compose run --rm email loop-server email-report`. It shows the
 share of drafts you sent with little or no editing, meaning at least 90% the same words.
@@ -523,7 +557,8 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
 - **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
   are skipped without a model call.
 - **If a newer email arrives in a conversation**, only the newest one gets a draft.
-- **How it writes** is in [`email_instructions.md`](src/loop_server/email_instructions.md). It
+- **How it writes** is in [`email_instructions.md`](src/loop_server/email_instructions.md). To add
+  your own wishes, tell loop: see [The agents that come with loop](#the-agents-that-come-with-loop). It
   leaves a gap in square brackets for anything it does not know.
 - **Emails it reads are kept in the database** and sent to the model provider.
 
@@ -553,6 +588,9 @@ channel once, and goes on when the person connects again.
    LOOP_GITHUB_REPOS=owner/name        # commas between several
    LOOP_GITHUB_SLACK_CHANNEL=C0123456789
    ```
+
+These settings make the agent `pull-requests`. An admin can ask loop to change what it looks at. Its
+repositories and its channel stay in the settings.
 
 Both can be used at once. A repository that is watched twice gets two summaries.
 
@@ -929,6 +967,7 @@ docker compose run --rm -T worker loop-server eval-save "Price for 40 mugs" \
 
 - **Cases from real work stay on your computer.** Git ignores `evals/private/`. They hold the whole
   email or pull request, and go to the model provider again each time you run them.
+- A case does not hold what you added to the instructions of your email or pull request agent.
 - For something it learned from an edit, add `--learning`. For a Slack message, give words from it.
   A later message in a conversation cannot be saved, as a case holds only one.
 - The same model can answer differently each time, and the one that checks can be wrong too. Read

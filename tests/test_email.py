@@ -12,13 +12,12 @@ from test_worker import serving
 
 from loop_server.agent import ACCESS as ASSISTANT_ACCESS
 from loop_server.agent import build_agent
+from loop_server.agents import CustomBuilder
 from loop_server.email import (
     ACCESS,
-    INSTRUCTIONS,
     Email,
     EmailWatcher,
     OwnerIsAnswering,
-    email_tools,
     match,
     own_words,
     prompt,
@@ -77,8 +76,7 @@ def watcher(queue, mailbox):
 def make_worker(queue, settings, model):
     saver = AsyncPostgresSaver(queue.pool)
     general = build_agent(ScriptedModel(), saver, queue, [])
-    agent = build_agent(model, saver, queue, email_tools(queue), ACCESS, INSTRUCTIONS)
-    return Worker(queue, general, settings, {"email": agent})
+    return Worker(queue, general, settings, build_custom=CustomBuilder(model, queue).build)
 
 
 async def rows(queue):

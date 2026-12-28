@@ -5,7 +5,7 @@ asked, and again when the change is made.
 """
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from loop_server.config import REPOSITORY
 from loop_server.db import RunQueue, clean, insert_run, note_outside_text
 from loop_server.guard import Access, NotPossible, current_run_id
+from loop_server.memory import LEARNER, TIDIER
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
@@ -33,8 +34,14 @@ PREFIX = "custom:"
 MAX_PER_PERSON = 20
 MAX_WATCHED = 10
 MAX_SKILLS = 10
-# Names that would be mistaken for something else at the start of a message.
+# Names that would be mistaken for something else at the start of a message, or in the record.
 RESERVED = {"stop", "loop", "assistant", "http", "https", "from", "note", "todo"}
+RESERVED |= {LEARNER, TIDIER}
+
+# The two jobs that come with loop. Its own code gives such an agent its work and its few tools.
+EMAIL, PULL_REQUESTS = "email", "pull_requests"
+# In place of a person, for what LOOP_GITHUB_REPOS sets up.
+SETTINGS = "settings"
 
 ACCESS = {
     "list_agents": Access.ALLOW,
@@ -77,6 +84,12 @@ The job:
 {job}"""
 
 
+# In the list after the agents. They are upkeep, which nobody asks for or changes.
+BACKGROUND = f"""In the background, loop also has:
+{LEARNER}, notes how someone likes their email answered, from how they changed a draft
+{TIDIER}, merges those notes at night"""
+NO_WISHES = "It has only the instructions that come with the job, and nobody added any."
+
 # Added to the built-in instructions of an agent that watches repositories.
 WISHES = """
 The person who set you up also wants this, where it does not conflict with the above:
@@ -99,6 +112,7 @@ class Definition(BaseModel):
     cron: str | None = None
     timezone: str = "UTC"
     watch_repositories: list[str] = Field(default=[], max_length=MAX_WATCHED)
+    watch_inbox: bool = False
     runs_as: str | None = None
 
     @field_validator("runs_as")
@@ -124,7 +138,15 @@ class Definition(BaseModel):
             raise ValueError(
                 "An agent that watches repositories gets no tools, no skills and no schedule."
             )
-        if not self.watch_repositories and not self.instructions.strip():
+        if self.watch_inbox and (
+            self.tools or self.skills or self.cron or self.watch_repositories or self.runs_as
+        ):
+            # The same goes for email.
+            raise ValueError(
+                "An agent that watches an inbox gets no tools, no skills, no schedule and no "
+                "repositories, and runs only as the person whose inbox it is."
+            )
+        if not (self.watch_repositories or self.watch_inbox or self.instructions.strip()):
             raise ValueError("The instructions are empty. Say what the agent should do.")
         if self.runs_as and not (self.cron or self.watch_repositories):
             raise ValueError(
@@ -166,6 +188,30 @@ class CustomAgent:
     # Whom it runs as by itself, if not whoever saved it, and whether they agreed to this version.
     runs_as: str | None
     runs_as_agreed: bool
+    # Which of the jobs that come with loop it does, if any.
+    built_in: str | None = None
+
+    @property
+    def is_from_settings(self) -> bool:
+        return self.built_in == PULL_REQUESTS
+
+    @property
+    def reads_strangers(self) -> bool:
+        """Whether it is started by what strangers send. It then has no tools to speak of, and
+        knows only the one thing it was started with, so there is nothing to ask it."""
+        return bool(self.watches) or self.built_in is not None
+
+    def is_shown_to(self, person: str | None) -> bool:
+        """What someone wants for their own email is theirs alone to see."""
+        return self.built_in != EMAIL or self.owner == person
+
+    def starts_by(self) -> str | None:
+        """What starts it, if not a question."""
+        if self.built_in == EMAIL:
+            return f"new email to {self.owner}"
+        if self.watches:
+            return f"new pull requests in {', '.join(self.watches)}"
+        return f"a schedule ({self.cron} {self.timezone})" if self.cron else None
 
     @property
     def runner(self) -> str:
@@ -187,6 +233,17 @@ class CustomAgent:
         return person == self.saved_by or (self.runs_as_agreed and person == self.runs_as)
 
     def describe(self) -> str:
+        if self.built_in == EMAIL:
+            return (
+                f"{self.name}, drafts replies to new email for {self.owner}\n"
+                "Comes with loop. Works by itself and never sends anything"
+            )
+        if self.is_from_settings:
+            return (
+                f"{self.name}, summarises new pull requests in {', '.join(self.watches)}\n"
+                "Comes with loop, and is set up in the server's settings. Works by itself, without "
+                "tools"
+            )
         lines = [f"{self.name}, made by {self.owner}"]
         if self.cron and self.next_at:
             when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime("%a %d %b %Y %H:%M")
@@ -206,8 +263,8 @@ class CustomAgent:
 
 _SELECT = """
     select a.id, a.name, a.owner, a.next_at, a.channel, v.id as version, v.instructions, v.tools,
-           v.cron, v.timezone, v.saved_by, v.watches, v.skills,
-           a.trouble, v.runs_as, v.runs_as_agreed
+           v.cron, v.timezone, v.saved_by, coalesce(a.settings_watches, v.watches) as watches,
+           v.skills, a.trouble, v.runs_as, v.runs_as_agreed, a.built_in
     from custom_agents a join custom_agent_versions v on v.agent_id = a.id
     where a.removed_at is null
 """
@@ -288,6 +345,10 @@ class CustomAgents:
     async def _check(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> Any:
         person, channel = await self._asked_by(run_id)
         role = await self.roles.of(person)
+        if tool_name in ("save_agent", "remove_agent"):
+            built_in = await self._check_built_in(person, role, tool_name, args)
+            if built_in:
+                return built_in
         if tool_name == "set_role":
             change = _valid(RoleChange, args)
             if role != "admin":
@@ -343,12 +404,59 @@ class CustomAgents:
             )
         return person, definition, existing, channel
 
+    async def _check_built_in(
+        self, person: str, role: Role, tool_name: str, args: dict[str, Any]
+    ) -> Any:
+        """The rules for an agent that does one of the jobs that come with loop, if it is one."""
+        existing = await self.named(str(args.get("name", "")))
+        does = existing.built_in if existing else None
+        if does == EMAIL and existing.owner != person:
+            raise Refused("That name is taken. Choose another one.")
+        if does == PULL_REQUESTS and role != "admin":
+            raise Refused(await self._who_can("Only an admin can change this one.", "admin"))
+        if tool_name == "remove_agent":
+            if does == PULL_REQUESTS:
+                raise Refused(
+                    "It is set up in the server's settings, and ends when whoever runs the server "
+                    "takes LOOP_GITHUB_TOKEN and LOOP_GITHUB_REPOS out of them."
+                )
+            # Whoever has an inbox connected needs no role for its agent.
+            return (person, existing) if does else None
+        if not does and not args.get("watch_inbox"):
+            return None
+        definition = _valid(Definition, args)
+        if does == PULL_REQUESTS:
+            if set(definition.watch_repositories) != set(existing.watches) or definition.runs_as:
+                raise Refused(
+                    f"It watches {', '.join(existing.watches)}, with the access in the server's "
+                    "settings, and only its instructions can be changed here. For other "
+                    "repositories, save another agent."
+                )
+            return person, definition, existing, None
+        if not definition.watch_inbox:
+            raise Refused(f"{existing.name} is for new email. It needs watch_inbox.")
+        if existing and not does:
+            raise Refused(f"{existing.name} has another job. Choose another name.")
+        if definition.name in RESERVED:
+            raise Refused("That name is taken. Choose another one.")
+        if existing is None:
+            if own := await self._of_inbox(person):
+                raise Refused(f"They have one for their email already: {own.name}. Change that.")
+            if not await self._has_inbox(person):
+                raise Refused('They have no inbox connected. They can send "connect gmail".')
+        return person, definition, existing, None
+
     def _check_skill(self, name: str) -> None:
         there = self.skills.names() if self.skills else []
         if name not in there:
             raise Refused(f"No such skill: {name}. There are: {', '.join(there) or 'none'}.")
         if problem := self.skills.problem(name):
             raise Refused(f"The skill {name} cannot be used: {problem}")
+
+    async def person_of(self, run_id: UUID) -> str | None:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("select requested_by from runs where id = %s", (run_id,))
+            return (await cur.fetchone())["requested_by"]
 
     async def _asked_by(self, run_id: UUID) -> tuple[str, str | None]:
         # From the run itself, so that nothing in a message can claim to be someone else.
@@ -374,6 +482,87 @@ class CustomAgents:
             )
             return await cur.fetchone() is not None
 
+    async def _has_inbox(self, person: str) -> bool:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select 1 from sign_ins where person = %s and service = 'gmail' "
+                "union select 1 from mailboxes where coalesce(person, address) = %s",
+                (person, person),
+            )
+            return await cur.fetchone() is not None
+
+    async def _of_inbox(self, person: str) -> CustomAgent | None:
+        query = f"{_SELECT}{_NEWEST} and a.built_in = %s and a.owner = %s"
+        found = await self._find(query, (EMAIL, person))
+        return found[0] if found else None
+
+    async def for_inbox(self, person: str) -> CustomAgent | None:
+        """The agent for this person's email. Made on first use. None if they removed it.
+
+        Connecting the inbox again brings it back, with what they wanted from it.
+        """
+        if found := await self._of_inbox(person):
+            return found
+        async with self.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                """
+                select a.id, a.name, exists (
+                    select 1 from sign_ins s where s.person = a.owner and s.service = 'gmail'
+                      and s.connected_at > a.removed_at) as is_back
+                from custom_agents a where a.built_in = %s and a.owner = %s
+                order by a.removed_at desc limit 1
+                """,
+                (EMAIL, person),
+            )
+            before = await cur.fetchone()
+            if before and not before["is_back"]:
+                return None
+            own = re.sub(r"[^a-z0-9]+", "-", person.partition("@")[0].lower()).strip("-")
+            wanted = [before["name"]] if before else []
+            name = await _free_name(conn, [*wanted, "email", f"email-{own}"[:26].rstrip("-")])
+            if before:
+                await conn.execute(
+                    "update custom_agents set removed_at = null, name = %s where id = %s",
+                    (name, before["id"]),
+                )
+            else:
+                await _insert_built_in(conn, name, person, EMAIL)
+        return await self._of_inbox(person)
+
+    async def from_settings(self, repositories: Sequence[str]) -> CustomAgent | None:
+        """The agent for the repositories in the settings, or None without any. Made on first use,
+        and kept to what the settings say now."""
+        query = f"{_SELECT}{_NEWEST} and a.built_in = %s"
+        found = await self._find(query, (PULL_REQUESTS,))
+        if found and found[0].watches == list(repositories):
+            return found[0]
+        async with self.pool.connection() as conn, conn.transaction():
+            if not repositories:
+                await conn.execute(
+                    "update custom_agents set removed_at = now() "
+                    "where built_in = %s and removed_at is null",
+                    (PULL_REQUESTS,),
+                )
+                return None
+            cur = await conn.execute(
+                "select id, name, removed_at from custom_agents where built_in = %s",
+                (PULL_REQUESTS,),
+            )
+            before = await cur.fetchone()
+            if before is None:
+                name = await _free_name(conn, ["pull-requests"])
+                await _insert_built_in(conn, name, SETTINGS, PULL_REQUESTS, repositories)
+            else:
+                name = before["name"]
+                if before["removed_at"]:
+                    name = await _free_name(conn, [name, "pull-requests"])
+                await conn.execute(
+                    "update custom_agents set removed_at = null, name = %s, settings_watches = %s "
+                    "where id = %s",
+                    (name, list(repositories), before["id"]),
+                )
+        return (await self._find(query, (PULL_REQUESTS,)))[0]
+
     async def _count(self, owner: str) -> int:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
@@ -384,6 +573,9 @@ class CustomAgents:
 
     async def save(self, run_id: UUID, args: dict[str, Any]) -> CustomAgent:
         person, new, existing, channel = await self._check(run_id, "save_agent", args)
+        built_in = EMAIL if new.watch_inbox else existing and existing.built_in
+        # Those in the settings stay there, as they are read with the server's access.
+        watches = [] if built_in else new.watch_repositories
         next_at = next_time(new.cron, new.timezone, datetime.now(UTC)) if new.cron else None
         agent_id = existing.id if existing else uuid4()
         try:
@@ -397,14 +589,22 @@ class CustomAgents:
                     # If one of these is added again later, it starts with what is new then.
                     await conn.execute(
                         "delete from repositories where agent_id = %s and name <> all(%s)",
-                        (agent_id, new.watch_repositories),
+                        (agent_id, watches),
                     )
                 else:
                     await conn.execute(
                         "insert into custom_agents "
-                        "(id, name, owner, next_at, channel, runner_asked) "
-                        "values (%s, %s, %s, %s, %s, %s)",
-                        (agent_id, new.name, person, next_at, channel, new.runs_as is None),
+                        "(id, name, owner, next_at, channel, runner_asked, built_in) "
+                        "values (%s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            agent_id,
+                            new.name,
+                            person,
+                            next_at,
+                            channel,
+                            new.runs_as is None,
+                            built_in,
+                        ),
                     )
                 await conn.execute(
                     "insert into custom_agent_versions "
@@ -418,7 +618,7 @@ class CustomAgents:
                         new.cron,
                         new.timezone,
                         person,
-                        new.watch_repositories,
+                        watches,
                         sorted(set(new.skills)),
                         new.runs_as,
                     ),
@@ -510,6 +710,37 @@ class CustomAgents:
         return await cur.fetchone()
 
 
+async def _free_name(conn: AsyncConnection, wanted: list[str]) -> str:
+    """The first of these names that nobody has, or the last with a number."""
+    names = [*wanted, *(f"{wanted[-1]}-{number}" for number in range(2, 1000))]
+    cur = await conn.execute(
+        "select name from custom_agents where removed_at is null and name = any(%s)", (names,)
+    )
+    taken = {row["name"] for row in await cur.fetchall()}
+    return next(name for name in names if name not in taken)
+
+
+async def _insert_built_in(
+    conn: AsyncConnection,
+    name: str,
+    owner: str,
+    does: str,
+    settings_watches: Sequence[str] | None = None,
+) -> None:
+    """Without instructions of its own, as those for the job come with loop."""
+    agent_id = uuid4()
+    await conn.execute(
+        "insert into custom_agents (id, name, owner, built_in, settings_watches) "
+        "values (%s, %s, %s, %s, %s)",
+        (agent_id, name, owner, does, settings_watches and list(settings_watches)),
+    )
+    await conn.execute(
+        "insert into custom_agent_versions (id, agent_id, instructions, tools, timezone, saved_by) "
+        "values (%s, %s, '', '{}', 'UTC', %s)",
+        (uuid4(), agent_id, owner),
+    )
+
+
 def _valid[Model: BaseModel](kind: type[Model], args: dict[str, Any]) -> Model:
     try:
         return kind.model_validate(args)
@@ -542,18 +773,24 @@ def addressed(text: str) -> tuple[str, str] | None:
 
 def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
     @tool
-    async def list_agents() -> str:
-        """List the agents people here have made, with their schedules, tools and skills."""
-        return "\n\n".join(agent.describe() for agent in await agents.all()) or "There are none."
+    async def list_agents(runtime: ToolRuntime) -> str:
+        """List all agents here: what each is for, what starts it, its tools and its skills."""
+        person = await agents.person_of(current_run_id(runtime))
+        shown = [agent.describe() for agent in await agents.all() if agent.is_shown_to(person)]
+        return "\n\n".join([*shown, BACKGROUND])
 
     @tool
     async def show_agent(name: str, runtime: ToolRuntime) -> str:
         """Show everything about one agent, including its instructions."""
         agent = await agents.named(name)
-        if agent is None:
+        person = await agents.person_of(current_run_id(runtime))
+        if agent is None or not agent.is_shown_to(person):
             return "There is no agent with that name."
+        if agent.built_in and not agent.instructions:
+            return f"{agent.describe()}\n{NO_WISHES}"
         await agents.note_if_from_others(current_run_id(runtime), agent)
-        return f"{agent.describe()}\nInstructions:\n{agent.instructions}"
+        about = "Instructions, besides those that come with the job" if agent.built_in else None
+        return f"{agent.describe()}\n{about or 'Instructions'}:\n{agent.instructions}"
 
     @tool
     async def save_agent(
@@ -565,6 +802,7 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         cron: str | None = None,
         timezone: str = "UTC",
         watch_repositories: list[str] | None = None,
+        watch_inbox: bool = False,
         runs_as: str | None = None,
     ) -> str:
         """Add an agent, or replace all of an existing one. The person approves it first.
@@ -585,6 +823,10 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
                 ("owner/name") summarised in this Slack channel. How to do that is built in, so
                 instructions then only holds wishes that go beyond it, or is empty. Such an agent
                 gets no tools, no skills and no cron.
+            watch_inbox: True for the agent that drafts replies to this person's new email. It is
+                there once they connected their Gmail, so this is to change how it writes. The job
+                itself is built in, so instructions only holds what they want besides it, such as
+                "Keep it to three sentences", or is empty. It gets no tools, skills or cron.
             runs_as: Only with cron or watch_repositories: the email address of the person whose
                 access it uses when it runs by itself. Leave it out for the person who asks you now.
                 Anyone else has to agree first, again after each change. If you change an agent,
@@ -601,6 +843,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             args["skills"] = skills
         if watch_repositories:
             args["watch_repositories"] = watch_repositories
+        if watch_inbox:
+            args["watch_inbox"] = True
         if runs_as:
             args["runs_as"] = runs_as
         try:
@@ -608,7 +852,9 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         except Refused as error:
             return f"Not saved: {error}"
         use = (
-            "It posts here when a pull request opens."
+            "This counts from the next one on."
+            if saved.built_in
+            else "It posts here when a pull request opens."
             if saved.watches
             else "Everyone can just ask you, and you ask it. To talk to it directly, they begin a "
             f'message with "{saved.name}:".'

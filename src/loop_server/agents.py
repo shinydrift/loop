@@ -39,6 +39,12 @@ have not connected GitHub, or that access was refused, tell them to send you "co
 cannot connect it for them, and never ask anyone for a password, code or token."""
 
 
+GMAIL_INSTRUCTIONS = """
+
+Someone who sends you "connect gmail" gets an agent that drafts replies to their new email. You
+cannot connect it for them."""
+
+
 def build_agents(
     model: BaseChatModel,
     queue: RunQueue,
@@ -61,6 +67,8 @@ def build_agents(
         instructions += sandbox.INSTRUCTIONS
     if github:
         instructions += GITHUB_INSTRUCTIONS
+    if sign_ins and sign_ins.gmail:
+        instructions += GMAIL_INSTRUCTIONS
     if business:
         # Its many tools cost with every message, so only agents made for it get them.
         instructions += loom.INSTRUCTIONS.format(kinds=", ".join(business.kinds))
@@ -145,15 +153,21 @@ class CustomBuilder:
     async def build(self, key: str, person: str | None) -> Built:
         """The agent, with the access it has when it works for this person."""
         agent = await self.agents.of_run(key)
-        if agent.watches:
-            # It reads what strangers wrote, so it is the same as the built-in one: no tools.
-            wishes = custom.WISHES.format(job=agent.instructions) if agent.instructions else ""
-            saver = AsyncPostgresSaver(self.queue.pool)
-            instructions = pulls.INSTRUCTIONS + wishes
-            return Built(
-                build_agent(self.model, saver, self.queue, [], {}, instructions),
-                agent.is_own(person),
+        if agent.reads_strangers:
+            # Whatever the database says, only the tools that come with the job.
+            reads_email = agent.built_in == custom.EMAIL
+            job = email if reads_email else pulls
+            wishes = email.WISHES if reads_email else custom.WISHES
+            wishes = wishes.format(job=agent.instructions) if agent.instructions else ""
+            graph = build_agent(
+                self.model,
+                AsyncPostgresSaver(self.queue.pool),
+                self.queue,
+                email.email_tools(self.queue) if reads_email else [],
+                email.ACCESS if reads_email else {},
+                job.INSTRUCTIONS + wishes,
             )
+            return Built(graph, agent.is_own(person))
         # Only from the list for custom agents, whatever the database says.
         names = [name for name in agent.tools if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]
