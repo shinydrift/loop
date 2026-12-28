@@ -10,6 +10,9 @@ catalogs:
 
 engine:
   type: duckdb
+  # One question may hold this much, and is stopped with a message if it needs more. Two run at once,
+  # so together they stay within the 2 GB that compose.yaml gives Loom.
+  options: { max_scan: 400MB, memory_limit: 500MB }
 
 mcp:
   name: loom-retail

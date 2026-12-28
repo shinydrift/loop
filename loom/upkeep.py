@@ -5,9 +5,11 @@ python /upkeep.py now                      # once, right away
 python /upkeep.py list
 python /upkeep.py restore <part> [<copy>]  # with that Loom stopped; without a copy, the newest
 
-Loom writes a few files for each change and never alters or deletes one. Which of them count is in
-catalog.db. So a backup is a copy of catalog.db, and then of the files that are not in the backup
-yet. Loom can go on meanwhile, and one more day costs little space.
+Loom writes a few files for each change and never alters one. Which of them count is in catalog.db.
+So a backup is a copy of catalog.db, a list of the files at that time, and those of them that are
+not in the backup yet. Loom can go on meanwhile, and one more day costs little space.
+
+Only the tidying here deletes files, and never while a backup is being made.
 """
 
 import os
@@ -38,7 +40,8 @@ NAME = "%Y-%m-%dT%H-%M-%S"
 
 
 def tidy(ontology: str) -> bool:
-    command = [sys.executable, "-m", "loom.cli", "compact", ontology, "--expire", HISTORY, "--yes"]
+    command = [sys.executable, "-m", "loom.cli", "compact", ontology, "--yes"]
+    command += ["--expire", HISTORY, "--delete-unused"]
     # The result is said twice, and this is the half for programs.
     return subprocess.run(command, stdout=subprocess.DEVNULL).returncode == 0
 
@@ -54,14 +57,18 @@ def back_up(data: Path, folder: Path, days: int, now: datetime) -> Path:
         closing(sqlite3.connect(new)) as copy,
     ):
         source.backup(copy)
-    if shutil.disk_usage(files).free - (_size(data) - _size(files)) < ROOM:
+    if shutil.disk_usage(files).free - _size(data, _missing(data, files)) < ROOM:
         raise OSError("the disk is nearly full")
+    names = _files(data)
     _copy_missing(data, files)
     check(new, data, files)
+    _list(done).write_text("\n".join(map(str, names)))
     new.replace(done)
     for old in copies(folder)[:-1]:
         if datetime.strptime(old.stem, NAME).replace(tzinfo=UTC) < now - timedelta(days=days):
             old.unlink()
+            _list(old).unlink(missing_ok=True)
+    _drop_unneeded(folder)
     return done
 
 
@@ -100,29 +107,53 @@ def check(catalog: Path, data: Path, files: Path) -> None:
             raise ValueError(f"the backup lacks {path.name} of the table {table}")
 
 
-def _size(folder: Path) -> int:
+def _list(copy: Path) -> Path:
+    return copy.with_suffix(".files")
+
+
+def _drop_unneeded(folder: Path) -> None:
+    """Delete the files that no copy we still have was made with."""
+    lists = [_list(copy) for copy in copies(folder)]
+    if not all(path.exists() for path in lists):
+        # A copy from before there were lists. It is gone after some days.
+        return
+    needed = {name for path in lists for name in path.read_text().splitlines()}
+    for name in _files(folder / "files"):
+        if str(name) not in needed:
+            (folder / "files" / name).unlink()
+
+
+def _files(folder: Path) -> list[Path]:
+    names = [path.relative_to(folder) for path in folder.rglob("*") if path.is_file()]
+    return [n for n in names if not n.parts[0].startswith(CATALOG) and n.suffix != ".part"]
+
+
+def _size(folder: Path, names: list[Path]) -> int:
     size = 0
-    for path in folder.rglob("*"):
+    for name in names:
         # A change that does not go through takes its files with it.
         with suppress(FileNotFoundError):
-            size += path.stat().st_size
+            size += (folder / name).stat().st_size
     return size
 
 
+def _missing(source: Path, target: Path) -> list[Path]:
+    # One that was still being written last time is longer now.
+    return [
+        name
+        for name in _files(source)
+        if not (target / name).exists() or _size(source, [name]) != _size(target, [name])
+    ]
+
+
 def _copy_missing(source: Path, target: Path) -> None:
-    for path in source.rglob("*"):
-        name = path.relative_to(source)
-        if name.parts[0].startswith(CATALOG) or path.suffix == ".part" or not path.is_file():
-            continue
+    for name in _missing(source, target):
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
         try:
-            # One that was still being written last time is longer now.
-            if (there := target / name).exists() and there.stat().st_size == path.stat().st_size:
-                continue
-            there.parent.mkdir(parents=True, exist_ok=True)
-            _copy(path, there)
+            _copy(source / name, target / name)
         except FileNotFoundError:
             # As above.
-            if path.exists():
+            if (source / name).exists():
                 raise
 
 

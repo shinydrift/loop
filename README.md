@@ -462,9 +462,10 @@ and daily sales.
   channel, others still see the answers.
 - **Only the worker can reach Loom**, and Loom can reach neither the database nor the internet.
 - **Loom answers up to two questions at a time**, and further ones wait. Each holds what it searches
-  in memory, of which Loom has 2 GB. That was enough for 50 searches at once in 300,000 support
-  tickets. A table that is too large ends Loom, which then starts again. For more data, set
-  `LOOP_LOOM_MEMORY=4g` in `.env`, if the computer has it to spare.
+  in memory, up to 400 MB. One that needs more is stopped, and the agent is told to filter for an exact
+  value, such as a status. Without such a filter, a word can be searched in about 800,000 support
+  tickets. For more, raise `max_scan` in [`loom.yaml`](loom/loom.yaml), and `LOOP_LOOM_MEMORY` in
+  `.env` by at least twice as much.
 - What an agent reads goes to the model provider, and is kept in the database like the rest of the
   conversation.
 
@@ -748,17 +749,18 @@ part `loom-upkeep` looks after the [business data](#business-data) and [what age
 know](#what-an-agent-knows) once a day, at 10:00 UTC. It works while Loom goes on answering, and
 catches up if the computer was off or asleep. Its first time is right after the first start.
 
-- **It tidies the data.** What a table looked like is kept for 3 days, and who changed what is kept for
-  good.
+- **It tidies the data, and frees disk space.** What a table looked like is kept for 3 days, and who
+  changed what is kept for good. Files that nothing needs any more are deleted, once they are 3 days
+  old and a day after they were last needed.
 - **It backs the data up**, into the volume whose name ends in `loom-backups`, and keeps 7 days. Set
   `LOOP_LOOM_BACKUP_DAYS` in `.env` to keep more or fewer. **`0` turns backups off**, and it still
   tidies.
 - **That volume is on the same disk**, so it helps after a mistake, not after the disk breaks. For
   that, set `LOOP_LOOM_BACKUP_FOLDER` to the full path of a folder on another disk. On Linux, the user
   with the number 1002 has to be able to write there.
-- **Backups take about as much space again as the data itself**, as each day adds only what is new. Old
-  files are never deleted, from the data or from the backup. With less than 1 GB left on the disk, it
-  makes no backup and says so in its log.
+- **Backups take about as much space again as the data itself**, as each day adds only what is new. A
+  file is dropped with the last backup that needs it. With less than 1 GB left on the disk, it makes no
+  backup and says so in its log.
 - After a change to these settings, run `docker compose --profile loom up -d`.
 
 `docker compose ps` shows each Loom as "unhealthy" when it does not answer or cannot read its data, and

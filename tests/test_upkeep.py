@@ -136,3 +136,35 @@ def test_without_backups_it_only_tidies(upkeep, data, monkeypatch):
     assert tidied == ["ontology"]
     assert upkeep.last_done()
     assert not (upkeep.BACKUPS / "loom").exists()
+
+
+def test_drops_a_file_once_no_copy_needs_it(upkeep, data, tmp_path):
+    folder = tmp_path / "backups" / "loom"
+    kept = folder / "files" / "sales" / "orders"
+    upkeep.back_up(data, folder, 2, NOW)
+    change(data, "two")
+    # As the tidying does.
+    (data / "sales" / "orders" / "one.json").unlink()
+    upkeep.back_up(data, folder, 2, NOW + timedelta(days=1))
+    assert {path.name for path in kept.iterdir()} == {"one.json", "two.json"}
+    upkeep.restore(data, folder, "2026-12-28T12-00-00")
+    assert current(data) == "one"
+
+    upkeep.restore(data, folder, None)
+    (data / "sales" / "orders" / "one.json").unlink()
+    upkeep.back_up(data, folder, 2, NOW + timedelta(days=4))
+    assert {path.name for path in kept.iterdir()} == {"two.json"}
+    assert len(list(folder.glob("*.files"))) == 1
+    upkeep.restore(data, folder, None)
+    assert current(data) == "two"
+
+
+def test_drops_nothing_while_a_copy_has_no_list(upkeep, data, tmp_path):
+    folder = tmp_path / "backups" / "loom"
+    first = upkeep.back_up(data, folder, 2, NOW)
+    first.with_suffix(".files").unlink()
+    change(data, "two")
+    (data / "sales" / "orders" / "one.json").unlink()
+    upkeep.back_up(data, folder, 2, NOW + timedelta(days=1))
+    upkeep.restore(data, folder, first.stem)
+    assert current(data) == "one"
