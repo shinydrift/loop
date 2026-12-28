@@ -252,7 +252,7 @@ async def test_a_paused_agent_says_so_in_slack(queue, settings, agents, shared, 
     await sql(queue, "update runs set status = 'stopped', finished_at = now()")
     async with serving(make_worker(queue, settings, ScriptedModel(), shared)):
         await slack.event("UBOB", "<@UBOT> haiku: rain", "C1", ts="7.0")
-        await slack.said("C1")
+        await slack.said("C1", 2)  # The first is about the run that was stopped above.
     await sql(queue, "update custom_agents set paused_at = now()")
     before = await (await sql(queue, "select count(*) as n from runs")).fetchone()
     await slack.event("UBOB", "<@UBOT> more", "C1", ts="9.0", thread_ts="7.0")
