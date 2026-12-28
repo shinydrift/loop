@@ -291,7 +291,8 @@ class Watch:
                        max(ended.created_at) filter (where failed) as at
                 from ended left join begun using (run_id, call) group by 1, 2
             )
-            select tool, agent, runs, failed, typical, problem, at from counted where failed > 0 or typical >= {SLOW_TOOL_SECONDS}
+            select tool, agent, runs, failed, typical, problem, at from counted
+            where failed > 0 or typical >= {SLOW_TOOL_SECONDS}
             order by failed desc, typical desc nulls last limit {MAX_TOOLS}
             """,
             who,
