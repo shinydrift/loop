@@ -66,6 +66,15 @@ KNOWN_PRICES = {
 PLAN = "claude_plan"
 
 
+def web_address(value: str) -> str:
+    """One that Google sends people back to."""
+    parts = urlsplit(value)
+    local = parts.scheme == "http" and parts.hostname in LOCAL_HOSTS
+    if not parts.hostname or not (local or parts.scheme == "https"):
+        raise ValueError("Use an https:// address, or http://127.0.0.1 with a port.")
+    return value.rstrip("/")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LOOP_", env_file=".env", extra="ignore")
 
@@ -175,11 +184,7 @@ class Settings(BaseSettings):
     @field_validator("public_url")
     @classmethod
     def check_url(cls, value: str) -> str:
-        parts = urlsplit(value)
-        local = parts.scheme == "http" and parts.hostname in LOCAL_HOSTS
-        if not parts.hostname or not (local or parts.scheme == "https"):
-            raise ValueError("Use an https:// address, or http://127.0.0.1 with a port.")
-        return value.rstrip("/")
+        return web_address(value)
 
     @field_validator("encryption_key")
     @classmethod
@@ -297,6 +302,19 @@ class GmailClientSettings(BaseSettings):
 
     gmail_client_id: str = Field(min_length=1)
     gmail_client_secret: SecretStr = Field(min_length=1)
+
+
+class UiSettings(GmailClientSettings, Settings):
+    # Where browsers reach "loop-server ui". It has the host to itself, or a port of its own.
+    ui_url: str = "http://127.0.0.1:8001"
+
+    @field_validator("ui_url")
+    @classmethod
+    def check_ui_url(cls, value: str) -> str:
+        value = web_address(value)
+        if urlsplit(value).path:
+            raise ValueError("Leave out the path, as the application needs the whole address.")
+        return value
 
 
 class GmailSettings(GmailClientSettings, Settings):

@@ -1,11 +1,18 @@
-"""loop's pages: who gets in, what they see, and whether it is what happened."""
+"""loop's web application: who gets in, what they see, and whether it is what happened."""
 
+import base64
+import json
 import re
+import time
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qsl, quote_plus, urlsplit
 from uuid import uuid4
 
 import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from httpx import ASGITransport, AsyncClient
 from langchain_core.tools import tool
 from scripted import ScriptedModel
@@ -13,42 +20,102 @@ from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
 from test_asking import make_worker as with_agents
 from test_custom import sql
 from test_email import EMAIL, FakeMailbox, finish_with
+from test_gmail import CLIENT
 from test_guard import make_worker, waiting
 from test_slack import slack  # noqa: F401
 from test_worker import finish, serving
 
 from loop_server import leavers
-from loop_server.api import create_app
-from loop_server.config import ApiSettings
+from loop_server.check import problem_with
+from loop_server.config import UiSettings
 from loop_server.custom import CustomAgents
 from loop_server.db import log_event
 from loop_server.email import EmailWatcher
+from loop_server.google import GoogleIdentity
 from loop_server.guard import Access
 from loop_server.memory import DREAMER
 from loop_server.retention import delete_old
 from loop_server.roles import Roles
 from loop_server.traces import Clock, worked
+from loop_server.ui import create_ui
 from loop_server.visits import Visits
 
 ALICE, BOB = "alice@acme.test", "bob@acme.test"
-LIST = "/pages/conversations"
+LIST = "/conversations"
+URL = "http://127.0.0.1:8001"
+KNOWN = "insert into roles values (%s, 'builder', 'test') on conflict do nothing"
+
+
+class FakeGoogle:
+    """Signs in whoever `claims` says, once for each code."""
+
+    def __init__(self):
+        self.claims, self.forms = {}, []
+
+    def signs_in(self, email, **claims):
+        self.claims = {
+            "iss": "https://accounts.google.com",
+            "aud": "client",
+            "exp": time.time() + 3600,
+            "email": email,
+            "email_verified": True,
+            "hd": "acme.test",
+        } | claims
+
+    async def token(self, request):
+        self.forms.append(dict(await request.post()))
+        if self.forms[-1]["code"] != "good":
+            return web.json_response({"error": "invalid_grant"}, status=400)
+        body = base64.urlsafe_b64encode(json.dumps(self.claims).encode()).decode().rstrip("=")
+        return web.json_response({"id_token": f"x.{body}.x", "access_token": "a"})
 
 
 @pytest_asyncio.fixture
-async def browser(queue, database_url):
-    app = create_app(ApiSettings(database_url=database_url, api_key="k" * 16))
+async def google(monkeypatch):
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    fake = FakeGoogle()
+    app = web.Application()
+    app.router.add_post("/token", fake.token)
+    async with TestServer(app) as server:
+        fake.url = str(server.make_url("/token"))
+        yield fake
+
+
+@asynccontextmanager
+async def serving_ui(database_url, google, url=URL):
+    settings = UiSettings(database_url=database_url, ui_url=url, **CLIENT)
+    app = create_ui(settings, GoogleIdentity(settings, f"{url}/signed-in", google.url))
     async with (
         app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app), base_url="http://127.0.0.1:8000") as client,
+        AsyncClient(transport=ASGITransport(app), base_url=url) as client,
     ):
+        client.google = google
         yield client
 
 
-async def enter(browser, queue, person, timezone="UTC"):
+@pytest_asyncio.fixture
+async def browser(queue, database_url, google):
+    async with serving_ui(database_url, google) as client:
+        yield client
+
+
+async def begin(browser, then=""):
+    """What the browser sends Google when someone presses the button."""
+    page = await browser.get("/sign-in", params={"then": then})
+    assert page.status_code == 303
+    address = urlsplit(page.headers["location"])
+    assert address.hostname == "accounts.google.com"
+    return dict(parse_qsl(address.query))
+
+
+async def enter(browser, queue, person, then=""):
+    """Sign in as someone whom loop knows."""
+    await sql(queue, KNOWN, person)
     browser.cookies.clear()
-    path = await Visits(queue.pool).start_link(person, timezone)
-    link = path.partition("=")[2]
-    return await browser.post("/pages/open", data={"link": link})
+    browser.google.signs_in(person)
+    asked = await begin(browser, then)
+    return await browser.get("/signed-in", params={"code": "good", "state": asked["state"]})
 
 
 async def as_admin(browser, queue):
@@ -65,61 +132,138 @@ async def show(browser, shown, **query):
     return await browser.get(f"{LIST}/{shown.thread_id}", params=query)
 
 
-async def test_a_link_from_slack_lets_only_that_person_in_and_only_once(
-    queue,
-    slack,  # noqa: F811
-    browser,
-):
-    await slack.event("UBOB", "<@UBOT> dashboard", "C1", ts="5.0")
-    [text] = await slack.said("UBOB")
-    assert "/pages/open" not in str(slack.texts("C1"))
-    path = re.search(r"<http://127\.0\.0\.1:8000(/pages/open\?link=[^|]+)\|", text)[1]
-    # Looking at the link does not use it up, as programs do that too.
-    for _ in range(2):
-        page = await browser.get(path)
-        assert page.status_code == 200 and BOB in page.text
-    assert not browser.cookies and (await browser.get(LIST)).status_code == 401
-
-    link = {"link": path.partition("=")[2]}
-    entered = await browser.post("/pages/open", data=link)
+async def test_signing_in_with_google(queue, browser):
+    page = await browser.get(LIST)
+    assert page.status_code == 401 and 'href="/sign-in?then=%2Fconversations"' in page.text
+    await sql(queue, KNOWN, BOB)
+    browser.google.signs_in("Bob@acme.test")
+    asked = await begin(browser)
+    # Only who they are, and nothing that lasts.
+    assert asked["scope"] == "openid email" and "access_type" not in asked
+    assert asked["redirect_uri"] == f"{URL}/signed-in"
+    answer = {"code": "good", "state": asked["state"]}
+    entered = await browser.get("/signed-in", params=answer)
     assert (entered.status_code, entered.headers["location"]) == (303, LIST)
     kept = entered.headers["set-cookie"].lower()
     assert "httponly" in kept and "samesite=lax" in kept
+    [form] = browser.google.forms
+    assert len(form["code_verifier"]) > 42 and form["redirect_uri"] == asked["redirect_uri"]
     page = await browser.get(LIST)
     assert page.status_code == 200 and BOB in page.text
     assert "script" not in page.headers["content-security-policy"]
     assert page.headers["cache-control"] == "no-store"
-    assert (await browser.post("/pages/open", data=link)).status_code == 400
+    # The answer from Google works once.
+    assert (await browser.get("/signed-in", params=answer)).status_code == 400
 
-    secret = dict(browser.cookies)
-    assert (await browser.post("/pages/leave")).status_code == 200
-    assert (await browser.get(LIST, cookies=secret)).status_code == 401
+    secret = browser.cookies["loop_visit"]
+    assert "signed out" in (await browser.post("/sign-out")).text
+    browser.cookies.set("loop_visit", secret)
+    assert (await browser.get(LIST)).status_code == 401
 
 
-async def test_links_and_visits_end(queue, browser):
-    path = await Visits(queue.pool).start_link(BOB)
-    await sql(queue, "update page_links set expires_at = now()")
-    assert (await browser.get(path)).status_code == 400
+async def test_who_is_not_let_in(queue, browser):
+    await sql(queue, KNOWN, BOB)
+
+    async def attempt(code="good", state=None):
+        browser.cookies.clear()
+        asked = await begin(browser)
+        params = {"code": code, "state": state or asked["state"]}
+        page = await browser.get("/signed-in", params=params)
+        assert (await browser.get(LIST)).status_code == 401
+        return page.status_code, page.text
+
+    google = browser.google
+    google.signs_in(BOB)
+    # Someone else's link, which would sign this browser in as them.
+    assert (await attempt(state="another"))[0] == 400
+    assert (await attempt(code=""))[0] == 400
+    assert (await attempt(code="bad"))[0] == 403
+    # Google does not run the account, so it cannot tell who has the address now.
+    google.signs_in(BOB, hd=None)
+    assert "Google Workspace" in (await attempt())[1]
+    google.signs_in(BOB, email_verified=False)
+    assert (await attempt())[0] == 403
+    for wrong in ({"aud": "another"}, {"iss": "https://evil.test"}, {"exp": 1}):
+        google.signs_in(BOB, **wrong)
+        assert (await attempt())[0] == 502
+    google.signs_in("<b>stranger@acme.test")
+    assert (await attempt())[0] == 403
+    google.signs_in("stranger@gmail.com", hd=None)
+    status, text = await attempt()
+    assert status == 403 and "does not know stranger@gmail.com" in text
+    # Having asked for something is enough.
+    await queue.enqueue("hello", requested_by="stranger@gmail.com")
+    browser.cookies.clear()
+    asked = await begin(browser)
+    page = await browser.get("/signed-in", params={"code": "good", "state": asked["state"]})
+    assert page.status_code == 303
+
+
+async def test_signing_in_leads_back_to_the_page_but_never_to_another_site(queue, browser):
+    path = f"{LIST}/{uuid4()}?run=1&step=2"
+    page = await browser.get(path)
+    assert f"then={quote_plus(path)}" in page.text
+    assert (await enter(browser, queue, BOB, path)).headers["location"] == path
+    for odd in (
+        "https://evil.test",
+        "//evil.test",
+        "/conversations.evil.test",
+        "/sign-out",
+        "\u20ac",
+    ):
+        assert (await enter(browser, queue, BOB, odd)).headers["location"] == LIST
+    # Google sends people back to one address only, so signing in begins there.
+    page = await browser.get("http://localhost:8001/sign-in")
+    assert page.headers["location"].startswith(f"{URL}/sign-in")
+    assert (await browser.get("/")).headers["location"] == LIST
+    assert (await browser.get("/healthz")).json() == {"status": "ok"}
+
+
+async def test_visits_end_and_leavers_stay_out(queue, browser, slack):  # noqa: F811
     await enter(browser, queue, BOB)
-    await sql(queue, "update page_visits set expires_at = now()")
+    await sql(queue, "update visits set expires_at = now()")
     assert (await browser.get(LIST)).status_code == 401
     await enter(browser, queue, BOB)
+    await queue.enqueue("mine", requested_by=BOB)
     assert BOB in await leavers.people(queue.pool)
     await leavers.end_all(queue.pool, BOB)
     assert (await browser.get(LIST)).status_code == 401
+    # Their Google account still works, and does not help them.
+    browser.google.signs_in(BOB)
+    assert await Visits(queue.pool).begin(BOB) is None
+    # Back in Slack, they are let in again.
+    await slack.event("UBOB", "stop", "D1")
+    assert await Visits(queue.pool).begin(BOB)
 
 
-async def test_the_cookie_only_goes_over_https_on_a_real_server(queue, database_url):
+async def test_times_are_in_the_timezone_from_slack(queue, browser):
+    run = await queue.enqueue(
+        "From Bob (bob@acme.test, timezone Asia/Tokyo):\nhello", requested_by=BOB
+    )
+    await sql(queue, "update runs set created_at = '2025-03-01 20:00+00' where id = %s", run.id)
+    await enter(browser, queue, BOB)
+    page = (await browser.get(LIST)).text
+    assert "Times are in Asia/Tokyo" in page and "02 Mar 2025" in page
+
+
+async def test_the_cookies_only_go_over_https_on_a_real_server(queue, database_url, google):
     url = "https://loop.acme.test"
-    app = create_app(ApiSettings(database_url=database_url, api_key="k" * 16, public_url=url))
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app), base_url=url) as client,
-    ):
+    async with serving_ui(database_url, google, url) as client:
         entered = await enter(client, queue, BOB)
         kept = entered.headers["set-cookie"]
         assert kept.startswith("__Host-loop_visit=") and "Secure" in kept and "Path=/;" in kept
         assert (await client.get(LIST)).status_code == 200
+
+
+async def test_the_address_has_to_be_one_that_works(monkeypatch, database_url):
+    monkeypatch.setenv("LOOP_DATABASE_URL", database_url)
+    assert "LOOP_GMAIL_CLIENT_ID" in await problem_with("ui")
+    monkeypatch.setenv("LOOP_GMAIL_CLIENT_ID", "client")
+    monkeypatch.setenv("LOOP_GMAIL_CLIENT_SECRET", "secret")
+    assert await problem_with("ui") is None
+    for odd in ("http://loop.acme.test", "https://acme.test/loop"):
+        monkeypatch.setenv("LOOP_UI_URL", odd)
+        assert "LOOP_UI_URL" in await problem_with("ui")
 
 
 async def test_admins_see_everything_and_others_only_their_own(queue, settings, browser):
@@ -171,7 +315,7 @@ async def test_filters_and_older_pages(queue, browser, monkeypatch):
     async def titles(**query):
         page = await browser.get(LIST, params=query)
         assert page.status_code == 200
-        return re.findall(r'<a href="/pages/conversations/[^"]+">([^<]*)<', page.text), page.text
+        return re.findall(r'<a href="/conversations/[^"]+">([^<]*)<', page.text), page.text
 
     first, page = await titles()
     assert first == ["wants a yes", "message 2"]

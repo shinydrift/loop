@@ -1,7 +1,7 @@
-"""Who is looking at loop's pages.
+"""Who is looking at loop's web application.
 
-loop sends people a link in Slack, which knows who they are. It works once, and then their browser
-keeps a secret of its own. The database has only a hash of each.
+Google says who somebody is. Then their browser keeps a secret, of which the database has only a
+hash.
 """
 
 import hashlib
@@ -11,9 +11,20 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg_pool import AsyncConnectionPool
 
-LINK_MINUTES = 10
 VISIT_DAYS = 7
-OPEN_PATH = "/pages/open"
+
+# Whom loop knows: they have a role, or asked for something. Not whoever has a Google account.
+_KNOWN = """
+    select not exists (select 1 from leavers where person = %(person)s) and (
+        exists (select 1 from roles where person = %(person)s)
+        or exists (select 1 from runs where requested_by = %(person)s)) as known
+"""
+# Slack tells it with each message. See slack.py, which writes this line.
+_TIMEZONE = r"""
+    select substring(message from '^From [^\n]*, timezone ([^\s)]+)\):\n') as timezone from runs
+    where requested_by = %s and message ~ '^From [^\n]*, timezone [^\s)]+\):\n'
+    order by seq desc limit 1
+"""
 
 
 @dataclass(frozen=True)
@@ -27,44 +38,18 @@ class Visits:
     def __init__(self, pool: AsyncConnectionPool) -> None:
         self.pool = pool
 
-    async def start_link(self, person: str, timezone: str = "UTC") -> str:
-        """The path of the page that lets this person in."""
-        link = secrets.token_urlsafe(32)
-        async with self.pool.connection() as conn:
-            await conn.execute(
-                "insert into page_links values (%s, %s, %s, now() + make_interval(mins => %s)) "
-                "on conflict (person) do update set link_hash = excluded.link_hash, "
-                "timezone = excluded.timezone, expires_at = excluded.expires_at",
-                (person, _hash(link), timezone, LINK_MINUTES),
-            )
-        return f"{OPEN_PATH}?link={link}"
-
-    async def whose_link(self, link: str) -> str | None:
-        """The person whose link this is. It goes on working."""
-        async with self.pool.connection() as conn:
-            cur = await conn.execute(
-                "select person from page_links where link_hash = %s and expires_at > now()",
-                (_hash(link),),
-            )
-            row = await cur.fetchone()
-        return row["person"] if row else None
-
-    async def begin(self, link: str) -> str | None:
-        """Use up a link. Returns the secret for the browser, or None if the link does not work."""
+    async def begin(self, person: str) -> str | None:
+        """The secret for this person's browser, or None if loop does not know them."""
         secret = secrets.token_urlsafe(32)
         async with self.pool.connection() as conn, conn.transaction():
-            await conn.execute("delete from page_visits where expires_at < now()")
-            cur = await conn.execute(
-                "delete from page_links where link_hash = %s "
-                "returning person, timezone, expires_at > now() as works",
-                (_hash(link),),
-            )
-            row = await cur.fetchone()
-            if row is None or not row["works"]:
+            await conn.execute("delete from visits where expires_at < now()")
+            row = await (await conn.execute(_KNOWN, {"person": person})).fetchone()
+            if not row["known"]:
                 return None
+            row = await (await conn.execute(_TIMEZONE, (person,))).fetchone()
             await conn.execute(
-                "insert into page_visits values (%s, %s, %s, now() + make_interval(days => %s))",
-                (_hash(secret), row["person"], row["timezone"], VISIT_DAYS),
+                "insert into visits values (%s, %s, %s, now() + make_interval(days => %s))",
+                (_hash(secret), person, row["timezone"] if row else "UTC", VISIT_DAYS),
             )
         return secret
 
@@ -72,7 +57,7 @@ class Visits:
         """Read for each page, so that a role that was taken away counts at once."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select v.person, v.timezone, r.role from page_visits v "
+                "select v.person, v.timezone, r.role from visits v "
                 "left join roles r on r.person = v.person "
                 "where v.visit_hash = %s and v.expires_at > now()",
                 (_hash(secret),),
@@ -88,7 +73,7 @@ class Visits:
 
     async def end(self, secret: str) -> None:
         async with self.pool.connection() as conn:
-            await conn.execute("delete from page_visits where visit_hash = %s", (_hash(secret),))
+            await conn.execute("delete from visits where visit_hash = %s", (_hash(secret),))
 
 
 def _hash(secret: str) -> bytes:

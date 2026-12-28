@@ -70,8 +70,6 @@ from loop_server.signin import (
 from loop_server.slack_threads import SlackThreads, Unread, text_of
 from loop_server.suggestions import DAYS, Suggestion, decide, of_night
 from loop_server.tuning import LIMITS, Tuning, amount, dollars
-from loop_server.visits import LINK_MINUTES as PAGE_LINK_MINUTES
-from loop_server.visits import VISIT_DAYS, Visits
 from loop_server.wording import lines, value
 
 log = logging.getLogger(__name__)
@@ -181,14 +179,7 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     await use_emails(queue, client)
     connections = make_connections(queue.pool, settings, sign_ins)
     app = make_app(
-        queue,
-        client,
-        me["team_id"],
-        sign_ins,
-        settings.is_local,
-        me["user_id"],
-        connections,
-        settings.public_url,
+        queue, client, me["team_id"], sign_ins, settings.is_local, me["user_id"], connections
     )
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
@@ -480,7 +471,6 @@ def make_app(
     is_local: bool = False,
     my_id: str = "",
     connections: Connections | None = None,
-    public_url: str = "http://127.0.0.1:8000",
 ) -> AsyncApp:
     app = AsyncApp(client=client, request_verification_enabled=False)
     members = Members(client, team_id)
@@ -515,24 +505,6 @@ def make_app(
             "*limit day 20*, with run, day, person or strangers. *limits reset* undoes all."
         )
 
-    async def send_dashboard(user: dict[str, Any], person: str, place: dict[str, str]) -> None:
-        path = await Visits(queue.pool).start_link(person, user.get("tz") or "UTC")
-        where = " It only works in a browser on the computer that I run on." if is_local else ""
-        # Whoever opens the link sees what this person may see.
-        private = place if place["channel"].startswith("D") else {"channel": user["id"]}
-        await client.chat_postMessage(
-            **private,
-            text=f"<{public_url}{path}|Open the dashboard as {person}>. The link works once, for "
-            f"{PAGE_LINK_MINUTES} minutes, and your browser then stays signed in for {VISIT_DAYS} "
-            f"days. Do not share it.{where}",
-            unfurl_links=False,
-            unfurl_media=False,
-        )
-        if private is not place:
-            await client.chat_postMessage(
-                **place, text="I sent you a direct message with a link to the dashboard."
-            )
-
     async def receive(event: dict[str, Any]) -> None:
         channel, ts = event["channel"], event["ts"]
         # A message outside any thread begins one, in a DM as well.
@@ -549,6 +521,7 @@ def make_app(
             if person is None:
                 await client.chat_postMessage(**place, text=NO_EMAIL)
                 return
+            await leavers.is_back(queue.pool, person)
             text = await name_mentions(members, read_text(event))
             if not text:
                 return
@@ -563,9 +536,6 @@ def make_app(
                 await connecting.handle_connection(
                     asked[1].lower(), connection, person, user["id"], place, is_admin
                 )
-                return
-            if re.fullmatch(r"(open )?(the |my )?dashboard[ .!]*", text, re.I):
-                await send_dashboard(user, person, place)
                 return
             if tuned := TUNE.fullmatch(text):
                 if await custom.roles.of(person) == "admin":

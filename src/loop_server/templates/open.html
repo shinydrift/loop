@@ -1,7 +1,0 @@
-{% extends "base.html" %}
-{% block title %}Dashboard{% endblock %}
-{% block main %}
-<h1>Open the dashboard as {{ person }}?</h1>
-<p>If that is not you, close this page.</p>
-<form method="post" action="/pages/open"><input type="hidden" name="link" value="{{ link }}"><button class="main">Yes, I am {{ person }}</button></form>
-{% endblock %}

@@ -13,10 +13,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from loop_server.config import ApiSettings
-from loop_server.connect import connection_router, gmail_router
+from loop_server.connect import WithoutQuery, connection_router, gmail_router
 from loop_server.connections import make_connections
 from loop_server.db import IdempotencyConflict, NotPending, Run, RunQueue, open_pool
-from loop_server.pages import pages_router
 from loop_server.signin import make_sign_ins
 
 
@@ -72,17 +71,6 @@ class EventView(BaseModel):
     cost_usd: Decimal | None
 
 
-class WithoutQuery(logging.Filter):
-    """Keeps the one-time codes in the addresses of sign-in pages out of the log."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple):
-            record.args = tuple(
-                arg.partition("?")[0] if isinstance(arg, str) else arg for arg in record.args
-            )
-        return True
-
-
 def create_app(settings: ApiSettings) -> FastAPI:
     logging.getLogger("uvicorn.access").addFilter(WithoutQuery())
     pool = open_pool(settings.database_url)
@@ -124,8 +112,6 @@ def create_app(settings: ApiSettings) -> FastAPI:
         app.include_router(gmail_router(settings, sign_ins))
     if sign_ins:
         app.include_router(connection_router(make_connections(pool, settings, sign_ins)))
-
-    app.include_router(pages_router(pool, settings.public_url, settings.keep_days))
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:

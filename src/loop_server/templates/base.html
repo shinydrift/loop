@@ -36,9 +36,9 @@ button.plain { padding: 0; border: 0; background: none; color: var(--accent); fo
 {% if visitor %}
 <div class="side">
 <b>loop</b>
-<nav aria-label="Main"><a href="/pages/conversations">Conversations</a></nav>
-<div class="soft">{{ visitor.person }}{% if visitor.is_admin %}, admin{% endif %}
-<form method="post" action="/pages/leave"><button class="plain">Sign out</button></form></div>
+<nav aria-label="Main"><a href="/conversations">Conversations</a></nav>
+<div class="soft">{{ visitor.person }}{% if visitor.is_admin %}, admin{% endif %}<br>Times are in {{ visitor.timezone }}
+<form method="post" action="/sign-out"><button class="plain">Sign out</button></form></div>
 </div>
 {% endif %}
 <main>

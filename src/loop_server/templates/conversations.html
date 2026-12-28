@@ -21,7 +21,7 @@ td.soft { padding: 16px 12px }
 {% block main %}
 <h1>Conversations</h1>
 <div class="row">
-<form class="row" action="/pages/conversations">
+<form class="row" action="/conversations">
 {% if show != "all" %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
 <label for="agent" class="soft">Agent</label>
 <select id="agent" name="agent"><option value="">All agents</option>
@@ -34,7 +34,7 @@ td.soft { padding: 16px 12px }
 <thead><tr><th scope="col">Conversation</th><th scope="col">Agent</th><th scope="col">For</th><th scope="col">Outcome</th><th scope="col" class="number">Time</th><th scope="col" class="number">Spent</th><th scope="col" class="number">Last</th></tr></thead>
 <tbody>
 {% for turn in turns %}
-<tr><td class="name"><a href="/pages/conversations/{{ turn.thread_id }}">{{ turn.title }}</a><div class="soft"><span class="brief"><span class="outcome {{ turn.outcome }}">{{ turn.outcome }}</span>, {{ turn.agent }}{% if turn.person and turn.person != visitor.person %} for {{ turn.person }}{% endif %}, {{ turn.at | when(visitor) }}. </span>{{ turn.began }}</div></td><td>{{ turn.agent }}</td><td>{{ turn.person or "The team" }}</td><td><span class="outcome {{ turn.outcome }}">{{ turn.outcome }}</span></td><td class="number">{{ turn.seconds | took if turn.seconds else "" }}</td><td class="number">{{ turn.cost | dollars }}</td><td class="number">{{ turn.at | when(visitor) }}</td></tr>
+<tr><td class="name"><a href="/conversations/{{ turn.thread_id }}">{{ turn.title }}</a><div class="soft"><span class="brief"><span class="outcome {{ turn.outcome }}">{{ turn.outcome }}</span>, {{ turn.agent }}{% if turn.person and turn.person != visitor.person %} for {{ turn.person }}{% endif %}, {{ turn.at | when(visitor) }}. </span>{{ turn.began }}</div></td><td>{{ turn.agent }}</td><td>{{ turn.person or "The team" }}</td><td><span class="outcome {{ turn.outcome }}">{{ turn.outcome }}</span></td><td class="number">{{ turn.seconds | took if turn.seconds else "" }}</td><td class="number">{{ turn.cost | dollars }}</td><td class="number">{{ turn.at | when(visitor) }}</td></tr>
 {% else %}
 <tr><td class="soft" colspan="7">No conversations fit this.</td></tr>
 {% endfor %}

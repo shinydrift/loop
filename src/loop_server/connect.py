@@ -28,6 +28,18 @@ HEADERS = {
     "form-action 'self'; frame-ancestors 'none'",
 }
 
+
+class WithoutQuery(logging.Filter):
+    """Keeps the one-time codes in the addresses of sign-in pages out of the log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                arg.partition("?")[0] if isinstance(arg, str) else arg for arg in record.args
+            )
+        return True
+
+
 AGAIN = 'Say "connect gmail" to loop in Slack to get a new link.'
 
 

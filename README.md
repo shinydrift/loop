@@ -186,7 +186,6 @@ It connects out to Slack, so it needs no public address. Then:
 - **The eyes on your message** mean that loop is working on it. They go away with the answer. If that
   takes longer than a minute, it says so once in the thread.
 - **Say "new conversation"** in a thread to start afresh there. See [Long conversations](#long-conversations).
-- **Say "dashboard"** to see what loop did, step by step. See [The dashboard](#the-dashboard).
 - **Ask for something later or regularly**, such as "every weekday at 9, summarise this". The
   answer arrives in the same thread. Repeating work runs at most once an hour. In a direct message,
   loop can list and cancel what you booked in any of your direct messages with it.
@@ -218,23 +217,40 @@ Rules for a team:
 A turn of repeating work is skipped while the one before is unfinished. Turns missed while the
 server was down run once. A crash at the wrong moment can post an answer twice, but not lose it.
 
-## The dashboard
+## The web application
 
-Say "dashboard" to loop in Slack. It sends you a link, always as a direct message, that opens a page
-with your conversations: what was asked and answered, and each step in between, with how long it took
-and what it cost. Pick a step to see what went into it and what came back.
+A part of its own shows conversations in the browser: what was asked and answered, and each step in
+between, with how long it took and what it cost. Pick a step to see what went into it and what came
+back. People sign in with Google, and need no Slack for it.
+
+To set it up:
+
+1. It uses the OAuth client from [Email drafts](#email-drafts), so `LOOP_GMAIL_CLIENT_ID` and
+   `LOOP_GMAIL_CLIENT_SECRET` have to be set. It asks Google only who somebody is, never for their email.
+2. If the client is of the type "Web application", add this address to its authorized redirect URIs. A
+   "Desktop app" client needs nothing:
+
+   ```
+   http://127.0.0.1:8001/signed-in
+   ```
+3. Run `docker compose --profile ui up --build`, next to the profiles that you use already, and open
+   [http://127.0.0.1:8001](http://127.0.0.1:8001).
 
 - **Admins see everything**: every conversation, of loop and of all agents, and every email draft.
   Everyone else sees only what was done for them, also in a thread that others wrote in. Losing the
   role counts at once.
+- **Only people whom loop knows get in**: they asked for something before, or have a role. They sign in
+  with the address that they have in Slack. It has to be a Gmail address, or one in a Google
+  Workspace, as Google cannot tell who has any other address now. Whoever leaves Slack is out within
+  an hour.
 - **Times are times of work.** Waiting for a person's yes is shown, but not counted.
-- **The link works once and for 10 minutes.** The browser then stays signed in for 7 days, or until
-  you sign out.
+- A browser stays signed in for 7 days, or until you sign out.
 - What loop does for its own upkeep, such as [dreaming](#dreaming) and looking for notes, is not
   shown, not even to admins.
 - What [`LOOP_KEEP_DAYS`](#guardrails) deletes is gone there too.
-- The pages come from `loop-server api` at `LOOP_PUBLIC_URL`. At `http://127.0.0.1:8000` they open
-  only on the computer that loop runs on, so teammates need an https address.
+- **Other computers cannot open `127.0.0.1`.** For teammates or a phone, give the application a public
+  https address of its own, set it as `LOOP_UI_URL`, and add it with `/signed-in` to a "Web
+  application" client.
 
 The pages only show things. To change an agent, ask loop.
 
@@ -1072,6 +1088,7 @@ settings are environment variables.
 |---|---|
 | `loop-server migrate` | A one-off job before each release |
 | `loop-server api --host 0.0.0.0` | A web service on port 8000, health check `/healthz` |
+| `loop-server ui --host 0.0.0.0` | A web service on port 8001, health check `/healthz` |
 | `loop-server worker` | A background service, one or more copies |
 | `loop-server slack` | A background service, one copy |
 | `loop-server email` | A background service, one copy |
