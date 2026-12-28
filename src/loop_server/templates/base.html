@@ -17,7 +17,8 @@ p { margin: 0 }
 .page { display: flex; flex-wrap: wrap; align-content: flex-start; min-height: 100vh }
 .side { flex: 1 0 200px; padding: 20px 16px; display: flex; flex-direction: column; gap: 16px }
 .side b { font-size: 20px; padding: 0 12px }
-.side a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 6px; background: #dfe7f1; color: var(--ink); font-weight: 600; text-decoration: none }
+.side a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 6px; color: var(--ink); font-weight: 500; text-decoration: none }
+.side a:hover { background: #e9eef5 } .side a[aria-current] { background: #dfe7f1; font-weight: 600 }
 .side div { padding: 0 12px; overflow-wrap: anywhere }
 main { flex: 999 1 560px; min-width: 0; padding: 24px clamp(16px, 2.4vw, 32px) 40px; display: flex; flex-direction: column; gap: 20px }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; min-width: 0 }
@@ -36,7 +37,9 @@ button.plain { padding: 0; border: 0; background: none; color: var(--accent); fo
 {% if visitor %}
 <div class="side">
 <b>loop</b>
-<nav aria-label="Main"><a href="/conversations">Conversations</a></nav>
+<nav aria-label="Main">
+{% for text, path in (("Health", "/health"), ("Conversations", "/conversations")) %}<a href="{{ path }}"{% if path == section %} aria-current="page"{% endif %}>{{ text }}</a>
+{% endfor %}</nav>
 <div class="soft">{{ visitor.person }}{% if visitor.is_admin %}, admin{% endif %}<br>Times are in {{ visitor.timezone }}
 <form method="post" action="/sign-out"><button class="plain">Sign out</button></form></div>
 </div>

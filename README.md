@@ -219,9 +219,15 @@ server was down run once. A crash at the wrong moment can post an answer twice, 
 
 ## The web application
 
-A part of its own shows conversations in the browser: what was asked and answered, and each step in
-between, with how long it took and what it cost. Pick a step to see what went into it and what came
-back. People sign in with Google, and need no Slack for it.
+A part of its own shows in the browser what loop and its agents did. People sign in with Google, and
+need no Slack for it.
+
+- **Health**: what needs a look now, how many runs there were and how many failed, what was spent each
+  day, how long each agent takes, and which tools fail or are slow. An agent needs a look when it has
+  not succeeded since it last failed. So do runs that no worker takes, spending near the daily limit, and
+  whatever waits for a yes.
+- **Conversations**: what was asked and answered, and each step in between, with how long it took and
+  what it cost. Pick a step to see what went into it and what came back.
 
 To set it up:
 
@@ -236,9 +242,9 @@ To set it up:
 3. Run `docker compose --profile ui up --build`, next to the profiles that you use already, and open
    [http://127.0.0.1:8001](http://127.0.0.1:8001).
 
-- **Admins see everything**: every conversation, of loop and of all agents, and every email draft.
-  Everyone else sees only what was done for them, also in a thread that others wrote in. Losing the
-  role counts at once.
+- **Admins see everything**: all numbers, every conversation, of loop and of all agents, and every
+  email draft. Everyone else sees only what was done for them, also in a thread that others wrote in.
+  Losing the role counts at once.
 - **Only people whom loop knows get in**: they asked for something before, or have a role. They sign in
   with the address that they have in Slack. It has to be a Gmail address, or one in a Google
   Workspace, as Google cannot tell who has any other address now. Whoever leaves Slack is out within
@@ -246,7 +252,10 @@ To set it up:
 - **Times are times of work.** Waiting for a person's yes is shown, but not counted.
 - A browser stays signed in for 7 days, or until you sign out.
 - What loop does for its own upkeep, such as [dreaming](#dreaming) and looking for notes, is not
-  shown, not even to admins.
+  among the conversations, not even for admins. They see its numbers as one line, as it counts towards
+  the daily limit.
+- **The days on the health page begin at midnight UTC**, as those of the daily limit do. All other
+  times are in the person's own timezone.
 - What [`LOOP_KEEP_DAYS`](#guardrails) deletes is gone there too.
 - **Other computers cannot open `127.0.0.1`.** For teammates or a phone, give the application a public
   https address of its own, set it as `LOOP_UI_URL`, and add it with `/signed-in` to a "Web

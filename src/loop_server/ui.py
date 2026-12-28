@@ -23,11 +23,13 @@ from loop_server.config import LOCAL_HOSTS, UiSettings
 from loop_server.connect import HEADERS, WithoutQuery
 from loop_server.db import open_pool
 from loop_server.google import GoogleIdentity, GoogleRefused
+from loop_server.health import ITS_UPKEEP, RANGES, Watch
 from loop_server.traces import SHOWS, Traces
 from loop_server.visits import VISIT_DAYS, Visitor, Visits
 
 log = logging.getLogger(__name__)
 
+HOME = "/health"
 LIST_PATH = "/conversations"
 # Where Google sends people back to.
 RETURN_PATH = "/signed-in"
@@ -40,7 +42,7 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
     pool = open_pool(settings.database_url)
     ui_url = settings.ui_url
     google = google or GoogleIdentity(settings, ui_url + RETURN_PATH)
-    visits, traces = Visits(pool), Traces(pool)
+    visits, traces, watch = Visits(pool), Traces(pool), Watch(pool, settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -66,7 +68,8 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
     kept = {"secure": secure, "httponly": True, "samesite": "lax"}
 
     def page(name: str, status: int = 200, visitor: Visitor | None = None, **values: Any):
-        text = templates.get_template(name).render(visitor=visitor, **values)
+        section = HOME if name == "health.html" else LIST_PATH
+        text = templates.get_template(name).render(visitor=visitor, section=section, **values)
         return HTMLResponse(text, status, HEADERS)
 
     def say(title: str, text: str, status: int, visitor: Visitor | None = None) -> Response:
@@ -92,7 +95,7 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
 
     @app.get("/")
     async def start() -> Response:
-        return RedirectResponse(LIST_PATH, 303, HEADERS)
+        return RedirectResponse(HOME, 303, HEADERS)
 
     @app.get("/sign-in")
     async def sign_in(request: Request, then: str = "") -> Response:
@@ -149,6 +152,27 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
         response = ask_in("You are signed out.", 200)
         response.delete_cookie(visit_cookie, **kept)
         return response
+
+    @app.get(HOME)
+    async def health_page(request: Request, days: str = "7", agent: str = "") -> Response:
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        chosen = next((one for one in RANGES if str(one) == days), 7)
+        try:
+            found = await watch.look(visitor, chosen, agent or None)
+        except QueryCanceled:
+            return say("This took too long", "Try it with fewer days.", 503, visitor)
+        names = await traces.agents(visitor)
+        return page(
+            "health.html",
+            visitor=visitor,
+            health=found,
+            ranges=RANGES,
+            days=chosen,
+            agents=[*names, ITS_UPKEEP] if visitor.is_admin else names,
+            agent=agent,
+        )
 
     @app.get(LIST_PATH)
     async def conversations(
@@ -221,8 +245,9 @@ def create_ui(settings: UiSettings, google: GoogleIdentity | None = None) -> Fas
 
 def _own_path(path: str) -> str:
     """Where to go after signing in. Never to another site."""
-    is_own = path.startswith((f"{LIST_PATH}/", f"{LIST_PATH}?")) and len(path) < 1_000
-    return path if is_own else LIST_PATH
+    begins = f"{LIST_PATH}/", f"{LIST_PATH}?", f"{HOME}?"
+    is_own = path == LIST_PATH or path.startswith(begins) and len(path) < 1_000
+    return path if is_own else HOME
 
 
 def _uuid(text: str) -> UUID | None:
