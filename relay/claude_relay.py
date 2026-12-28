@@ -52,11 +52,12 @@ NO_SETTINGS = "--setting-sources="
 
 
 class Problem(Exception):
-    """Why there is no answer. The status tells loop whether to try again."""
+    """Why there is no answer. The status tells loop whether to try again, and until says when."""
 
-    def __init__(self, status, text):
+    def __init__(self, status, text, until=None):
         super().__init__(text)
         self.status = status
+        self.until = until
 
 
 REFUSED, LIMIT, PASSING, TOO_LONG = 422, 429, 503, 504
@@ -103,7 +104,7 @@ class Claude:
         """One answer: text, or tools that loop should run."""
         if time.time() < self.paused_until:
             when = time.strftime("%H:%M UTC", time.gmtime(self.paused_until))
-            raise Problem(LIMIT, f"The Claude plan is used up until {when}.")
+            raise Problem(LIMIT, f"The Claude plan is used up until {when}.", self.paused_until)
         self.check_plan()
         with tempfile.TemporaryDirectory(dir=self.folder) as folder:
             return self._read(self._run(question, Path(folder)))
@@ -172,7 +173,7 @@ class Claude:
         if result.get("is_error") and result.get("subtype") != "error_max_turns":
             text = result.get("result") or "Claude Code could not answer."
             if limit.get("status") == "rejected" and limit.get("resetsAt"):
-                raise Problem(LIMIT, text)
+                raise Problem(LIMIT, text, limit["resetsAt"])
             status = result.get("api_error_status")
             passing = status in (408, 429) or (status or 0) >= 500
             raise Problem(PASSING if passing else REFUSED, text)
@@ -246,7 +247,7 @@ def make_server(claude, key, host, port):
                 body = work()
             except Problem as problem:
                 status, wrong = problem.status, str(problem)
-                body = {"error": wrong}
+                body = {"error": wrong, "until": problem.until}
             except Exception as error:
                 status, wrong = 500, f"{type(error).__name__}: {error}"
                 body = {"error": "The relay failed. Its log shows why."}

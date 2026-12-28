@@ -432,7 +432,7 @@ class RunQueue:
         )
 
     async def put_off(self, run: Run, error: str, until: datetime) -> bool:
-        """Leave the run for when a daily limit starts over, without using up an attempt."""
+        """Leave the run for when a limit starts over, without using up an attempt."""
         return await self._give_up_lease(
             run,
             "status = 'queued', attempt = attempt - 1, error = %s, available_at = %s",
@@ -443,7 +443,7 @@ class RunQueue:
         )
 
     async def days_put_off(self, run_id: UUID) -> int:
-        """On how many days before today a daily limit stopped this run."""
+        """On how many days before today a limit stopped this run."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "select count(distinct date_trunc('day', created_at, 'UTC')) as days "
