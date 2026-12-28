@@ -242,6 +242,13 @@ _SHARE = """case when r.agent = 'email' or exists (select 1 from emails m where 
              then 'outside' else r.requested_by end"""
 
 
+# Whether the run of an action (a) was started by an email or a pull request.
+FROM_STRANGERS = """(exists (select 1 from emails m where m.run_id = a.run_id)
+                     or exists (select 1 from pull_requests p where p.run_id = a.run_id))"""
+# So long such a run waits for a person's answer.
+STRANGERS_HOURS = 4
+
+
 # Workers that look at the same moment pass over what another one is taking. So each looks at a few.
 CONSIDERED = 50
 
@@ -795,12 +802,19 @@ class RunQueue:
             return await cur.fetchall()
 
     async def expire_actions(self, hours: float) -> int:
-        """Take silence for a no, so that a conversation does not wait forever."""
+        """Take silence for a no, so that a conversation does not wait forever.
+
+        Sooner where an email or a pull request started the run, as its draft or summary waits.
+        """
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select id, run_id from actions where status = 'pending' "
-                "and created_at < now() - make_interval(secs => %s)",
-                (hours * 3600,),
+                f"""
+                select a.id, a.run_id from actions a where a.status = 'pending'
+                  and a.created_at < now() - make_interval(secs => case
+                      when {FROM_STRANGERS} then least(%(most)s, %(strangers)s)
+                      else %(most)s end * 3600)
+                """,
+                {"most": hours, "strangers": STRANGERS_HOURS},
             )
             old = await cur.fetchall()
         expired = 0
@@ -811,6 +825,13 @@ class RunQueue:
             except NotPending:
                 pass  # Someone answered just now, or the run was stopped.
         return expired
+
+    async def expire(self, run_id: UUID, action_id: UUID) -> None:
+        """Go on without an answer, as there is nobody to ask."""
+        try:
+            await self._answer(run_id, action_id, "expired")
+        except NotPending:
+            pass
 
     async def agent_of(self, thread_id: UUID) -> str | None:
         """The agent that a conversation began with. None if there is no such conversation."""

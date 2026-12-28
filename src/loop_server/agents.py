@@ -30,7 +30,7 @@ from loop_server.admin import Admin, Rules
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.connection_admin import ConnectionAdmin
 from loop_server.connections import Connections
-from loop_server.custom import CustomAgents
+from loop_server.custom import CustomAgent, CustomAgents
 from loop_server.db import RunQueue
 from loop_server.documents import Documents
 from loop_server.guard import Access, connection_of
@@ -142,6 +142,17 @@ class Built:
     knows: str = ""
 
 
+def _instructions(agent: CustomAgent) -> str:
+    if not agent.reads_strangers:
+        return custom.INSTRUCTIONS.format(name=agent.name, job=agent.instructions)
+    job, wishes = (
+        (email.INSTRUCTIONS, email.WISHES)
+        if agent.built_in == custom.EMAIL
+        else (pulls.INSTRUCTIONS, custom.WISHES)
+    )
+    return job + (wishes.format(job=agent.instructions) if agent.instructions else "")
+
+
 class CustomBuilder:
     """Builds the agents that people made, from what the database says about them."""
 
@@ -183,35 +194,16 @@ class CustomBuilder:
     async def build(self, key: str, person: str | None) -> Built:
         """The agent, with the access it has when it works for this person."""
         agent = await self.agents.of_run(key)
-        if agent.reads_strangers:
-            # Whatever the database says, only the tools that come with the job.
-            reads_email = agent.built_in == custom.EMAIL
-            job = email if reads_email else pulls
-            wishes = email.WISHES if reads_email else custom.WISHES
-            wishes = wishes.format(job=agent.instructions) if agent.instructions else ""
-            tools = email.email_tools(self.queue) if reads_email else []
-            access = email.ACCESS if reads_email else {}
-            instructions, knows = job.INSTRUCTIONS + wishes, ""
-            if self.shared and agent.skills:
-                now = await self.shared.current()
-                instructions += skills.INSTRUCTIONS + skills.STRANGERS
-                tools = [*tools, skills.open_tool(skills.has(now, agent.skills))]
-                # A skill can have files, which become a part of the agent's saved state.
-                access = {**access, "open_skill": Access.ALLOW, **FILE_ACCESS}
-                knows = now.as_text(agent.skills)
-            graph = build_agent(
-                self.model,
-                AsyncPostgresSaver(self.queue.pool),
-                self.queue,
-                tools,
-                access,
-                instructions,
-            )
-            return Built(graph, agent.is_own(person), knows)
         # Only from the list for custom agents, whatever the database says.
-        names = [name for name in agent.tools if name in custom.TOOLS]
+        chosen = agent.tools
+        if agent.is_from_settings and await self.agents.roles.of(agent.saved_by) != "admin":
+            # It works on when they leave the team, but not with their access.
+            chosen = []
+        names = [name for name in chosen if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]
-        instructions = custom.INSTRUCTIONS.format(name=agent.name, job=agent.instructions)
+        instructions = _instructions(agent)
+        if agent.reads_strangers and chosen:
+            instructions += custom.STRANGERS_TOOLS
         if self.tools["documents"] and "documents" in names:
             instructions += documents.INSTRUCTIONS
         if self.tools["loom_changes"] and "loom_changes" in names:
@@ -239,21 +231,31 @@ class CustomBuilder:
             trusted = await self.agents.trusted_with(key, person, max(others, default=None))
         if now:
             instructions += skills.INSTRUCTIONS
+            if agent.reads_strangers:
+                instructions += skills.STRANGERS
             tools.append(skills.open_tool(skills.has(now, agent.skills)))
             knows += now.as_text(agent.skills)
         allowed = {tool.name: custom.access(tool.name, is_own, trusted) for tool in tools}
-        connected = await self.connected.tools_for(agent.tools) if self.connected else []
+        connected = await self.connected.tools_for(chosen) if self.connected else []
         if connected:
             instructions += connections.INSTRUCTIONS
         for tool, usual in connected:
             tools.append(tool)
             allowed[tool.name] = usual if is_own or tool.name in trusted else Access.ASK
+        if tools or not agent.reads_strangers:
+            # Long answers of tools, and what comes with a skill, are kept as files.
+            allowed |= FILE_ACCESS
+        if agent.built_in == custom.EMAIL:
+            tools += email.email_tools(self.queue)
+            allowed |= email.ACCESS
+            # Its drafts are for them alone, so they can go by their notes in any case.
+            is_own = agent.is_own(person)
         graph = build_agent(
             self.model,
             AsyncPostgresSaver(self.queue.pool),
             self.queue,
             tools,
-            {**FILE_ACCESS, **allowed},
+            allowed,
             instructions,
             refusal=self.changes and self.changes.refusal,
             preview=self._preview,

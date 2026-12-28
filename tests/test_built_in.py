@@ -63,7 +63,7 @@ async def test_the_owner_changes_how_drafts_are_written(queue, settings, agents,
 @pytest.mark.parametrize(
     "change",
     [
-        {"tools": ["remember"]},
+        {"tools": ["shell"]},
         {"skills": ["x"]},
         {"cron": "0 9 * * *"},
         {"watch_repositories": ["acme/shop"]},

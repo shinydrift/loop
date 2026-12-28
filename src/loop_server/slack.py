@@ -39,8 +39,16 @@ from loop_server.custom import (
     CustomAgent,
     CustomAgents,
     addressed,
+    warning,
 )
-from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
+from loop_server.db import (
+    FROM_STRANGERS,
+    STRANGERS_HOURS,
+    IdempotencyConflict,
+    NotPending,
+    RunQueue,
+    log_event,
+)
 from loop_server.guard import connection_of
 from loop_server.manage import what_changes
 from loop_server.oauth import Failed
@@ -58,7 +66,7 @@ from loop_server.signin import (
     make_sign_ins,
 )
 from loop_server.slack_threads import SlackThreads, Unread, text_of
-from loop_server.wording import lines
+from loop_server.wording import lines, value
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +105,8 @@ QUESTIONS = {
     "save_agent": "shall I save this agent?",
     "remove_agent": "shall I remove this agent?",
     "change_agent": "shall I make this change?",
+    "offer_email_change": "shall I suggest this to them?",
+    "answer_email_offer": "is this right?",
     "save_skill": "shall I save this skill, for every agent that has it?",
     "remove_skill": "shall I remove this skill?",
     "change_loop": "shall I save this, for everyone who talks to me?",
@@ -818,12 +828,14 @@ class Delivery:
             try:
                 while (
                     await self.announce_action()
+                    or await self.ask_in_private()
                     or await self.deliver_run()
                     or await self.post_scheduled()
                     or await self.post_pull_request()
                     or await self.tell_trouble()
                     or await self.tell_changed_tool()
                     or await self.ask_runner()
+                    or await self.tell_offer()
                     or await self.tell_limit()
                     or await self.tell_slow()
                 ):
@@ -855,6 +867,53 @@ class Delivery:
         )
         return action is not None
 
+    async def ask_in_private(self) -> bool:
+        """Ask the person whose access it is, when an email or a pull request started the run."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                f"""
+                select a.id, a.run_id, a.tool, a.args, a.preview, r.requested_by, r.agent,
+                       g.name, e.sender, e.subject, p.repository, p.number, p.title
+                from actions a join runs r on r.id = a.run_id
+                               left join emails e on e.run_id = r.id
+                               left join pull_requests p on p.run_id = r.id
+                               left join custom_agent_versions v on r.agent = 'custom:' || v.id
+                               left join custom_agents g on g.id = v.agent_id
+                where a.status = 'pending' and a.announced_at is null and {FROM_STRANGERS}
+                  and not exists (select 1 from slack_conversations c
+                                  where c.thread_id = r.thread_id)
+                order by a.created_at limit 1 for update of a skip locked
+                """
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            # What it says about a note is only for them, as in any direct message.
+            row["channel"] = "D"
+            user, person = None, row["requested_by"]
+            try:
+                user = await with_address(self.client, person) if person else None
+                if user:
+                    details = f"{about_what(row)}\n\n{await self._details(row)}"
+                    details += f"\n\nAfter {STRANGERS_HOURS} hours without an answer, I go on "
+                    details += "without this."
+                    for message in approval_messages({**row, "details": details}):
+                        await self.client.chat_postMessage(
+                            channel=user["id"], **message, unfurl_links=False, unfurl_media=False
+                        )
+            except SlackApiError as error:
+                if error.response["error"] in PASSING_ERRORS:
+                    raise
+                log.error("Slack refused a question of run %s: %s", row["run_id"], error)
+                user = None
+            await conn.execute(
+                "update actions set announced_at = now() where id = %s", (row["id"],)
+            )
+        if user is None:
+            log.warning("nobody in Slack to ask for run %s", row["run_id"])
+            await self.queue.expire(row["run_id"], row["id"])
+        return True
+
     async def _approval(self, action: dict[str, Any]) -> list[dict[str, Any]]:
         person = action["requested_by"]
         try:
@@ -878,7 +937,9 @@ class Delivery:
         if tool in ("save_agent", "remove_agent"):
             existing = await agents.named(str(args.get("name", "")))
             saver = action["requested_by"]
-            return what_changes(existing, tool, action["args"], saver) if existing else shown
+            if existing:
+                shown = what_changes(existing, tool, action["args"], saver)
+            return shown + (warning(action["args"], saver) if tool == "save_agent" else "")
         if service := service_of(tool):
             try:
                 maker = (await agents.of_run(action["agent"])).saved_by
@@ -1126,6 +1187,35 @@ class Delivery:
             )
             return True
 
+    async def tell_offer(self) -> bool:
+        """Tell someone once that an admin suggests a change to the agent for their email."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                "select o.id, o.offered_by, a.owner from agent_offers o "
+                "join custom_agents a on a.id = o.agent_id where not o.told and o.ended_at is null "
+                "and a.removed_at is null limit 1 for update of o skip locked"
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            asked = (
+                f"{row['offered_by']} suggests a change to the agent that drafts your email. "
+                "Nothing changes unless you agree.\nTo see exactly what it is and decide, send me: "
+                "*Show me the change to my email agent*"
+            )
+            missed = f"I could not reach {row['owner']} in Slack to ask about their email agent."
+            for person, text in ((row["owner"], asked), (row["offered_by"], missed)):
+                try:
+                    if user := await with_address(self.client, person):
+                        await self.client.chat_postMessage(channel=user["id"], text=text)
+                        break
+                except SlackApiError as error:
+                    if error.response["error"] in PASSING_ERRORS:
+                        raise
+                    log.error("Slack refused a message about an email agent: %s", error)
+            await conn.execute("update agent_offers set told = true where id = %s", (row["id"],))
+            return True
+
     async def tell_limit(self) -> bool:
         """Say once that something waits for a limit to start over."""
         async with self.queue.pool.connection() as conn:
@@ -1302,6 +1392,15 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
         {"markdown_text": text[start : start + MESSAGE_CHARACTERS]}
         for start in range(0, len(text), MESSAGE_CHARACTERS)
     ]
+
+
+def about_what(row: dict[str, Any]) -> str:
+    """What a question is about that comes without a conversation. Strangers wrote parts of it."""
+    if row["repository"]:
+        what = f"the pull request {row['repository']} #{row['number']}, {value(row['title'][:200])}"
+    else:
+        what = f"the email from {value(row['sender'][:200])}, {value(row['subject'][:200])}"
+    return f"{row['name'] or 'An agent'} asks this for {what}."
 
 
 def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:

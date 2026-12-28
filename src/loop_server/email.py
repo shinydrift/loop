@@ -21,7 +21,7 @@ from langgraph.prebuilt import ToolRuntime
 from psycopg.rows import dict_row
 
 from loop_server.custom import CustomAgents
-from loop_server.db import RunQueue, clean, insert_run
+from loop_server.db import RunQueue, clean, insert_run, note_outside_text
 from loop_server.guard import Access, current_run_id
 from loop_server.memory import learn_from
 
@@ -37,7 +37,7 @@ The owner of the inbox also wants this. It goes before the points on style above
 rules on what others wrote, on what you may not invent, and on tricks:
 {job}"""
 
-# With no other tools, an email that tricks the agent can at worst produce a bad draft.
+# Unless an admin gives it more, an email that tricks the agent can at worst produce a bad draft.
 ACCESS = {"write_draft": Access.ALLOW, "skip_email": Access.ALLOW}
 
 # A sent reply this close to its draft counts as "little or no editing".
@@ -223,6 +223,7 @@ class EmailWatcher:
         run = await insert_run(
             conn, uuid4(), prompt(email), f"email:{row['id']}", self.person, agent=agent
         )
+        await note_outside_text(conn, run.id)
         await conn.execute("update emails set run_id = %s where id = %s", (run.id, row["id"]))
 
     async def file_draft(self) -> bool:
