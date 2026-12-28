@@ -1,7 +1,8 @@
 """The Postgres run queue. Every state change of a run or an action happens in this file."""
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, fields
 from datetime import datetime
 from decimal import Decimal
 from importlib.resources import files
@@ -10,7 +11,7 @@ from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import AsyncConnection
-from psycopg.errors import UniqueViolation
+from psycopg.errors import LockNotAvailable, UniqueViolation
 from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Json
 from psycopg_pool import AsyncConnectionPool
@@ -20,6 +21,11 @@ Step = Callable[[AsyncConnection], Awaitable[None]]
 
 # Any fixed number: it stops two processes from migrating at once.
 MIGRATION_LOCK = 5_066_700
+# While a change waits for a table, everyone else waits behind it. So it gives up soon, and tries
+# again a little later.
+LOCK_SECONDS = 3
+LOCK_TRIES = 20
+LOCK_PAUSE = 2
 
 
 class IdempotencyConflict(Exception):
@@ -91,6 +97,18 @@ class Event:
     cost_usd: Decimal | None
 
 
+def columns(kind: type, of: str = "") -> str:
+    """The columns that a dataclass holds, for a query.
+
+    Never "*": an update can add a column while programs of the version before still run. They would
+    get a value that they have no place for, and Postgres refuses their prepared statements.
+    """
+    return ", ".join(f"{of}{field.name}" for field in fields(kind))
+
+
+RUN, ACTION, EVENT = columns(Run), columns(Action), columns(Event)
+
+
 def open_pool(database_url: str, max_size: int = 10) -> AsyncConnectionPool:
     # These connection options are the ones AsyncPostgresSaver requires.
     return AsyncConnectionPool(
@@ -116,11 +134,23 @@ async def migrate(database_url: str) -> None:
         for script in scripts:
             if not script.name.endswith(".sql") or script.name in applied:
                 continue
-            async with conn.transaction():
-                # A file holds several statements, which a prepared statement cannot.
-                await conn.execute(script.read_text(), prepare=False)
-                await conn.execute("insert into migrations values (%s)", (script.name,))
+            await _apply(conn, script.name, script.read_text())
         await AsyncPostgresSaver(conn).setup()
+
+
+async def _apply(conn: AsyncConnection, name: str, script: str) -> None:
+    for tries_left in reversed(range(LOCK_TRIES)):
+        try:
+            async with conn.transaction():
+                await conn.execute(f"set local lock_timeout = '{LOCK_SECONDS}s'")
+                # A file holds several statements, which a prepared statement cannot.
+                await conn.execute(script, prepare=False)
+                await conn.execute("insert into migrations values (%s)", (name,))
+            return
+        except LockNotAvailable:
+            if not tries_left:
+                raise
+        await asyncio.sleep(LOCK_PAUSE)
 
 
 async def log_event(
@@ -163,12 +193,12 @@ async def insert_run(
     )
     cur = conn.cursor(row_factory=class_row(Run))
     await cur.execute(
-        """
+        f"""
         insert into runs (id, thread_id, message, idempotency_key, requested_by, schedule_id,
                           agent)
         values (%s, %s, %s, %s, %s, %s, %s)
         on conflict (idempotency_key) do nothing
-        returning *
+        returning {RUN}
         """,
         (uuid4(), thread_id, clean(message), idempotency_key, requested_by, schedule_id, agent),
     )
@@ -200,9 +230,15 @@ async def _wake_asker(conn: AsyncConnection, run_id: UUID) -> None:
         )
 
 
+# Who shares the workers and the daily limit with others: a person, or all strangers together, who
+# start runs by email or a pull request. Null is the API without a person.
 _SHARE = """case when r.agent = 'email'
                   or exists (select 1 from pull_requests p where p.run_id = r.id)
              then 'outside' else r.requested_by end"""
+
+
+# Workers that look at the same moment pass over what another one is taking. So each looks at a few.
+CONSIDERED = 50
 
 
 class RunQueue:
@@ -232,7 +268,9 @@ class RunQueue:
             if run:
                 return run
             cur = conn.cursor(row_factory=class_row(Run))
-            await cur.execute("select * from runs where idempotency_key = %s", (idempotency_key,))
+            await cur.execute(
+                f"select {RUN} from runs where idempotency_key = %s", (idempotency_key,)
+            )
             run = await cur.fetchone()
             if run.message != message or (thread_id and run.thread_id != thread_id):
                 raise IdempotencyConflict
@@ -244,47 +282,77 @@ class RunQueue:
     async def get(self, run_id: UUID) -> Run | None:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Run))
-            await cur.execute("select * from runs where id = %s", (run_id,))
+            await cur.execute(f"select {RUN} from runs where id = %s", (run_id,))
             return await cur.fetchone()
 
     async def list_thread(self, thread_id: UUID) -> list[Run]:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Run))
-            await cur.execute("select * from runs where thread_id = %s order by seq", (thread_id,))
+            await cur.execute(
+                f"select {RUN} from runs where thread_id = %s order by seq", (thread_id,)
+            )
             return await cur.fetchall()
 
-    async def claim(self, lease_seconds: float, max_attempts: int) -> Run | None:
+    async def claim(
+        self,
+        lease_seconds: float,
+        max_attempts: int,
+        holds: Sequence[UUID] = (),
+        most_for_one: int | None = None,
+    ) -> Run | None:
         """Lease the next run: a due queued one, or one whose worker went silent.
 
         Only the oldest unfinished run of a thread is eligible, so a thread's
-        messages are handled one at a time and in order.
+        messages are handled one at a time and in order. Among those, whoever has the fewest
+        runs going on is next, so that nobody has to wait for all that someone else asked for.
+
+        holds: the runs that this worker has already. It takes at most most_for_one for one person,
+        and so keeps a place for the others.
         """
+        due = """(r.finished_at is null and not r.stop_requested
+                  and (r.status = 'queued' and r.available_at <= now()
+                       or r.status = 'running' and r.lease_expires_at < now()))"""
         async with self.pool.connection() as conn:
             await self._end_abandoned(conn, max_attempts)
             try:
                 async with conn.transaction():
                     cur = conn.cursor(row_factory=class_row(Run))
                     await cur.execute(
-                        """
+                        f"""
+                        with unfinished as (
+                            select r.id, r.seq, r.available_at, {_SHARE} as share, {due} as is_due,
+                                   r.status = 'running' and r.lease_expires_at >= now() as is_held,
+                                   r.seq = min(r.seq) over (partition by r.thread_id) as is_first
+                            from runs r where r.finished_at is null
+                        ), counted as (
+                            select id, seq, available_at, is_first and is_due as is_next,
+                                   count(*) filter (where is_held) over theirs as runs,
+                                   count(*) filter (where is_held and id = any(%(holds)s))
+                                       over theirs as here
+                            from unfinished window theirs as (partition by share)
+                        ), next as materialized (
+                            select id, seq, available_at, runs from counted
+                            where is_next and here < %(most)s
+                            order by runs, available_at, seq limit {CONSIDERED}
+                        )
                         update runs
-                        set status = 'running', attempt = attempt + 1, lease_token = %s,
-                            lease_expires_at = now() + make_interval(secs => %s)
+                        set status = 'running', attempt = attempt + 1, lease_token = %(token)s,
+                            lease_expires_at = now() + make_interval(secs => %(lease)s)
                         where id = (
-                            select r.id from runs r
-                            where ((r.status = 'queued' and r.available_at <= now())
-                                   or (r.status = 'running' and r.lease_expires_at < now()))
-                              and not r.stop_requested
-                              and not exists (
-                                  select 1 from runs earlier
-                                  where earlier.thread_id = r.thread_id
-                                    and earlier.seq < r.seq
-                                    and earlier.finished_at is null)
-                            order by r.available_at, r.seq
+                            select r.id from next join runs r on r.id = next.id
+                            -- Again, as another worker can have taken it since.
+                            where {due}
+                            order by next.runs, next.available_at, next.seq
                             limit 1
                             for update of r skip locked)
-                        returning *
+                        returning {RUN}
                         """,
-                        (uuid4(), lease_seconds),
+                        {
+                            "token": uuid4(),
+                            "lease": lease_seconds,
+                            "holds": list(holds),
+                            "most": len(holds) + 1 if most_for_one is None else most_for_one,
+                        },
                     )
                     run = await cur.fetchone()
                     if run:
@@ -363,6 +431,50 @@ class RunQueue:
             delay_seconds=delay_seconds,
         )
 
+    async def put_off(self, run: Run, error: str, until: datetime) -> bool:
+        """Leave the run for when a daily limit starts over, without using up an attempt."""
+        return await self._give_up_lease(
+            run,
+            "status = 'queued', attempt = attempt - 1, error = %s, available_at = %s",
+            (clean(error), until),
+            "limit_reached",
+            error=error,
+            until=until.isoformat(),
+        )
+
+    async def days_put_off(self, run_id: UUID) -> int:
+        """On how many days before today a daily limit stopped this run."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select count(distinct date_trunc('day', created_at, 'UTC')) as days "
+                "from run_events where run_id = %s and kind = 'limit_reached' "
+                "and created_at < date_trunc('day', now(), 'UTC')",
+                (run_id,),
+            )
+            return (await cur.fetchone())["days"]
+
+    async def try_put_off(self) -> int:
+        """Let the runs try again that wait for a limit, as someone may have raised it."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "update runs set available_at = now() where finished_at is null "
+                "and status = 'queued' and available_at > now() and exists ("
+                "select 1 from run_events where run_id = runs.id and kind = 'limit_reached')"
+            )
+            return cur.rowcount
+
+    async def silent_calls(self, run_id: UUID) -> int:
+        """How often the model did not answer this run since it last did."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select count(*) as calls from run_events where run_id = %(run)s "
+                "and kind = 'model_call_failed' and (detail->>'silent')::boolean "
+                "and id > coalesce((select max(id) from run_events "
+                "where run_id = %(run)s and kind = 'model_call'), 0)",
+                {"run": run_id},
+            )
+            return (await cur.fetchone())["calls"]
+
     async def release(self, run: Run) -> bool:
         """Hand the run back on a clean shutdown, without using up an attempt."""
         return await self._give_up_lease(
@@ -428,7 +540,7 @@ class RunQueue:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Run))
             await cur.execute(
-                "select * from runs where idempotency_key = %s",
+                f"select {RUN} from runs where idempotency_key = %s",
                 (_asking_key(run_id, call_id, name, question),),
             )
             return await cur.fetchone()
@@ -440,7 +552,7 @@ class RunQueue:
         async with self.pool.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=class_row(Run))
             # The lock makes stop() come before this, or find the new run.
-            await cur.execute("select * from runs where id = %s for update", (run_id,))
+            await cur.execute(f"select {RUN} from runs where id = %s for update", (run_id,))
             asker = await cur.fetchone()
             if asker.stop_requested or asker.finished_at:
                 raise CannotAsk("this run was stopped.")
@@ -481,21 +593,22 @@ class RunQueue:
     async def _stop(self, run_id: UUID) -> Run | None:
         async with self.pool.connection() as conn, conn.transaction():
             cur = conn.cursor(row_factory=class_row(Run))
-            await cur.execute("select * from runs where id = %s for update", (run_id,))
+            await cur.execute(f"select {RUN} from runs where id = %s for update", (run_id,))
             run = await cur.fetchone()
             if run is None or run.finished_at or run.stop_requested:
                 return run
             await log_event(conn, run_id, "stop_requested")
             if run.status == "running":
                 await cur.execute(
-                    "update runs set stop_requested = true where id = %s returning *", (run_id,)
+                    f"update runs set stop_requested = true where id = %s returning {RUN}",
+                    (run_id,),
                 )
                 return await cur.fetchone()
             await self._cancel_actions(conn, run_id)
             await log_event(conn, run_id, "stopped")
             await cur.execute(
                 "update runs set stop_requested = true, status = 'stopped', finished_at = now() "
-                "where id = %s returning *",
+                f"where id = %s returning {RUN}",
                 (run_id,),
             )
             stopped = await cur.fetchone()
@@ -559,7 +672,7 @@ class RunQueue:
             await cur.execute(
                 "insert into actions (id, run_id, tool_call_id, tool, args, preview) "
                 "values (%s, %s, %s, %s, %s, %s) on conflict (run_id, tool_call_id) do nothing "
-                "returning *",
+                f"returning {ACTION}",
                 (uuid4(), run_id, tool_call_id, tool, Json(args), preview and Json(preview)),
             )
             if action := await cur.fetchone():
@@ -573,7 +686,7 @@ class RunQueue:
                 )
                 return action
             await cur.execute(
-                "select * from actions where run_id = %s and tool_call_id = %s",
+                f"select {ACTION} from actions where run_id = %s and tool_call_id = %s",
                 (run_id, tool_call_id),
             )
             return await cur.fetchone()
@@ -605,7 +718,7 @@ class RunQueue:
             run = await cur.fetchone()
             cur = conn.cursor(row_factory=class_row(Action))
             await cur.execute(
-                "select * from actions where id = %s and run_id = %s", (action_id, run_id)
+                f"select {ACTION} from actions where id = %s and run_id = %s", (action_id, run_id)
             )
             action = await cur.fetchone()
             if action is None:
@@ -614,7 +727,7 @@ class RunQueue:
                 raise NotPending
             await cur.execute(
                 "update actions set status = %s, note = %s, decided_by = %s, decided_at = now() "
-                "where id = %s returning *",
+                f"where id = %s returning {ACTION}",
                 (status, note, decided_by, action_id),
             )
             action = await cur.fetchone()
@@ -651,7 +764,7 @@ class RunQueue:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Action))
             await cur.execute(
-                "select a.* from actions a join runs r on r.id = a.run_id "
+                f"select {columns(Action, 'a.')} from actions a join runs r on r.id = a.run_id "
                 "where %s in (r.id, r.asked_by) order by a.created_at, a.id",
                 (run_id,),
             )
@@ -666,7 +779,9 @@ class RunQueue:
     async def list_events(self, run_id: UUID) -> list[Event]:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(Event))
-            await cur.execute("select * from run_events where run_id = %s order by id", (run_id,))
+            await cur.execute(
+                f"select {EVENT} from run_events where run_id = %s order by id", (run_id,)
+            )
             return await cur.fetchall()
 
     async def expire_actions(self, hours: float) -> int:
@@ -740,8 +855,8 @@ class RunQueue:
             row = await cur.fetchone()
             return row["person"], row["from_settings"]
 
-    async def spent(self, run_id: UUID) -> tuple[Decimal, Decimal]:
-        """US dollars spent by this run, and by all runs since midnight UTC.
+    async def spent(self, run_id: UUID) -> tuple[Decimal, Decimal, datetime]:
+        """US dollars spent by this run, and by all runs since midnight UTC. And when that day ends.
 
         A run counts together with the agents that it asked.
         """
@@ -755,12 +870,13 @@ class RunQueue:
                     )) as run,
                     (select coalesce(sum(cost_usd), 0) from run_events
                      where cost_usd is not null
-                       and created_at >= date_trunc('day', now(), 'UTC')) as day
+                       and created_at >= date_trunc('day', now(), 'UTC')) as day,
+                    date_trunc('day', now(), 'UTC') + interval '24 hours' as ends
                 """,
                 (run_id,),
             )
             row = await cur.fetchone()
-            return row["run"], row["day"]
+            return row["run"], row["day"], row["ends"]
 
 
 def _asking_key(run_id: UUID, call_id: str, name: str, question: str) -> str:

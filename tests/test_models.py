@@ -154,8 +154,10 @@ async def providers(monkeypatch):
         yield fake
 
 
-async def ask(queue, database_url, model, message, thread_id=None):
-    settings = Settings(database_url=database_url, model=model, poll_seconds=0.05, max_attempts=1)
+async def ask(queue, database_url, model, message, thread_id=None, status="succeeded", attempts=1):
+    settings = Settings(
+        database_url=database_url, model=model, poll_seconds=0.05, max_attempts=attempts
+    )
     agent = build_agent(
         make_model(settings),
         AsyncPostgresSaver(queue.pool),
@@ -166,7 +168,7 @@ async def ask(queue, database_url, model, message, thread_id=None):
     run = await queue.enqueue(message, thread_id)
     async with serving(Worker(queue, agent, settings)):
         [run] = await finish(queue, run)
-    assert run.status == "succeeded", run.error
+    assert run.status == status, run.error
     return run
 
 
@@ -207,19 +209,48 @@ async def test_a_conversation_goes_on_after_the_model_changes(
         assert not [m for m, secret in SECRETS.items() if m != other and secret in sent]
 
 
-async def test_a_gemini_call_that_never_answers_is_tried_again(
-    queue, database_url, providers, monkeypatch
+@pytest.fixture
+def impatient(monkeypatch):
+    for options in OPTIONS.values():
+        assert options["timeout"] == 300
+        monkeypatch.setitem(options, "timeout", 0.5)
+    monkeypatch.setattr("loop_server.worker.SILENT_PAUSE", 0)
+
+
+@pytest.mark.parametrize("model", [CLAUDE, GPT, GEMINI])
+async def test_a_silent_model_gets_one_more_try_after_the_run_gave_up_its_place(
+    queue, database_url, providers, impatient, model
 ):
-    monkeypatch.setitem(OPTIONS["google_genai"], "timeout", 0.5)
     providers.stalls = 1
-    run = await ask(queue, database_url, GEMINI, "What time is it?")
-    assert run.output == "gemini says noon"
-    assert run.attempt == 1
+    run = await ask(queue, database_url, model, "What time is it?", attempts=5)
+    assert run.output.endswith("says noon")
+    assert run.attempt == 2
     assert len(providers.requests) == 3  # The stalled call, its retry, and the answer.
-    failed = [e for e in await queue.list_events(run.id) if "failed" in e.kind]
-    [event] = failed
-    assert event.kind == "model_call_failed" and "Timeout" in event.detail["error"]
-    assert 0.4 < event.detail["seconds"] < 5
+    log = await queue.list_events(run.id)
+    [event] = [e for e in log if e.kind == "model_call_failed"]
+    assert event.detail["silent"] and 0.4 < event.detail["seconds"] < 5
+    assert "retry_scheduled" in [e.kind for e in log]
+
+
+@pytest.mark.parametrize("model", [CLAUDE, GPT, GEMINI])
+async def test_a_model_that_stays_silent_ends_the_run_soon(
+    queue, database_url, providers, impatient, model
+):
+    providers.stalls = 100
+    run = await ask(queue, database_url, model, "Hi", status="failed", attempts=5)
+    assert len(providers.requests) == 2
+    assert run.error.startswith("ModelSilent: The model does not answer")
+
+
+async def test_an_answer_in_between_ends_the_silence(queue):
+    run = await queue.enqueue("x")
+    for kind, silent in (("model_call_failed", True), ("model_call", None)):
+        await queue.log(run.id, kind, silent=silent)
+    await queue.log(run.id, "model_call_failed", silent=False)
+    await queue.log(run.id, "model_call_failed", error="from before silence was noted")
+    assert await queue.silent_calls(run.id) == 0
+    await queue.log(run.id, "model_call_failed", silent=True)
+    assert await queue.silent_calls(run.id) == 1
 
 
 async def test_a_dropped_gemini_connection_is_tried_again(queue, database_url, providers):

@@ -15,6 +15,8 @@ from uuid import uuid4
 
 import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from langchain_core.exceptions import ModelAPIError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -30,7 +32,7 @@ from loop_server.db import insert_run
 from loop_server.evals import Case, evaluate
 from loop_server.guard import Access
 from loop_server.models import make_model
-from loop_server.plan import PlanProblem, RelayAway, entries
+from loop_server.plan import PlanProblem, PlanSilent, RelayAway, entries
 from loop_server.worker import Worker
 
 SCRIPT = Path(__file__).parent.parent / "relay" / "claude_relay.py"
@@ -352,6 +354,24 @@ async def test_a_relay_that_is_off_is_named(plan_settings):
     away = plan_settings.model_copy(update={"claude_relay_url": "http://127.0.0.1:9"})
     with pytest.raises(RelayAway, match="Is it running"):
         await make_model(away).ainvoke("hi")
+
+
+@pytest.mark.parametrize("status", [504, None])
+async def test_silence_is_told_from_other_failures(plan_settings, monkeypatch, status):
+    async def answer(request):
+        if status is None:
+            await asyncio.sleep(3600)
+        return web.json_response({"error": "too long"}, status=status)
+
+    monkeypatch.setattr("loop_server.plan.SECONDS", 0.3)
+    app = web.Application()
+    app.router.add_post("/", answer)
+    async with TestServer(app) as server:
+        url = str(server.make_url("/"))
+        with pytest.raises(PlanSilent, match="too long"):
+            await make_model(plan_settings.model_copy(update={"claude_relay_url": url})).ainvoke(
+                "hi"
+            )
 
 
 async def test_checking_the_settings(plan_settings, monkeypatch, claude):

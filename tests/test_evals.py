@@ -119,7 +119,7 @@ async def test_the_spending_limit_and_errors_count_as_failures(queue, settings, 
     assert results["a"].problems  # It wrote no draft.
     model = ScriptedModel(steps=["write_draft"], args={"body": "x"})
     results, cost = await score(settings, model, {"a": case}, max_usd=1)
-    assert "SpendCapReached" in results["a"].problems[0] and cost == 1
+    assert "DayLimitReached" in results["a"].problems[0] and cost == 1
 
     class Broken(ScriptedModel):
         def _generate(self, *args, **kwargs):

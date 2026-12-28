@@ -16,24 +16,24 @@ KEYS = {
     "google_genai": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
 }
 
+# Seconds for one call. The longest reply that we allow must fit, as the answer comes in one piece.
+# The clients would wait 10 minutes, or forever.
+SECONDS = 300
+
 # Each client makes one try. The agent tries again by itself, so that the log shows it: see
 # guard.py. For Google the number counts tries, and for the others tries after the first.
 OPTIONS: dict[str, dict[str, Any]] = {
-    "anthropic": {"max_retries": 0},
+    "anthropic": {"max_retries": 0, "timeout": SECONDS},
     "openai": {
         "max_retries": 0,
+        "timeout": SECONDS,
         "use_responses_api": True,
         # Do not store conversations at OpenAI.
         "store": False,
         # The tier our prices are for, whatever the OpenAI project has as its default.
         "service_tier": "default",
     },
-    "google_genai": {
-        "max_retries": 1,
-        # Seconds for one call, which is then tried again. Google's client waits forever by
-        # default. The longest reply we allow must fit.
-        "timeout": 300,
-    },
+    "google_genai": {"max_retries": 1, "timeout": SECONDS},
 }
 
 

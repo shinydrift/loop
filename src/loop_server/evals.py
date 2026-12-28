@@ -32,7 +32,7 @@ from pydantic import ValidationError, model_validator
 from loop_server import email, memory, pulls, simulated
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.config import Settings
-from loop_server.db import Run, RunQueue, insert_run, migrate, open_pool
+from loop_server.db import Run, RunQueue, columns, insert_run, migrate, open_pool
 from loop_server.guard import PASSING, SpendMeter
 from loop_server.memory import Memory
 from loop_server.plan import PlanProblem
@@ -241,6 +241,9 @@ def message_for(case: Case) -> str:
 
 
 class CaseWorker(Worker):
+    # The limit is that of the scoring run, and nobody waits for it until tomorrow.
+    puts_off = False
+
     async def start_due(self) -> None:
         """Nothing but the cases may run: no booked work, and no tidying of notes."""
 
@@ -628,8 +631,8 @@ async def save(queue: RunQueue, search: str, learning: bool, why: str, expect: E
     async with queue.pool.connection() as conn:
         cur = conn.cursor(row_factory=class_row(Run))
         await cur.execute(
-            """
-            select r.* from runs r
+            f"""
+            select {columns(Run, "r.")} from runs r
             left join emails e on r.id = e.run_id or r.idempotency_key = 'learn:' || e.id
             left join pull_requests p on p.run_id = r.id
             where r.agent = any(%(agents)s) and r.finished_at is not null

@@ -2,6 +2,7 @@
 
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any
@@ -206,13 +207,34 @@ PASSING = (
 )
 
 
+# When the model said nothing at all for as long as we wait. See OPTIONS in models.py.
+SILENCE = (ModelTimeoutError, TimeoutError)
+
+
+def _worth_another_try(error: Exception) -> bool:
+    # Not after silence, as each try could take minutes. The run gives up its place first.
+    return isinstance(error, PASSING) and not isinstance(error, SILENCE)
+
+
 def model_retries() -> ModelRetryMiddleware:
     """Tries a failed model call again. SpendMeter logs each failure."""
-    return ModelRetryMiddleware(max_retries=3, retry_on=PASSING, on_failure="error")
+    return ModelRetryMiddleware(max_retries=3, retry_on=_worth_another_try, on_failure="error")
+
+
+class ModelSilent(Exception):
+    """The model did not answer, again and again. The message is for people."""
 
 
 class SpendCapReached(Exception):
     pass
+
+
+class DayLimitReached(SpendCapReached):
+    """Not this run is too expensive, but the day. It can go on once the day is over."""
+
+    def __init__(self, text: str, until: datetime) -> None:
+        super().__init__(text)
+        self.until = until
 
 
 class NotTheirPlan(Exception):
@@ -237,6 +259,8 @@ class SpendMeter(AsyncCallbackHandler):
         self.price = price
         self.loop_run_id = run_id
         self.began: dict[UUID, float] = {}
+        # Whether the last call ended because the model did not answer.
+        self.silent = False
 
     async def on_chat_model_start(self, serialized, messages, *, run_id: UUID, **kwargs) -> None:
         if self.settings.uses_plan:
@@ -248,15 +272,17 @@ class SpendMeter(AsyncCallbackHandler):
                     "else."
                 )
         self.began[run_id] = time.monotonic()
-        run, day = await self.queue.spent(self.loop_run_id)
+        self.silent = False
+        run, day, ends = await self.queue.spent(self.loop_run_id)
         if run >= self.settings.max_run_usd:
             raise SpendCapReached(
                 f"This run has spent ${run:.2f} of its ${self.settings.max_run_usd} limit."
             )
         if day >= self.settings.max_day_usd:
-            raise SpendCapReached(
+            raise DayLimitReached(
                 f"Today's runs have spent ${day:.2f} of the ${self.settings.max_day_usd} daily "
-                "limit, which resets at midnight UTC."
+                "limit, which resets at midnight UTC.",
+                ends,
             )
 
         share, spent = await self.queue.spent_share(self.loop_run_id)
@@ -264,9 +290,10 @@ class SpendMeter(AsyncCallbackHandler):
         limit = self.settings.max_outside_day_usd if outside else self.settings.max_person_day_usd
         if share and spent >= limit:
             whose = "Emails and new pull requests have" if outside else f"{share} has"
-            raise SpendCapReached(
+            raise DayLimitReached(
                 f"{whose} spent ${spent:.2f} of a ${limit} share of the daily limit, which resets "
-                "at midnight UTC."
+                "at midnight UTC.",
+                ends,
             )
 
     async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs) -> None:
@@ -274,8 +301,13 @@ class SpendMeter(AsyncCallbackHandler):
         # A run that is stopped ends its call too, which is no failure.
         if isinstance(error, Exception) and not isinstance(error, SpendCapReached | NotTheirPlan):
             text = _short(f"{type(error).__name__}: {error}")
+            self.silent = isinstance(error, SILENCE)
             await self.queue.log(
-                self.loop_run_id, "model_call_failed", error=clean(text), seconds=seconds
+                self.loop_run_id,
+                "model_call_failed",
+                error=clean(text),
+                seconds=seconds,
+                silent=self.silent,
             )
 
     def _seconds(self, run_id: UUID) -> float | None:
