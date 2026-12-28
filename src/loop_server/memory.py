@@ -19,7 +19,9 @@ from psycopg_pool import AsyncConnectionPool
 from loop_server.db import RUN, Run, clean, columns, insert_run
 from loop_server.guard import Access, current_run_id
 
-LEARNER, TIDIER = "learner", "tidier"
+LEARNER, TIDIER, DREAMER = "learner", "tidier", "dreamer"
+# What loop does by itself, which nobody asks for.
+UPKEEP = (LEARNER, TIDIER, DREAMER)
 LEARN_INSTRUCTIONS = (files("loop_server") / "memory_learn.md").read_text()
 TIDY_INSTRUCTIONS = (files("loop_server") / "memory_tidy.md").read_text()
 LEARN_ACCESS = {"add_note": Access.ALLOW, "merge_notes": Access.ALLOW}
@@ -147,7 +149,9 @@ class Memory:
             queued = 0
             for row in await cur.fetchall():
                 key = f"tidy:{row['owner']}:{now.date()}"
-                queued += bool(await _start(conn, TIDIER, row["owner"], "Tidy the notes.", key))
+                queued += bool(
+                    await start_upkeep(conn, TIDIER, row["owner"], "Tidy the notes.", key)
+                )
             return queued
 
 
@@ -155,7 +159,7 @@ async def learn_from(
     conn: AsyncConnection, owner: str, draft: str, sent: str, idempotency_key: str
 ) -> None:
     """Start a run that learns from an edited reply, inside the caller's transaction."""
-    await _start(conn, LEARNER, owner, compare(draft, sent), idempotency_key)
+    await start_upkeep(conn, LEARNER, owner, compare(draft, sent), idempotency_key)
 
 
 def compare(draft: str, sent: str) -> str:
@@ -163,9 +167,10 @@ def compare(draft: str, sent: str) -> str:
     return f"The draft, and what was sent:\n{json.dumps(texts, ensure_ascii=False, indent=1)}"
 
 
-async def _start(
+async def start_upkeep(
     conn: AsyncConnection, agent: str, owner: str, message: str, key: str
 ) -> Run | None:
+    """Give one of the agents in the background a run, once for each key."""
     thread_id = uuid4()
     run = await insert_run(conn, thread_id, message, key, requested_by=owner, agent=agent)
     if run is None:

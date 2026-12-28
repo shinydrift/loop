@@ -25,6 +25,9 @@ async def delete_old(pool: AsyncConnectionPool, days: int) -> int:
             "update emails set sender = '', subject = '' where run_id is null and sender <> '' "
             "and received_at < now() - make_interval(days => %s)",
             "delete from notes where removed_at < now() - make_interval(days => %s)",
+            # A declined one may then be suggested again, as nothing is left to compare it with.
+            "delete from suggestions where status not in ('waiting', 'approved', 'saving') "
+            "and created_at < now() - make_interval(days => %s)",
             "update schedules set task = '' "
             "where task <> '' and ended_at < now() - make_interval(days => %s)",
         ):

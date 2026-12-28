@@ -97,19 +97,7 @@ class Manage:
         if not isinstance(number, int) or not 1 <= number < len(versions):
             raise Refused(f"Give the number of an earlier version, from 1 to {len(versions) - 1}.")
         old, _ = versions[number - 1]
-        args: dict[str, Any] = {
-            "name": agent.name,
-            "instructions": old.instructions,
-            "tools": old.tools,
-            "skills": old.skills,
-            "cron": old.cron,
-            "timezone": old.timezone,
-            "watch_repositories": old.watches,
-            "watch_inbox": agent.built_in == EMAIL,
-        }
-        # Whoever it ran as has to agree again, unless they are the one who asks.
-        if (old.cron or old.watches) and not agent.built_in and old.runner != person:
-            args["runs_as"] = old.runner
+        args = to_save(old, person)
         if reason := await self.agents.refusal(run_id, "save_agent", args):
             raise Refused(f"That version cannot come back: {reason}")
         return args
@@ -183,6 +171,24 @@ class Manage:
             "delete from repositories where agent_id is not distinct from %s",
             (None if agent.is_from_settings else agent.id,),
         )
+
+
+def to_save(agent: CustomAgent, person: str) -> dict[str, Any]:
+    """What this person has to save for the agent to be as in this version."""
+    args: dict[str, Any] = {
+        "name": agent.name,
+        "instructions": agent.instructions,
+        "tools": agent.tools,
+        "skills": agent.skills,
+        "cron": agent.cron,
+        "timezone": agent.timezone,
+        "watch_repositories": agent.watches,
+        "watch_inbox": agent.built_in == EMAIL,
+    }
+    # Whoever it ran as has to agree again, unless they are the one who saves it.
+    if (agent.cron or agent.watches) and not agent.built_in and agent.runner != person:
+        args["runs_as"] = agent.runner
+    return args
 
 
 def _about_pausing(agent: CustomAgent, pause: bool) -> str:

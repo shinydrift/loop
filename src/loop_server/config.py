@@ -82,6 +82,8 @@ class Settings(BaseSettings):
     # email or opening pull requests, and what one person starts.
     max_outside_day_usd: Decimal = Field(default=Decimal(5), gt=0)
     max_person_day_usd: Decimal = Field(default=Decimal(5), gt=0)
+    # What rereading one person's conversations may cost in a night. 0 turns that off.
+    max_dream_usd: Decimal = Field(default=Decimal("0.50"), ge=0)
     # Prices for models missing from KNOWN_PRICES, as JSON keyed by "provider:model".
     prices: dict[str, Price] = {}
 

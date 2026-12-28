@@ -8,9 +8,10 @@ import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
 import httpx2
@@ -67,6 +68,7 @@ from loop_server.signin import (
     make_sign_ins,
 )
 from loop_server.slack_threads import SlackThreads, Unread, text_of
+from loop_server.suggestions import DAYS, Suggestion, decide, of_night
 from loop_server.tuning import LIMITS, Tuning, amount, dollars
 from loop_server.wording import lines, value
 
@@ -129,6 +131,23 @@ QUESTIONS = {
     "forget": "shall I forget this about you?",
     "add_knowledge": "shall I save this for everyone who uses it?",
     "remove_knowledge": "shall I remove this for everyone who uses it?",
+}
+
+# When suggestions from the night are sent, in the person's own timezone.
+MORNING = 8
+SUGGESTED = {
+    "note": "Remember this about you",
+    "agent": "Change the agent {name}, for everyone who uses it",
+    "skill": "Save the skill {name}, for every agent that has it",
+    "knowledge": "Have the agent {name} know this, for everyone who uses it",
+}
+BECAME = {
+    "declined": "Declined. I will not suggest this again.",
+    "expired": "No answer, so nothing changed.",
+    "approved": "Approved. I am saving it now.",
+    "saving": "Approved. I am saving it now.",
+    "saved": "Approved and saved.",
+    "failed": "Approved, but not saved.",
 }
 
 # Where links may lead in an answer by an agent that read what others wrote, besides GitHub.
@@ -644,6 +663,24 @@ def make_app(
         shown = [b for b in body["message"]["blocks"] if b["type"] != "actions"]
         await respond(text=outcome, blocks=[*shown, mrkdwn(outcome)], replace_original=True)
 
+    @app.action(re.compile("^suggestion_(approve|decline)$"))
+    async def on_suggestion(
+        ack: Callable[..., Awaitable], body: dict[str, Any], action: dict[str, Any], respond
+    ) -> None:
+        await ack()
+        try:
+            user = await members.find(body["user"]["id"])
+            person = person_of(user) if user else None
+            approve = action["action_id"] == "suggestion_approve"
+            # Delivery then shows in the message what became of it.
+            if await decide(queue.pool, UUID(action["value"]), person, approve):
+                return
+            text = "Only the person whom I asked can decide."
+        except Exception:
+            log.exception("could not record a decision")
+            text = "That was not recorded. Please press the button again."
+        await respond(text, response_type="ephemeral", replace_original=False)
+
     async def who_and_what(user_id: str, value: str) -> tuple[str, str, Connection] | None:
         """Who uses a form, what it asks for, and the connection. None if they may not."""
         asked, _, connection_id = value.partition(":")
@@ -877,6 +914,8 @@ class Delivery:
                     or await self.tell_changed_tool()
                     or await self.ask_runner()
                     or await self.tell_offer()
+                    or await self.send_suggestions()
+                    or await self.show_decided()
                     or await self.tell_limit()
                     or await self.tell_slow()
                 ):
@@ -1257,6 +1296,95 @@ class Delivery:
             await conn.execute("update agent_offers set told = true where id = %s", (row["id"],))
             return True
 
+    async def send_suggestions(self) -> bool:
+        """Send someone what was suggested last night, once it is morning where they are."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                "select s.run_id, s.person from suggestions s join runs r on r.id = s.run_id "
+                "where s.ts is null and s.status = 'waiting' and s.send_after <= now() "
+                "and r.finished_at is not null order by s.send_after limit 1 "
+                "for update of s skip locked"
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            night, sent = (row["run_id"],), None
+            try:
+                if user := await with_address(self.client, row["person"]):
+                    if later := not_before_morning(datetime.now(UTC), user.get("tz")):
+                        await conn.execute(
+                            "update suggestions set send_after = %s where run_id = %s",
+                            (later, *night),
+                        )
+                        return True
+                    await self._link_suggestions(conn, row["run_id"])
+                    message = suggestion_message(await of_night(conn, row["run_id"]))
+                    sent = await self.client.chat_postMessage(
+                        channel=user["id"], **message, unfurl_links=False, unfurl_media=False
+                    )
+            except SlackApiError as error:
+                reason = error.response["error"]
+                if reason in PASSING_ERRORS:
+                    raise
+                log.error("Slack refused the suggestions of run %s: %s", row["run_id"], reason)
+                await log_event(conn, row["run_id"], "slack_refused", error=reason)
+            if sent:
+                await conn.execute(
+                    "update suggestions set channel = %s, ts = %s where run_id = %s",
+                    (sent["channel"], sent["ts"], *night),
+                )
+            else:
+                log.warning("nobody in Slack for the suggestions of run %s", row["run_id"])
+                await conn.execute(
+                    "update suggestions set status = 'expired' where run_id = %s", night
+                )
+            return True
+
+    async def _link_suggestions(self, conn, run_id: UUID) -> None:
+        cur = await conn.execute(
+            "select s.id, r.idempotency_key as key from suggestions s "
+            "join runs r on r.id = s.source where s.run_id = %s",
+            (run_id,),
+        )
+        for row in await cur.fetchall():
+            _, channel, ts = row["key"].split(":")
+            try:
+                found = await self.client.chat_getPermalink(channel=channel, message_ts=ts)
+            except SlackApiError as error:
+                if error.response["error"] in PASSING_ERRORS:
+                    raise
+                continue  # The message was deleted. The rest is worth reading without it.
+            await conn.execute(
+                "update suggestions set link = %s where id = %s", (found["permalink"], row["id"])
+            )
+
+    async def show_decided(self) -> bool:
+        """Bring the message with someone's suggestions up to date."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            # All of the message, so that a change meanwhile waits, and is shown the next time.
+            cur = await conn.execute(
+                "select run_id, channel, ts from suggestions where run_id = ("
+                "select run_id from suggestions where not is_shown and ts is not null "
+                "order by seq limit 1) order by seq for update"
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            try:
+                await self.client.chat_update(
+                    channel=row["channel"],
+                    ts=row["ts"],
+                    **suggestion_message(await of_night(conn, row["run_id"])),
+                )
+            except SlackApiError as error:
+                if error.response["error"] in PASSING_ERRORS:
+                    raise
+                log.error("Slack refused to update suggestions: %s", error)
+            await conn.execute(
+                "update suggestions set is_shown = true where run_id = %s", (row["run_id"],)
+            )
+            return True
+
     async def tell_limit(self) -> bool:
         """Say once that something waits for a limit to start over."""
         async with self.queue.pool.connection() as conn:
@@ -1473,6 +1601,54 @@ def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
         for choice in choices
     ]
     return [{"text": question, "blocks": [*blocks, {"type": "actions", "elements": buttons}]}]
+
+
+def not_before_morning(now: datetime, timezone: str | None) -> datetime | None:
+    """When it is morning for this person, if that is still to come today."""
+    try:
+        here = now.astimezone(ZoneInfo(timezone or "UTC"))
+    except (ZoneInfoNotFoundError, ValueError):
+        here = now
+    morning = here.replace(hour=MORNING, minute=0, second=0, microsecond=0)
+    return morning if here < morning else None
+
+
+def suggestion_message(suggestions: list[Suggestion]) -> dict[str, Any]:
+    """All suggestions of a night, each with its buttons or with what became of it."""
+    count = len(suggestions)
+    text = (
+        f"I went through our latest conversations and have {count} "
+        f"{'suggestion' if count == 1 else 'suggestions'} for how I could do better. Nothing "
+        f"changes unless you approve it. After {DAYS} days without an answer, I drop them."
+    )
+    blocks: list[dict[str, Any]] = [mrkdwn(text)]
+    for number, one in enumerate(suggestions, 1):
+        heading = SUGGESTED[one.kind].format(name=one.target)
+        shown = show_hidden(one.shown)
+        blocks += [{"type": "divider"}, mrkdwn(f"*{number}. {heading}*")]
+        # Plain text, so that nothing in it can format or hide itself.
+        blocks += [
+            plain(shown[i : i + BLOCK_CHARACTERS]) for i in range(0, len(shown), BLOCK_CHARACTERS)
+        ]
+        blocks.append(plain(f"Why: {show_hidden(one.why)}"))
+        if one.link:
+            blocks.append(mrkdwn(f"<{one.link}|See the conversation>"))
+        if one.status == "waiting":
+            buttons = [
+                {
+                    "type": "button",
+                    "action_id": f"suggestion_{choice}",
+                    "value": str(one.id),
+                    "text": {"type": "plain_text", "text": choice.capitalize()},
+                    "style": style,
+                }
+                for choice, style in (("approve", "primary"), ("decline", "danger"))
+            ]
+            blocks.append({"type": "actions", "elements": buttons})
+        else:
+            became = " ".join(filter(None, (BECAME[one.status], one.result)))
+            blocks.append(plain(show_hidden(became)))
+    return {"text": text, "blocks": blocks}
 
 
 def question_for(tool: str) -> str:

@@ -83,6 +83,8 @@ class FakeSlack:
             user = {"id": data["user"], "team_id": "T1", **USERS[data["user"]]}
             return web.json_response({"ok": True, "user": user})
         answer = {"ok": True, "team_id": "T1", "ts": "1.1", "url": self.socket_url}
+        if method == "chat.getPermalink":
+            answer["permalink"] = f"https://slack.test/{data['channel']}/{data['message_ts']}"
         return web.json_response({**answer, "channel": data.get("channel")})
 
     def replies(self, data):

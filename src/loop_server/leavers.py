@@ -14,6 +14,7 @@ _PEOPLE = """
         from custom_agents a join custom_agent_versions v on v.agent_id = a.id
         where a.next_at is not null and a.removed_at is null
           and v.seq = (select max(seq) from custom_agent_versions where agent_id = a.id)
+    union select person from suggestions where status in ('waiting', 'approved')
     union select n.owner from notes n where n.removed_at is null and exists (
         select 1 from runs r join slack_conversations c on c.thread_id = r.thread_id
         where r.requested_by = n.owner)
@@ -47,6 +48,11 @@ async def end_all(pool: AsyncConnectionPool, person: str) -> None:
                 order by seq desc limit 1)
             """,
             (person, person),
+        )
+        await conn.execute(
+            "update suggestions set status = 'expired', is_shown = true "
+            "where person = %s and status in ('waiting', 'approved')",
+            (person,),
         )
         # "loop-server memory restore" brings them back.
         await conn.execute(

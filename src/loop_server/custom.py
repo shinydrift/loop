@@ -24,7 +24,7 @@ from loop_server.config import REPOSITORY
 from loop_server.connections import known_tools
 from loop_server.db import RunQueue, clean, insert_run, note_outside_text
 from loop_server.guard import Access, NotPossible, connection_of, current_run_id
-from loop_server.memory import LEARNER, TIDIER
+from loop_server.memory import DREAMER, LEARNER, TIDIER, UPKEEP
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
@@ -40,7 +40,7 @@ MAX_SKILLS = 10
 MAX_LISTED = 10
 # Names that would be mistaken for something else at the start of a message, or in the record.
 RESERVED = {"stop", "loop", "assistant", "http", "https", "from", "note", "todo"}
-RESERVED |= {LEARNER, TIDIER}
+RESERVED |= {*UPKEEP}
 
 # The two jobs that come with loop. Its own code gives such an agent its work and its few tools.
 EMAIL, PULL_REQUESTS = "email", "pull_requests"
@@ -91,7 +91,8 @@ The job:
 # In the list after the agents. They are upkeep, which nobody asks for or changes.
 BACKGROUND = f"""In the background, loop also has:
 {LEARNER}, notes how someone likes their email answered, from how they changed a draft
-{TIDIER}, merges those notes at night"""
+{TIDIER}, merges those notes at night
+{DREAMER}, rereads conversations at night, and suggests in the morning what to do better"""
 NO_WISHES = "It has only the instructions that come with the job, and nobody added any."
 
 # For the two jobs that strangers start, once an admin gave the agent tools.
@@ -430,6 +431,7 @@ class CustomAgents:
             raise Refused(f"Unknown timezone: {definition.timezone}") from None
         except BadSchedule as error:
             raise Refused(str(error)) from None
+        channel = channel or (existing and existing.channel)
         if (definition.cron or definition.watch_repositories) and not channel:
             raise Refused("This needs a Slack conversation, for its answers to go to.")
         if definition.runs_as == person:
