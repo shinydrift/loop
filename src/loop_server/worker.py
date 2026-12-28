@@ -24,6 +24,7 @@ from loop_server.conversations import Conversations, Part
 from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
 from loop_server.db import Run, RunQueue, note_outside_text
 from loop_server.dreams import Dreams
+from loop_server.goals import Goals
 from loop_server.guard import (
     HANDOVER,
     PURPOSE_KEY,
@@ -35,7 +36,7 @@ from loop_server.guard import (
     SpendMeter,
 )
 from loop_server.knowledge import make_knowledge
-from loop_server.memory import DREAMER, TEAM_DREAMER, Memory, owner_of
+from loop_server.memory import DREAMER, GOAL_CHECKER, TEAM_DREAMER, Memory, owner_of
 from loop_server.models import Models
 from loop_server.plan import PlanProblem, PlanUsedUp
 from loop_server.retention import delete_old
@@ -165,6 +166,7 @@ class Worker:
         self.memory = Memory(queue.pool)
         self.suggestions = Suggestions(queue.pool, self.itself, make_knowledge(settings))
         self.dreams = Dreams(self.suggestions)
+        self.goals = Goals(queue.pool)
         self.conversations = Conversations(queue.pool)
         self._tidied_at = float("-inf")
 
@@ -224,8 +226,10 @@ class Worker:
                 await delete_old(self.queue.pool, self.settings.keep_days)
             await self.memory.queue_tidying()
             await expire(self.queue.pool)
+            plan = self.settings.claude_person if self.settings.uses_plan else None
+            if self.settings.max_goal_usd and GOAL_CHECKER in self.agents:
+                await self.goals.queue_checks(only_for=plan)
             if self.settings.max_dream_usd and DREAMER in self.agents:
-                plan = self.settings.claude_person if self.settings.uses_plan else None
                 await self.dreams.queue_dreams(only_for=plan)
                 await self.dreams.queue_team_dreams(only_for=plan)
             self._tidied_at = time.monotonic()
@@ -270,6 +274,8 @@ class Worker:
         chosen = await self._chosen_model(run)
         if run.agent in (DREAMER, TEAM_DREAMER):
             meter.most = self.settings.max_dream_usd
+        elif run.agent == GOAL_CHECKER:
+            meter.most = self.settings.max_goal_usd
         if chosen:
             meter.use(self.models.settings_for(chosen))
         if self.build_custom and run.agent.startswith(PREFIX):

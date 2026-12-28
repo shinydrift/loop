@@ -33,6 +33,8 @@ async def delete_old(pool: AsyncConnectionPool, days: int) -> int:
             "from eval_runs r where r.id = e.run_id and e.name like 'private/%%' "
             "and e.answer || e.problems::text || e.verdicts::text <> '[][]' "
             "and r.finished_at < now() - make_interval(days => %s)",
+            "update goal_checks c set reason = '' from runs r where r.id = c.run_id "
+            "and c.reason <> '' and r.finished_at < now() - make_interval(days => %s)",
             "delete from findings where created_at < now() - make_interval(days => %s)",
             "update schedules set task = '' "
             "where task <> '' and ended_at < now() - make_interval(days => %s)",

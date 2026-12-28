@@ -38,6 +38,8 @@ Rules:
 - An agent, its knowledge and a skill reach other people. Put nothing there that is private to this
   person, or that they may not want others to read.
 - Never suggest to keep passwords, keys, health, money matters or gossip about anyone.
+- If you get goals that their agents miss, a change to that agent's instructions may help. Suggest it only
+  if you can tell what to change.
 - Do not suggest again what is on the list of earlier suggestions, also not in other words. A
   declined one was a no.
 - Before you change an agent or a skill, read it with read_agent or read_skill. Keep its language

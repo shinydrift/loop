@@ -21,8 +21,9 @@ from loop_server.guard import Access, current_run_id
 
 LEARNER, TIDIER, DREAMER = "learner", "tidier", "dreamer"
 TEAM_DREAMER = "team-dreamer"
+GOAL_CHECKER = "goal-checker"
 # What loop does by itself, which nobody asks for.
-UPKEEP = (LEARNER, TIDIER, DREAMER, TEAM_DREAMER)
+UPKEEP = (LEARNER, TIDIER, DREAMER, TEAM_DREAMER, GOAL_CHECKER)
 LEARN_INSTRUCTIONS = (files("loop_server") / "memory_learn.md").read_text()
 TIDY_INSTRUCTIONS = (files("loop_server") / "memory_tidy.md").read_text()
 LEARN_ACCESS = {"add_note": Access.ALLOW, "merge_notes": Access.ALLOW}

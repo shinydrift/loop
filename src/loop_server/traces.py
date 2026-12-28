@@ -59,6 +59,24 @@ _TURN = f"""
                 left join emails e on e.run_id = r.id left join pull_requests p on p.run_id = r.id
 """
 
+# The time in which a worker had each run, as worked() counts it, for a query that has those in
+# "shown". What went on between the last sign of a worker that crashed and the next start is not
+# known, so it is left out.
+WORKED = """
+    select run_id, sum(extract(epoch from until - created_at)) filter (where is_held) as seconds
+    from (
+        select e.run_id, e.created_at,
+               lead(e.created_at) over w as until,
+               coalesce(max(e.id) filter (where e.kind = 'started') over w, 0)
+                 > coalesce(max(e.id) filter (where e.kind in ('waiting', 'succeeded', 'failed',
+                     'stopped', 'retry_scheduled', 'limit_reached', 'released')) over w, 0)
+                 and lead(e.kind) over w is distinct from 'started' as is_held
+        from run_events e join shown on shown.id = e.run_id
+        where shown.status in ('succeeded', 'failed')
+        window w as (partition by e.run_id order by e.id)
+    ) steps group by run_id
+"""
+
 TOOLS = {
     "ask_agent": "Ask an agent",
     "run_python": "Run Python",
@@ -232,6 +250,12 @@ class Traces:
 
 def _who(visitor: Visitor) -> dict[str, Any]:
     return {"person": visitor.person, "is_admin": visitor.is_admin, "upkeep": list(UPKEEP)}
+
+
+async def texts(conn, runs: Sequence[UUID]) -> list[tuple[UUID, str, str]]:
+    """What came in and what was answered, as the conversations show it."""
+    cur = await conn.execute(f"{_TURN} where r.id = any(%(ids)s)", {"ids": list(runs)})
+    return [(row["id"], _asked(row), _answer(row)) for row in await cur.fetchall()]
 
 
 async def _with_asked(conn, run_id: UUID) -> list[dict[str, Any]]:

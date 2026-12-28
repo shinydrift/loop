@@ -52,7 +52,7 @@ th { font-size: 13px; font-weight: 500; color: var(--soft) } tr:last-child td { 
 <button>Show</button></form></div>
 <section class="card"><h2>Needs a look</h2>
 {% for one in health.alerts %}
-<div class="alert"><span class="outcome {{ one.kind }}">{{ one.title }}</span><div><strong>{{ one.agent }}</strong>: {{ one.text }}</div>{% if one.link %}<a href="{{ one.link }}">Open the conversation</a>{% endif %}</div>
+<div class="alert"><span class="outcome {{ one.kind }}">{{ one.title }}</span><div><strong>{{ one.agent }}</strong>: {{ one.text }}</div>{% if one.link %}<a href="{{ one.link }}">Open the {{ one.leads_to }}</a>{% endif %}</div>
 {% else %}
 <p class="soft">Nothing right now.</p>
 {% endfor %}

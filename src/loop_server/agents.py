@@ -18,6 +18,7 @@ from loop_server import (
     documents,
     edits,
     email,
+    goals,
     knowledge,
     loom,
     memory,
@@ -36,6 +37,7 @@ from loop_server.db import RunQueue
 from loop_server.documents import Documents
 from loop_server.dreams import INSTRUCTIONS as DREAM_INSTRUCTIONS
 from loop_server.dreams import TEAM_INSTRUCTIONS
+from loop_server.goals import Goals
 from loop_server.guard import Access, connection_of
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
@@ -143,6 +145,9 @@ def build_agents(
     ):
         having = [tool for tool in tools if tool.name in access]
         agents[name] = build_agent(model, saver, queue, having, access, instructions)
+    agents[memory.GOAL_CHECKER] = build_agent(
+        model, saver, queue, goals.goal_tools(Goals(queue.pool)), goals.ACCESS, goals.INSTRUCTIONS
+    )
     return agents
 
 

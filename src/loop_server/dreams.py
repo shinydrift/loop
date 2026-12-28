@@ -11,6 +11,7 @@ people could not change themselves, and what became of suggestions. It never get
 """
 
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from typing import Any
@@ -19,6 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 
+from loop_server.goals import Goals, Standing, in_words, since
 from loop_server.memory import DREAMER, TEAM_DREAMER, start_upkeep
 from loop_server.slack_threads import HEADING
 from loop_server.suggestions import SUGGESTION, Suggestion, Suggestions, in_short
@@ -60,6 +62,7 @@ class Dreams:
     def __init__(self, suggestions: Suggestions) -> None:
         self.suggestions = suggestions
         self.pool: AsyncConnectionPool = suggestions.pool
+        self.goals = Goals(self.pool)
 
     async def queue_dreams(self, now: datetime | None = None, only_for: str | None = None) -> int:
         """Once a night, start one for each person who wrote something since the last.
@@ -110,12 +113,16 @@ class Dreams:
     async def queue_team_dreams(
         self, now: datetime | None = None, only_for: str | None = None
     ) -> int:
-        """Once a night, start one for each admin if others ran into something new."""
+        """Once a night, start one for each admin if others ran into something new, or an agent
+        misses a goal."""
         now = now or datetime.now(UTC)
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 f"""
-                select a.person, d.last, (
+                select a.person, d.last, d.read_to, exists (
+                        select 1 from findings f
+                        where f.created_at > coalesce(d.read_to, '-infinity')
+                          and f.created_at > %(since)s) as is_new, (
                     select left(r.message, 400) {_THEIRS} and r.requested_by = a.person
                     order by r.seq desc limit 1) as message
                 from roles a
@@ -125,9 +132,6 @@ class Dreams:
                                    where agent = %(dreamer)s and requested_by = a.person) d
                           on true
                 where a.role = 'admin' and (%(only)s::text is null or a.person = %(only)s)
-                  and exists (select 1 from findings f
-                              where f.created_at > coalesce(d.read_to, '-infinity')
-                                and f.created_at > %(since)s)
                   and (select count(*) from suggestions s
                        where s.person = a.person and s.status = 'waiting') < %(waiting)s
                 """,
@@ -145,20 +149,28 @@ class Dreams:
             here, last = now.astimezone(zone), row["last"]
             if here.hour < TEAM_HOUR or (last and last.astimezone(zone).date() >= here.date()):
                 continue
-            message = await self._team_message(row["person"], now)
+            missed = await self._missed(row["person"])
+            if not row["is_new"] and not any(since(one, row["read_to"], now) for one in missed):
+                continue
+            message = await self._team_message(row["person"], now, missed)
             async with self.pool.connection() as conn, conn.transaction():
                 key = f"team-dream:{row['person']}:{here.date()}"
                 queued += bool(await start_upkeep(conn, TEAM_DREAMER, row["person"], message, key))
         return queued
 
-    async def _team_message(self, admin: str, now: datetime) -> str:
-        since = now - timedelta(days=TEAM_DAYS)
+    async def _missed(self, person: str) -> list[Standing]:
+        return [one for one in await self.goals.look(person) if one.state == "Missed"]
+
+    async def _team_message(
+        self, admin: str, now: datetime, missed: Sequence[Standing] = ()
+    ) -> str:
+        begin = now - timedelta(days=TEAM_DAYS)
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "select f.about, f.text, f.created_at, r.requested_by as person "
                 "from findings f join runs r on r.id = f.run_id where f.created_at > %s "
                 "order by f.seq desc limit %s",
-                (since, MAX_TEAM),
+                (begin, MAX_TEAM),
             )
             findings = await cur.fetchall()
             of = conn.cursor(row_factory=class_row(Suggestion))
@@ -174,7 +186,7 @@ class Dreams:
                         and a.built_in = 'email' and a.owner <> %s)
                 order by seq desc limit %s
                 """,
-                (since, admin, MAX_TEAM),
+                (begin, admin, MAX_TEAM),
             )
             became = await of.fetchall()
         # Only to tell how many people it were. The numbers mean nothing the next night.
@@ -184,7 +196,9 @@ class Dreams:
             f"about {row['about'] or 'loop itself'}: {row['text']}"
             for row in findings
         ]
-        parts = ["What people ran into, newest first:\n" + "\n".join(lines)]
+        parts = ["What people ran into, newest first:\n" + ("\n".join(lines) or "nothing")]
+        if missed:
+            parts.append(f"Goals that agents miss:\n{in_words(missed)}")
         parts.append(await self._may_change(admin))
         if became:
             parts.append(
@@ -235,6 +249,10 @@ class Dreams:
         if before:
             lines = "\n".join(text for _, text in reversed(before))
             parts.append(f"What they asked in the days before, to see what comes back:\n{lines}")
+        # Admins get theirs in the second step.
+        if await self.suggestions.agents.roles.of(person) != "admin":
+            if missed := await self._missed(person):
+                parts.append(f"Goals that their agents miss:\n{in_words(missed)}")
         parts.append(await self._may_change(person))
         if suggested:
             parts.append(f"Earlier suggestions, newest first:\n{in_short(suggested)}")
