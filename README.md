@@ -186,6 +186,7 @@ It connects out to Slack, so it needs no public address. Then:
 - **The eyes on your message** mean that loop is working on it. They go away with the answer. If that
   takes longer than a minute, it says so once in the thread.
 - **Say "new conversation"** in a thread to start afresh there. See [Long conversations](#long-conversations).
+- **Say "dashboard"** to see what loop did, step by step. See [The dashboard](#the-dashboard).
 - **Ask for something later or regularly**, such as "every weekday at 9, summarise this". The
   answer arrives in the same thread. Repeating work runs at most once an hour. In a direct message,
   loop can list and cancel what you booked in any of your direct messages with it.
@@ -216,6 +217,26 @@ Rules for a team:
 
 A turn of repeating work is skipped while the one before is unfinished. Turns missed while the
 server was down run once. A crash at the wrong moment can post an answer twice, but not lose it.
+
+## The dashboard
+
+Say "dashboard" to loop in Slack. It sends you a link, always as a direct message, that opens a page
+with your conversations: what was asked and answered, and each step in between, with how long it took
+and what it cost. Pick a step to see what went into it and what came back.
+
+- **Admins see everything**: every conversation, of loop and of all agents, and every email draft.
+  Everyone else sees only what was done for them, also in a thread that others wrote in. Losing the
+  role counts at once.
+- **Times are times of work.** Waiting for a person's yes is shown, but not counted.
+- **The link works once and for 10 minutes.** The browser then stays signed in for 7 days, or until
+  you sign out.
+- What loop does for its own upkeep, such as [dreaming](#dreaming) and looking for notes, is not
+  shown, not even to admins.
+- What [`LOOP_KEEP_DAYS`](#guardrails) deletes is gone there too.
+- The pages come from `loop-server api` at `LOOP_PUBLIC_URL`. At `http://127.0.0.1:8000` they open
+  only on the computer that loop runs on, so teammates need an https address.
+
+The pages only show things. To change an agent, ask loop.
 
 ## Your own agents
 

@@ -9,6 +9,7 @@ from loop_server.signin import end_email_agent
 _PEOPLE = """
     select person from sign_ins
     union select person from roles
+    union select person from page_visits
     union select requested_by from schedules where ended_at is null and requested_by is not null
     union select coalesce(v.runs_as, v.saved_by)
         from custom_agents a join custom_agent_versions v on v.agent_id = a.id
@@ -32,6 +33,8 @@ async def end_all(pool: AsyncConnectionPool, person: str) -> None:
         await conn.execute("delete from sign_ins where person = %s", (person,))
         await end_email_agent(conn, person)
         await conn.execute("delete from sign_in_links where person = %s", (person,))
+        await conn.execute("delete from page_links where person = %s", (person,))
+        await conn.execute("delete from page_visits where person = %s", (person,))
         await conn.execute("delete from roles where person = %s", (person,))
         await conn.execute(
             "update schedules set ended_at = now() where requested_by = %s and ended_at is null",
