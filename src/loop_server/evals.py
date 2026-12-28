@@ -35,7 +35,7 @@ from loop_server.config import Settings
 from loop_server.db import Run, RunQueue, columns, insert_run, migrate, open_pool
 from loop_server.guard import PASSING, SpendMeter
 from loop_server.memory import Memory
-from loop_server.plan import PlanProblem
+from loop_server.plan import PlanProblem, PlanUsedUp
 from loop_server.roles import Role, Roles
 from loop_server.simulated import BrokenOff, Conversation, Part, Turn, Verdict
 from loop_server.skills import make_skills
@@ -304,7 +304,8 @@ class Evaluation:
                 if self.plan_failed:
                     return Result(name, problems=["Not run, as the plan cannot answer."], void=True)
                 result = await self.run(name, case)
-                if any(f"{PlanProblem.__name__}: " in problem for problem in result.problems):
+                kinds = [f"{kind.__name__}: " for kind in (PlanProblem, PlanUsedUp)]
+                if any(kind in problem for problem in result.problems for kind in kinds):
                     result.void = self.plan_failed = True
                 return result
 

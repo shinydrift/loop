@@ -29,7 +29,7 @@ PASSED_ON = "passed_on"
 # The errors that are written for people. Others can hold internal details.
 TOLD = (
     *("SpendCapReached", "DayLimitReached", "ModelSilent"),
-    *("AgentRemoved", "NotTheirPlan", "PlanProblem", "RelayAway"),
+    *("AgentRemoved", "NotTheirPlan", "PlanProblem", "PlanUsedUp", "RelayAway"),
 )
 
 # As slack.sender_line writes it. It has the timezone, which the agent may need.

@@ -8,6 +8,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
+from datetime import UTC
 from difflib import unified_diff
 from typing import Any
 from uuid import UUID, uuid4
@@ -34,6 +35,7 @@ from loop_server.custom import (
 )
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
 from loop_server.people import as_person
+from loop_server.plan import PlanUsedUp
 from loop_server.schedules import IN_REACH
 from loop_server.services import CHANGE_PREFIX, service_of
 from loop_server.signin import (
@@ -66,7 +68,8 @@ SLOW_SECONDS = 60
 WORKING = "This is taking a while. I am still working on it, and will answer here."
 NOT_STARTED = "I have not started on this yet. It is waiting for its turn, and I will answer here."
 
-LIMIT_REACHED = "Today's spending limit is reached. {what} {when}."
+LIMIT_REACHED = "Today's spending limit is reached."
+PLAN_USED_UP = "The Claude plan that I run on is used up for now."
 
 LEAVERS_SECONDS = 3600
 MAX_NAMED = 10
@@ -879,28 +882,28 @@ class Delivery:
             return True
 
     async def tell_limit(self) -> bool:
-        """Say once a day that something waits for a daily limit to start over."""
+        """Say once that something waits for a limit to start over."""
         async with self.queue.pool.connection() as conn:
             # For emails, one message to the owner of the inbox stands for all of them.
             cur = await conn.execute(
                 """
                 with limited as materialized (
                     select r.id, r.seq, r.thread_id, r.asked_by, r.available_at, r.agent,
-                           r.requested_by, r.post_to,
+                           r.requested_by, r.post_to, r.error,
                            bool_or(exists (
                                select 1 from run_events e
                                where e.run_id = r.id and e.kind = 'limit_told'
-                                 and e.created_at >= date_trunc('day', now(), 'UTC')
+                                 and (e.detail->>'until')::timestamptz >= r.available_at
                            )) over (partition by case when r.agent = %(email)s then r.requested_by
                                                       else r.id::text end) as is_told
                     from runs r
                     where r.finished_at is null and r.status = 'queued' and r.available_at > now()
                       and exists (select 1 from run_events e
                                   where e.run_id = r.id and e.kind = 'limit_reached'
-                                    and e.created_at >= date_trunc('day', now(), 'UTC'))
+                                    and (e.detail->>'until')::timestamptz = r.available_at)
                 )
-                select r.id, r.available_at, r.agent, r.requested_by, r.post_to, a.name,
-                       c.channel, c.thread_ts
+                select r.id, r.available_at, r.agent, r.requested_by, r.post_to, r.error,
+                       a.name, c.channel, c.thread_ts
                 from limited r left join runs asker on asker.id = r.asked_by
                                left join slack_conversations c
                                    on c.thread_id = coalesce(asker.thread_id, r.thread_id)
@@ -922,29 +925,30 @@ class Delivery:
                 raise
             log.error("Slack refused to say that run %s waits: %s", row["id"], error)
         # Not in a transaction with the message, as stopping the run would have to wait for Slack.
-        await self.queue.log(row["id"], "limit_told")
+        await self.queue.log(row["id"], "limit_told", until=row["available_at"].isoformat())
         return True
 
     async def _say_limit(self, row: dict[str, Any]) -> None:
         # Slack shows each reader their own time.
-        seconds = int(row["available_at"].timestamp())
-        when = f"<!date^{seconds}^{{date_short_pretty}} at {{time}}|at midnight UTC>"
+        until = row["available_at"].astimezone(UTC)
+        plain_time = f"on {until:%d %B at %H:%M} UTC"
+        when = f"<!date^{int(until.timestamp())}^{{date_short_pretty}} at {{time}}|{plain_time}>"
+        why = PLAN_USED_UP if row["error"].startswith(PlanUsedUp.__name__) else LIMIT_REACHED
         if row["channel"]:
             place = {"channel": row["channel"]}
             if row["thread_ts"]:
                 place["thread_ts"] = row["thread_ts"]
-            text = LIMIT_REACHED.format(what="I will go on with this", when=when)
-            text += f" To end it, {how_to_stop(row['channel'])}."
+            text = f"{why} I will go on with this {when}. To end it, {how_to_stop(row['channel'])}."
         elif row["post_to"]:
             place = {"channel": row["post_to"]}
-            text = LIMIT_REACHED.format(what=f"The agent {row['name']} will go on", when=when)
+            text = f"{why} The agent {row['name']} will go on {when}."
         else:
             user = await with_address(self.client, row["requested_by"])
             if user is None:
                 log.warning("nobody in Slack to tell that the drafts of %s wait", row["id"])
                 return
             place = {"channel": user["id"]}
-            text = LIMIT_REACHED.format(what="I will write the drafts for new emails", when=when)
+            text = f"{why} I will write the drafts for new emails {when}."
         await self.client.chat_postMessage(**place, text=text)
 
     async def tell_slow(self) -> bool:

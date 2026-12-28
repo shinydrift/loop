@@ -10,6 +10,7 @@ keeps everyone but LOOP_CLAUDE_PERSON away from it.
 
 import json
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiohttp
@@ -36,6 +37,7 @@ from pydantic import SecretStr
 SECONDS = 300
 # What the relay answers when it gave up on Claude Code.
 TOO_LONG = 504
+SOONEST = timedelta(minutes=5)
 
 FORM = """
 
@@ -55,6 +57,14 @@ class PlanProblem(ModelError):
     def __init__(self, text: str, status: int) -> None:
         super().__init__(text)
         self.status = status
+
+
+class PlanUsedUp(PlanProblem):
+    """The plan has a limit that starts over at a known time."""
+
+    def __init__(self, text: str, status: int, until: datetime) -> None:
+        super().__init__(text, status)
+        self.until = until
 
 
 class RelayAway(ModelConnectionError):
@@ -121,6 +131,10 @@ class ClaudePlan(BaseChatModel):
         text = body.get("error") or f"The Claude relay answered with status {status}."
         if status == TOO_LONG:
             raise PlanSilent(text)
+        if until := body.get("until"):
+            # Not at once, should the time be past already.
+            soonest = datetime.now(UTC) + SOONEST
+            raise PlanUsedUp(text, status, max(datetime.fromtimestamp(until, UTC), soonest))
         raise ModelAPIError(text) if status >= 500 else PlanProblem(text, status)
 
 

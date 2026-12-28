@@ -5,6 +5,7 @@ import asyncio
 import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from scripted import ScriptedModel
+from test_crash import until
 from test_slack import slack  # noqa: F401
 from test_worker import finish, serving
 
@@ -298,7 +299,9 @@ async def test_an_agent_runs_as_someone_else_once_they_agree(
     assert made.waits_for == "bob@acme.test" and not made.is_own("bob@acme.test")
     assert "bob@acme.test, who has not agreed yet" in made.describe()
     await make_due(queue)
-    assert await agents.fire_due() and await scheduled(queue) == []
+    # Not at the first try, if Bob is being asked right now, as that locks the agent.
+    await until(agents.fire_due, 10)
+    assert await scheduled(queue) == []
 
     model = ScriptedModel(steps=["run_agent_as_me"], args={"name": "haiku"})
     async with serving(make_worker(queue, settings, model)):

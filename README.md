@@ -140,7 +140,8 @@ one of loop's parts, the [relay](relay), and starts, stops and recovers with the
   Slack. Then repeat step 3. Nothing has to be restarted.
 - **loop's own rules stay in charge.** Claude Code gets none of its own tools, settings, hooks or
   memory. It can only ask for loop's tools, and loop then blocks, asks you, or runs them as always.
-- **When the plan is used up**, loop says so and does not try again by itself. Your other use of Claude
+- **When the plan is used up**, loop says so in Slack, and goes on by itself once the plan's limit
+  starts over. That can be hours, or days for a weekly limit. Your other use of Claude
   counts towards the same limits. If usage credits are on, the relay stops after the first answer
   that used them.
 - **The spend caps still count**, with what the API would have cost. So `loop-server usage` shows more
@@ -860,7 +861,8 @@ plain environment variables and never restart by themselves.
 - **A daily limit puts work off.** A run that reaches one goes on after midnight UTC, from its last
   finished step. If you raise the limit, it goes on at once. In Slack, loop says so in the thread, and
   the owner of an inbox hears once a day that drafts wait. Summaries of pull requests come later
-  without a note. After three such nights, a run fails. `LOOP_MAX_RUN_USD` still ends
+  without a note. After three such nights, a run fails. The same goes for a [Claude plan](#your-own-claude-plan) that
+  is used up, until its own limit starts over. `LOOP_MAX_RUN_USD` still ends
   a run for good.
 - **Nobody can use up the whole day.** Emails and new pull requests together get at most
   `LOOP_MAX_OUTSIDE_DAY_USD` ($5) of it, and each person `LOOP_MAX_PERSON_DAY_USD` ($5).

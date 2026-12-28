@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections import defaultdict
+from datetime import UTC, datetime, timedelta
 
 import pytest_asyncio
 from aiohttp import WSMsgType, web
@@ -585,6 +586,23 @@ async def test_people_hear_once_that_an_answer_waits_for_tomorrow(queue, slack):
     # Someone can still end it instead.
     await slack.event("UBOB", "<@UBOT> stop", "C1", ts="7.0", thread_ts="6.0")
     assert (await slack.said("C1", 2))[1:] == ["Stopped."]
+
+
+async def test_people_hear_each_time_that_the_plan_is_used_up(queue, slack):
+    await slack.event("UALICE", "one", ts="5.0")
+    for hours in (1, 6):
+        run = await queue.claim(30, 5)
+        until = datetime.now(UTC) + timedelta(hours=hours)
+        await queue.put_off(run, "PlanUsedUp: You've hit your limit", until)
+        text = (await slack.said("D1", 1 if hours == 1 else 2))[-1]
+        assert "Claude plan" in text and f"<!date^{int(until.timestamp())}^" in text
+        await asyncio.sleep(0.3)
+        async with queue.pool.connection() as conn:
+            await conn.execute("update runs set available_at = now()")
+    # Another try a little later, for another reason, is not about the limit.
+    await queue.retry(await queue.claim(30, 5), "ConnectionError: x", 60)
+    await asyncio.sleep(0.3)
+    assert len(slack.texts("D1")) == 2
 
 
 async def test_the_owner_of_an_inbox_hears_once_that_drafts_wait(queue, slack):

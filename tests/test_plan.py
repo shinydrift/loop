@@ -21,6 +21,7 @@ from langchain_core.exceptions import ModelAPIError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import SecretStr
+from test_guard import put_off
 from test_worker import finish, serving
 
 from loop_server import pulls
@@ -32,7 +33,7 @@ from loop_server.db import insert_run
 from loop_server.evals import Case, evaluate
 from loop_server.guard import Access
 from loop_server.models import make_model
-from loop_server.plan import PlanProblem, PlanSilent, RelayAway, entries
+from loop_server.plan import PlanProblem, PlanSilent, PlanUsedUp, RelayAway, entries
 from loop_server.worker import Worker
 
 SCRIPT = Path(__file__).parent.parent / "relay" / "claude_relay.py"
@@ -311,12 +312,29 @@ async def test_only_a_plan_will_do(claude, plan_settings, status):
     assert not claude.calls
 
 
-async def test_a_used_up_plan_is_told_and_not_tried_again(queue, claude, plan_settings):
-    limit = {"status": "rejected", "resetsAt": time.time() + 3600}
+async def test_a_run_goes_on_when_the_plan_starts_over(queue, claude, plan_settings):
+    until = int(time.time()) + 3600
     words = "You've hit your 5-hour limit"
-    claude.plan(failure(words, limit=limit, api_error_status=429))
-    run = await ask(queue, plan_settings)
-    assert run.error == f"PlanProblem: {words}" and len(claude.calls) == 1
+    limit = {"status": "rejected", "resetsAt": until}
+    claude.plan(failure(words, limit=limit, api_error_status=429), answer(text("noon")))
+    agent = build_agent(make_model(plan_settings), AsyncPostgresSaver(queue.pool), queue, [])
+    run = await queue.enqueue("What time is it?", requested_by=OWNER)
+    async with serving(Worker(queue, agent, plan_settings)):
+        waits = await put_off(queue, run)
+        assert waits.available_at.timestamp() == until and waits.attempt == 0
+        assert waits.error == f"PlanUsedUp: {words}" and len(claude.calls) == 1
+        async with queue.pool.connection() as conn:
+            await conn.execute("update runs set available_at = now()")
+        [done] = await finish(queue, run)
+    assert (done.status, done.output) == ("succeeded", "noon")
+
+
+async def test_a_limit_that_should_be_over_is_not_tried_at_once(claude, plan_settings):
+    limit = {"status": "rejected", "resetsAt": time.time() - 60}
+    claude.plan(failure("Limit", limit=limit, api_error_status=429))
+    with pytest.raises(PlanUsedUp) as found:
+        await make_model(plan_settings).ainvoke("hi")
+    assert found.value.until.timestamp() > time.time() + 200
 
 
 async def test_a_passing_failure_can_be_tried_again(claude, plan_settings):

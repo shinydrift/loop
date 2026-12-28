@@ -32,7 +32,7 @@ from loop_server.guard import (
     SpendMeter,
 )
 from loop_server.memory import Memory, owner_of
-from loop_server.plan import PlanProblem
+from loop_server.plan import PlanProblem, PlanUsedUp
 from loop_server.retention import delete_old
 from loop_server.schedules import Schedules
 from loop_server.skills import make_skills
@@ -121,12 +121,12 @@ def without_old_notes(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
 SILENT_TRIES = 2
 SILENT_PAUSE = 30
 
-# For so many nights, a run waits for a daily limit to start over.
+# For so many nights, a run waits for a limit to start over.
 MAX_NIGHTS = 3
 
 
 class Worker:
-    # Whether a run goes on tomorrow when a daily limit is reached.
+    # Whether a run goes on later when a daily limit is reached, or the Claude plan is used up.
     puts_off = True
 
     def __init__(
@@ -276,7 +276,7 @@ class Worker:
             return
         text = f"{type(error).__name__}: {error}"
         # The next message would have to wait for a handover. It can go without.
-        if isinstance(error, DayLimitReached) and self.puts_off and not run.purpose:
+        if isinstance(error, DayLimitReached | PlanUsedUp) and self.puts_off and not run.purpose:
             if await self.queue.days_put_off(run.id) < MAX_NIGHTS:
                 await self.queue.put_off(run, text, error.until)
                 log.info("run %s: waits for %s. %s", run.id, error.until, error)
