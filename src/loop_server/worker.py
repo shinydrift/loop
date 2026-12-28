@@ -23,6 +23,7 @@ from loop_server.config import Settings
 from loop_server.conversations import Conversations, Part
 from loop_server.custom import PREFIX, AgentRemoved, CustomAgents
 from loop_server.db import Run, RunQueue, note_outside_text
+from loop_server.dreams import Dreams
 from loop_server.guard import (
     HANDOVER,
     PURPOSE_KEY,
@@ -33,12 +34,14 @@ from loop_server.guard import (
     SpendCapReached,
     SpendMeter,
 )
-from loop_server.memory import Memory, owner_of
+from loop_server.knowledge import make_knowledge
+from loop_server.memory import DREAMER, Memory, owner_of
 from loop_server.models import Models
 from loop_server.plan import PlanProblem, PlanUsedUp
 from loop_server.retention import delete_old
 from loop_server.schedules import Schedules
 from loop_server.skills import make_skills
+from loop_server.suggestions import Suggestions, expire
 from loop_server.tuning import Tuning
 
 log = logging.getLogger(__name__)
@@ -160,6 +163,8 @@ class Worker:
             queue.pool, make_skills(settings, queue.pool), settings.assistant_skills
         )
         self.memory = Memory(queue.pool)
+        self.suggestions = Suggestions(queue.pool, self.itself, make_knowledge(settings))
+        self.dreams = Dreams(self.suggestions)
         self.conversations = Conversations(queue.pool)
         self._tidied_at = float("-inf")
 
@@ -211,11 +216,17 @@ class Worker:
         """Queue the work that is due by the clock."""
         while await self.schedules.fire_due() or await self.custom.fire_due():
             pass
+        while await self.suggestions.save_next():
+            pass
         if time.monotonic() - self._tidied_at > TIDY_CHECK_SECONDS:
             await self.queue.expire_actions(self.settings.approval_hours)
             if self.settings.keep_days:
                 await delete_old(self.queue.pool, self.settings.keep_days)
             await self.memory.queue_tidying()
+            await expire(self.queue.pool)
+            if self.settings.max_dream_usd and DREAMER in self.agents:
+                plan = self.settings.claude_person if self.settings.uses_plan else None
+                await self.dreams.queue_dreams(only_for=plan)
             self._tidied_at = time.monotonic()
 
     async def process(self, run: Run) -> None:
@@ -256,6 +267,8 @@ class Worker:
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
         is_own, knows = True, ""
         chosen = await self._chosen_model(run)
+        if run.agent == DREAMER:
+            meter.most = self.settings.max_dream_usd
         if chosen:
             meter.use(self.models.settings_for(chosen))
         if self.build_custom and run.agent.startswith(PREFIX):

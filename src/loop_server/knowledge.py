@@ -145,6 +145,12 @@ class Changes:
             )
             run = await cur.fetchone()
         agent, person = await self.agents.of_run(run["agent"]), run["requested_by"]
+        return agent, person, await self.check(agent, person, tool_name, args)
+
+    async def check(
+        self, agent: CustomAgent, person: str | None, tool_name: str, args: dict[str, Any]
+    ) -> list[Entry]:
+        """Raises Refused if this person may not do that. Returns the entries that would go."""
         if not person or (person != agent.owner and await self.agents.roles.of(person) != "admin"):
             raise Refused(f"Only {agent.owner}, who owns this agent, or an admin can change that.")
         text = str(args.get("text", ""))
@@ -159,12 +165,12 @@ class Changes:
         if tool_name == "remove_knowledge":
             if not there:
                 raise Refused("You do not know this. Repeat the text exactly.")
-            return agent, person, there
+            return there
         if there:
             raise Refused("You know this already.")
         if len(entries) >= MAX_ENTRIES:
             raise Refused(f"You know {MAX_ENTRIES} things already. Something has to go first.")
-        return agent, person, []
+        return []
 
     async def add(self, run_id: UUID, call_id: str, text: str) -> None:
         agent, person, _ = await self._check(run_id, "add_knowledge", {"text": text})

@@ -269,6 +269,8 @@ class SpendMeter(AsyncCallbackHandler):
         self.began: dict[UUID, float] = {}
         # Whether the last call ended because the model did not answer.
         self.silent = False
+        # For a run that may spend less than others.
+        self.most: Decimal | None = None
 
     def use(self, settings: Settings) -> None:
         """Another model than the server's usual one, before the first call."""
@@ -288,10 +290,9 @@ class SpendMeter(AsyncCallbackHandler):
         run, day, ends = await self.queue.spent(self.loop_run_id)
         # Read each time, as an admin can change them at any moment.
         limits = self.settings.model_copy(update=await self.queue.limits())
-        if run >= limits.max_run_usd:
-            raise SpendCapReached(
-                f"This run has spent ${run:.2f} of its ${limits.max_run_usd} limit."
-            )
+        most = min(limits.max_run_usd, self.most or limits.max_run_usd)
+        if run >= most:
+            raise SpendCapReached(f"This run has spent ${run:.2f} of its ${most} limit.")
         if day >= limits.max_day_usd:
             raise DayLimitReached(
                 f"Today's runs have spent ${day:.2f} of the ${limits.max_day_usd} daily "

@@ -164,11 +164,15 @@ class Admin:
 
     async def make(self, run_id: UUID, call_id: str, tool_name: str, args: dict[str, Any]) -> None:
         """Make a change that was approved. The guard calls this once at most."""
+        shown = await RunQueue(self.pool).preview_of(run_id, call_id)
+        await self.save(run_id, tool_name, args, shown["version"])
+
+    async def save(self, run_id: UUID, tool_name: str, args: dict[str, Any], version: str) -> None:
+        """version: what was there when the person saw the change."""
         person = await self._check(run_id, tool_name, args)
         is_itself = tool_name == "change_loop"
         old = await self.itself() if is_itself else _load(await self.shared.current(), args["name"])
-        shown = await RunQueue(self.pool).preview_of(run_id, call_id)
-        if shown["version"] != _version(old):
+        if version != _version(old):
             raise Refused("It was changed since they were asked. Look at it again.")
         async with self.pool.connection() as conn:
             if is_itself:

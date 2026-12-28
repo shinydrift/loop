@@ -20,7 +20,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.email import CODE_REASONS, LITTLE_EDITING
 from loop_server.guard import Access, current_run_id
-from loop_server.memory import LEARNER, TIDIER
+from loop_server.memory import UPKEEP
 
 ACCESS = {"look_up_activity": Access.ALLOW}
 
@@ -164,7 +164,7 @@ class Activity:
             "outcome": outcome,
             "code_reasons": list(CODE_REASONS),
             "little": LITTLE_EDITING,
-            "upkeep": [LEARNER, TIDIER],
+            "upkeep": list(UPKEEP),
         }
         try:
             total, groups, items = await self._find(values, names, show_each)
@@ -294,7 +294,8 @@ def activity_tools(activity: Activity) -> list[BaseTool]:
             agent: Only that of one agent, by its name. "assistant" is you.
             started_by: "email" and "pull request" are new ones that came in. "message" is one to
                 you or an agent in Slack, "schedule" is booked work, "assistant" is a question that
-                you asked an agent, and "upkeep" is work on notes and long conversations.
+                you asked an agent, and "upkeep" is work on notes, on long conversations and on
+                suggestions.
             outcome: For an email, "draft saved", "no reply needed" (the agent decided so),
                 "skipped as automatic" (such as newsletters, without a model), "draft not needed"
                 (it was answered already, or a newer one came), or as for all: "done", "failed",
