@@ -3,6 +3,8 @@
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
 
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -10,6 +12,8 @@ from langgraph.graph.state import CompiledStateGraph
 
 from loop_server import (
     admin,
+    connection_admin,
+    connections,
     custom,
     documents,
     edits,
@@ -24,10 +28,12 @@ from loop_server import (
 )
 from loop_server.admin import Admin, Rules
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
+from loop_server.connection_admin import ConnectionAdmin
+from loop_server.connections import Connections
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue
 from loop_server.documents import Documents
-from loop_server.guard import Access
+from loop_server.guard import Access, connection_of
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
 from loop_server.signin import SignIns
@@ -57,6 +63,7 @@ def build_agents(
     known: Knowledge | None = None,
     written: Documents | None = None,
     shared: Skills | None = None,
+    connected: Connections | None = None,
     assistant_skills: Sequence[str] = (),
 ) -> dict[str, CompiledStateGraph]:
     saver = AsyncPostgresSaver(queue.pool)
@@ -93,13 +100,17 @@ def build_agents(
             instructions += skills.INSTRUCTIONS
             having = admins.having if admins else skills.has(shared, assistant_skills)
             opening = [skills.open_tool(having)]
-    rules = Rules(CustomAgents(queue.pool, shared), admins)
+    connecting = None
+    if connected:
+        instructions += connection_admin.ABOUT
+        connecting = ConnectionAdmin(connected, CustomAgents(queue.pool))
+    rules = Rules(CustomAgents(queue.pool, shared), admins, connecting)
     agents = {
         "assistant": build_agent(
             model,
             saver,
             queue,
-            [*make_tools(queue.pool, shared, admins), *opening, *code, *github],
+            [*make_tools(queue.pool, shared, admins, connecting), *opening, *code, *github],
             {**ACCESS, **services.ACCESS} if github else ACCESS,
             instructions,
             refusal=rules.refusal,
@@ -144,6 +155,7 @@ class CustomBuilder:
         known: Knowledge | None = None,
         written: Documents | None = None,
         shared: Skills | None = None,
+        connected: Connections | None = None,
     ) -> None:
         self.model = model
         self.queue = queue
@@ -157,8 +169,16 @@ class CustomBuilder:
         self.tools["documents"] = documents.document_tools(queue.pool, written) if written else []
         self.known = known
         self.shared = shared
+        self.connected = connected
         self.changes = Changes(queue.pool, known) if known else None
         self.tools["knowledge"] = knowledge.knowledge_tools(self.changes) if self.changes else []
+
+    async def _preview(
+        self, run_id: UUID, tool_name: str, args: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if self.connected and connection_of(tool_name):
+            return await self.connected.preview(run_id, tool_name, args)
+        return await self.edits.preview(run_id, tool_name, args) if self.edits else None
 
     async def build(self, key: str, person: str | None) -> Built:
         """The agent, with the access it has when it works for this person."""
@@ -221,17 +241,21 @@ class CustomBuilder:
             instructions += skills.INSTRUCTIONS
             tools.append(skills.open_tool(skills.has(now, agent.skills)))
             knows += now.as_text(agent.skills)
+        allowed = {tool.name: custom.access(tool.name, is_own, trusted) for tool in tools}
+        connected = await self.connected.tools_for(agent.tools) if self.connected else []
+        if connected:
+            instructions += connections.INSTRUCTIONS
+        for tool, usual in connected:
+            tools.append(tool)
+            allowed[tool.name] = usual if is_own or tool.name in trusted else Access.ASK
         graph = build_agent(
             self.model,
             AsyncPostgresSaver(self.queue.pool),
             self.queue,
             tools,
-            {
-                **FILE_ACCESS,
-                **{tool.name: custom.access(tool.name, is_own, trusted) for tool in tools},
-            },
+            {**FILE_ACCESS, **allowed},
             instructions,
             refusal=self.changes and self.changes.refusal,
-            preview=self.edits and self.edits.preview,
+            preview=self._preview,
         )
         return Built(graph, is_own, knows)

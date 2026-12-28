@@ -72,6 +72,7 @@ class Conversations:
             cur = await conn.execute(
                 "update runs r set part = coalesce(r.part, t.part), "
                 "outside_text = r.outside_text or t.outside_text, "
+                "outside_from = array(select distinct unnest(r.outside_from || t.outside_from)), "
                 "notes = coalesce(r.notes, %s) from threads t "
                 "where r.id = %s and t.id = r.thread_id returning r.part, t.handover, "
                 "t.handover is not null and t.carries_files as carries_files",
@@ -115,7 +116,7 @@ class Conversations:
             await conn.execute("select 1 from threads where id = %s for update", (thread_id,))
             cur = await conn.execute(
                 "update threads set part = part + 1, began_part = part + 1, handover = null, "
-                "outside_text = false, private_to = null "
+                "outside_text = false, outside_from = '{}', private_to = null "
                 "where id = %s and not exists "
                 "(select 1 from runs where thread_id = threads.id and finished_at is null)",
                 (thread_id,),

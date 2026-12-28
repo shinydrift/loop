@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import aiohttp
+import httpx2
 from psycopg.rows import dict_row
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
@@ -23,6 +24,13 @@ from slack_sdk.web.async_client import AsyncWebClient
 from loop_server import email, leavers, pulls
 from loop_server.asking import TOLD, can_be_asked
 from loop_server.config import SlackSettings
+from loop_server.connections import (
+    NAME,
+    Connection,
+    Connections,
+    Unreachable,
+    make_connections,
+)
 from loop_server.conversations import Conversations
 from loop_server.custom import (
     CHANGES_KNOWLEDGE,
@@ -33,7 +41,9 @@ from loop_server.custom import (
     addressed,
 )
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
+from loop_server.guard import connection_of
 from loop_server.manage import what_changes
+from loop_server.oauth import Failed
 from loop_server.people import as_person
 from loop_server.plan import PlanUsedUp
 from loop_server.schedules import IN_REACH
@@ -100,6 +110,10 @@ QUESTIONS = {
     "remove_knowledge": "shall I remove this for everyone who uses it?",
 }
 
+# Where links may lead in an answer by an agent that read what others wrote, besides GitHub.
+LINK_SITES = """array(select links_to from connections
+                   where links_to is not null and removed_at is null) as link_sites"""
+
 # Slack errors worth another try. Any other means the message can never be posted.
 PASSING_ERRORS = {
     "fatal_error",
@@ -122,7 +136,10 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     me = await client.auth_test()
     sign_ins = make_sign_ins(queue.pool, settings)
     await use_emails(queue, client)
-    app = make_app(queue, client, me["team_id"], sign_ins, settings.is_local, me["user_id"])
+    connections = make_connections(queue.pool, settings, sign_ins)
+    app = make_app(
+        queue, client, me["team_id"], sign_ins, settings.is_local, me["user_id"], connections
+    )
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
     watching = asyncio.create_task(forget_leavers(queue, Members(client, me["team_id"])))
@@ -225,8 +242,13 @@ class Connecting:
     """Connects people's own accounts, without a model in between."""
 
     def __init__(
-        self, client: AsyncWebClient, sign_ins: SignIns | None, is_local: bool = False
+        self,
+        client: AsyncWebClient,
+        sign_ins: SignIns | None,
+        is_local: bool = False,
+        connections: Connections | None = None,
     ) -> None:
+        self.connections = connections
         self.client = client
         self.is_local = is_local
         self.sign_ins = sign_ins
@@ -293,6 +315,90 @@ class Connecting:
         if private is not place:
             await self._say(place, "I sent you a direct message to connect your Gmail.")
 
+    async def handle_connection(
+        self,
+        change: str,
+        connection: Connection,
+        person: str,
+        user_id: str,
+        place: dict[str, str],
+        is_admin: bool,
+    ) -> None:
+        """The same for a system that an admin connected."""
+        name = connection.name
+        if connection.sign_in == "none":
+            await self._say(place, f"{name} needs no sign-in, so there is nothing to do.")
+            return
+        if self.sign_ins is None:
+            await self._say(place, "Sign-ins are not set up on this server yet.")
+            return
+        if change == "disconnect":
+            await self.sign_ins.drop_link(person, connection.service)
+            had_one = await self.sign_ins.forget(person, connection.service)
+            text = f"Your {name} is disconnected, and I deleted the sign-in. "
+            text += "If you want it gone there too, withdraw it in your account."
+            await self._say(place, text if had_one else f"Your {name} is not connected.")
+            return
+        private = place if place["channel"].startswith("D") else {"channel": user_id}
+        use = "Agents use your account only when they work for you."
+        if connection.sign_in == "key":
+            text = f"To connect {name}, give me your key for it in this form. Never send it as a "
+            text += f"message. {use}"
+            await self._offer_form(private, text, "Enter your key", f"key:{connection.id}")
+        else:
+            try:
+                link = await self.connections.start_link(connection, person)
+            except (Failed, httpx2.HTTPError) as error:
+                await self._say(place, f"I could not begin the sign-in for {name}. {error}")
+                return
+            if link:
+                where = " It only works in a browser on the computer that I run on."
+                await self._say(
+                    private,
+                    f"To connect {name}, <{link}|sign in there with your own account>. The link "
+                    f"works once, for {LINK_MINUTES} minutes. Do not share it. "
+                    f"{use}{where if self.is_local else ''}",
+                )
+            elif is_admin:
+                await self._offer_form(
+                    private,
+                    f"{name} does not let me introduce myself, so you have to set up an app there "
+                    f"by hand first. Give it this return address: {self.connections.redirect} "
+                    "Then enter here what you got for it.",
+                    "Enter the app's details",
+                    f"app:{connection.id}",
+                )
+            else:
+                text = f'An admin first has to set up {name}, by sending me "connect {name}".'
+                await self._say(place, text)
+                return
+        if private is not place:
+            await self._say(place, f"I sent you a direct message to connect {name}.")
+
+    async def _offer_form(self, place: dict[str, str], text: str, label: str, value: str) -> None:
+        button = {
+            "type": "button",
+            "action_id": "open_form",
+            "value": value,
+            "text": {"type": "plain_text", "text": label},
+            "style": "primary",
+        }
+        blocks = [mrkdwn(text), {"type": "actions", "elements": [button]}]
+        await self.client.chat_postMessage(**place, text=text, blocks=blocks, unfurl_links=False)
+
+    async def save_form(
+        self, connection: Connection, person: str, asked: str, values: dict[str, str]
+    ) -> str:
+        """Returns what to tell the person. Raises Failed or Unreachable."""
+        if asked == "app":
+            await self.connections.set_app(connection, values["id"], values.get("secret") or None)
+            return f'Saved. Now everyone can connect: send me "connect {connection.name}".'
+        await self.connections.save_key(connection, person, values["key"])
+        return (
+            f"Your {connection.name} is connected. Agents use your key only when they work for "
+            f'you. To undo this, say "disconnect {connection.name}".'
+        )
+
     async def _finish(self, person: str, code: Code, private: dict[str, str]) -> None:
         try:
             tokens = await self.sign_ins.github.wait(code)
@@ -323,11 +429,13 @@ def make_app(
     sign_ins: SignIns | None = None,
     is_local: bool = False,
     my_id: str = "",
+    connections: Connections | None = None,
 ) -> AsyncApp:
     app = AsyncApp(client=client, request_verification_enabled=False)
     members = Members(client, team_id)
     custom = CustomAgents(queue.pool)
-    connecting = Connecting(client, sign_ins, is_local)
+    connections = connections or Connections(queue.pool, sign_ins)
+    connecting = Connecting(client, sign_ins, is_local, connections)
     threads = SlackThreads(queue.pool, client)
 
     async def receive(event: dict[str, Any]) -> None:
@@ -352,6 +460,14 @@ def make_app(
             if asked := re.fullmatch(r"(connect|disconnect) (github|gmail)[ .!]*", text, re.I):
                 change, service = asked[1].lower(), asked[2].lower()
                 await connecting.handle(change, service, person, user["id"], place)
+                return
+            if (asked := re.fullmatch(rf"(connect|disconnect) ({NAME})[ .!]*", text, re.I)) and (
+                connection := await connections.named(asked[2])
+            ):
+                is_admin = await custom.roles.of(person) == "admin"
+                await connecting.handle_connection(
+                    asked[1].lower(), connection, person, user["id"], place, is_admin
+                )
                 return
             chosen = "assistant"
             # "name: message" starts a conversation with an agent that someone made.
@@ -477,7 +593,89 @@ def make_app(
         shown = [b for b in body["message"]["blocks"] if b["type"] != "actions"]
         await respond(text=outcome, blocks=[*shown, mrkdwn(outcome)], replace_original=True)
 
+    async def who_and_what(user_id: str, value: str) -> tuple[str, str, Connection] | None:
+        """Who uses a form, what it asks for, and the connection. None if they may not."""
+        asked, _, connection_id = value.partition(":")
+        user = await members.find(user_id)
+        person = person_of(user) if user else None
+        connection = await connections.of_service(f"connection:{connection_id}")
+        if person is None or connection is None:
+            return None
+        if asked == "app" and await custom.roles.of(person) != "admin":
+            return None
+        return person, asked, connection
+
+    @app.action("open_form")
+    async def on_open_form(
+        ack: Callable[..., Awaitable], body: dict[str, Any], action: dict[str, Any], respond
+    ) -> None:
+        await ack()
+        found = await who_and_what(body["user"]["id"], action["value"])
+        if found is None:
+            text = "This form is not for you, or the connection is gone."
+            await respond(text, response_type="ephemeral", replace_original=False)
+            return
+        _, asked, connection = found
+        await client.views_open(
+            trigger_id=body["trigger_id"], view=form(asked, connection.name, action["value"])
+        )
+
+    @app.view("connection_form")
+    async def on_form(
+        ack: Callable[..., Awaitable], body: dict[str, Any], view: dict[str, Any]
+    ) -> None:
+        # Slack closes the form with this. What follows can take longer than Slack waits.
+        await ack()
+        user_id = body["user"]["id"]
+        values = {
+            name: (field["value"].get("value") or "").strip()
+            for name, field in view["state"]["values"].items()
+        }
+        try:
+            found = await who_and_what(user_id, view["private_metadata"])
+            if found is None:
+                text = "Nothing was saved, as this form is not for you or the connection is gone."
+            else:
+                person, asked, connection = found
+                text = await connecting.save_form(connection, person, asked, values)
+        except Unreachable:
+            text = "That key does not work there, or the service did not answer. I did not save it."
+        except Failed as error:
+            text = f"Nothing was saved. {error}"
+        except Exception as error:
+            # Without its text, which could hold what was typed in.
+            log.error("could not save a connection form: %s", type(error).__name__)
+            text = "Something went wrong, and nothing was saved. Please try again."
+        await client.chat_postMessage(channel=user_id, text=text)
+
     return app
+
+
+FORMS = {
+    "key": [("key", "Your key", False)],
+    "app": [("id", "Client ID", False), ("secret", "Client secret, if it has one", True)],
+}
+
+
+def form(asked: str, name: str, value: str) -> dict[str, Any]:
+    """A Slack form for what must not be in a message, as messages are kept and searched."""
+    return {
+        "type": "modal",
+        "callback_id": "connection_form",
+        "private_metadata": value,
+        "title": {"type": "plain_text", "text": f"Connect {name}"[:24]},
+        "submit": {"type": "plain_text", "text": "Save"},
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": field,
+                "optional": optional,
+                "label": {"type": "plain_text", "text": label},
+                "element": {"type": "plain_text_input", "action_id": "value"},
+            }
+            for field, label, optional in FORMS[asked]
+        ],
+    }
 
 
 def read_text(event: dict[str, Any]) -> str:
@@ -624,6 +822,7 @@ class Delivery:
                     or await self.post_scheduled()
                     or await self.post_pull_request()
                     or await self.tell_trouble()
+                    or await self.tell_changed_tool()
                     or await self.ask_runner()
                     or await self.tell_limit()
                     or await self.tell_slow()
@@ -712,9 +911,9 @@ class Delivery:
 
     async def deliver_run(self) -> bool:
         run = await self._post_next(
-            """
+            f"""
             select r.id, r.id as run_id, r.agent, r.status, r.output, r.error, r.outside_text,
-                   r.idempotency_key, c.channel, c.thread_ts,
+                   r.idempotency_key, c.channel, c.thread_ts, {LINK_SITES},
                    exists (select 1 from pull_requests p join runs f on f.id = p.run_id
                            where f.thread_id = r.thread_id) as about_pull_request
             from runs r join slack_conversations c on c.thread_id = r.thread_id
@@ -738,9 +937,9 @@ class Delivery:
         """Post what an agent did by itself, as the start of a conversation with it."""
         async with self.queue.pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
-                """
+                f"""
                 select r.id as run_id, r.thread_id, r.agent, r.status, r.output, r.error, r.post_to,
-                       r.outside_text, a.name
+                       r.outside_text, a.name, {LINK_SITES}
                 from runs r join custom_agent_versions v on r.agent = 'custom:' || v.id
                             join custom_agents a on a.id = v.agent_id
                 where r.post_to is not null and r.finished_at is not null
@@ -850,6 +1049,40 @@ class Delivery:
                 log.error("Slack refused a message for channel %s: %s", row["channel"], error)
             await conn.execute(
                 "update custom_agents set trouble_told = true where id = %s", (row["id"],)
+            )
+            return True
+
+    async def tell_changed_tool(self) -> bool:
+        """Tell the admins once that a service changed a tool, so that it is off now."""
+        async with self.queue.pool.connection() as conn, conn.transaction():
+            cur = await conn.execute(
+                "select t.connection_id, t.name, c.name as connection from connection_tools t "
+                "join connections c on c.id = t.connection_id where not t.changed_told "
+                "and c.removed_at is null limit 1 for update of t skip locked"
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            text = show_hidden(
+                f"{row['connection']} changed what it says about its tool {row['name'][:200]}, so "
+                "agents cannot use it now. To see the difference and decide, ask me to switch it "
+                "on again."
+            )
+            cur = await conn.execute("select person from roles where role = 'admin'")
+            for admin in await cur.fetchall():
+                try:
+                    if user := await with_address(self.client, admin["person"]):
+                        await self.client.chat_postMessage(
+                            channel=user["id"], blocks=[plain(text)], text=text
+                        )
+                except SlackApiError as error:
+                    if error.response["error"] in PASSING_ERRORS:
+                        raise
+                    log.error("Slack refused a message for an admin: %s", error)
+            await conn.execute(
+                "update connection_tools set changed_told = true "
+                "where connection_id = %s and name = %s",
+                (row["connection_id"], row["name"]),
             )
             return True
 
@@ -1064,7 +1297,7 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
     if run["agent"] == pulls.AGENT or run.get("about_pull_request"):
         text = pulls.without_links(text)
     elif run.get("outside_text"):
-        text = pulls.only_github_links(text)
+        text = pulls.only_safe_links(text, run.get("link_sites") or ())
     return [
         {"markdown_text": text[start : start + MESSAGE_CHARACTERS]}
         for start in range(0, len(text), MESSAGE_CHARACTERS)
@@ -1105,6 +1338,8 @@ def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
 def question_for(tool: str) -> str:
     if tool.startswith(CHANGE_PREFIX):
         return "shall I make this change?"
+    if connection := connection_of(tool):
+        return f"may I use `{tool.removeprefix(connection)[2:]}` of {connection} with this?"
     if service := service_of(tool):
         return f"may I look this up in {service} with your access?"
     return QUESTIONS.get(tool) or f"may I use `{tool}` with this?"

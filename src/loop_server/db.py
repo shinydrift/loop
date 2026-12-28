@@ -162,12 +162,17 @@ async def log_event(
     )
 
 
-async def note_outside_text(conn: AsyncConnection, run_id: UUID) -> None:
-    """Remember that this run is about to read what others wrote. See 013_outside_text.sql."""
+async def note_outside_text(conn: AsyncConnection, run_id: UUID, source: str = "other") -> None:
+    """Remember that this run is about to read what others wrote. See 013_outside_text.sql.
+
+    source: the connection that the text comes from, if it is one.
+    """
+    others = "array_remove(outside_from, %(source)s::text)"
+    add = f"outside_text = true, outside_from = {others} || %(source)s::text"
     await conn.execute(
-        "with r as (update runs set outside_text = true where id = %s returning thread_id) "
-        "update threads set outside_text = true where id = (select thread_id from r)",
-        (run_id,),
+        f"with r as (update runs set {add} where id = %(run)s returning thread_id) "
+        f"update threads set {add} where id = (select thread_id from r)",
+        {"source": source, "run": run_id},
     )
 
 
@@ -630,10 +635,15 @@ class RunQueue:
             (run_id,),
         )
 
-    async def has_outside_text(self, run_id: UUID) -> bool:
+    async def has_outside_text(self, run_id: UUID, besides: str | None = None) -> bool:
+        """besides: a connection whose own text does not count."""
         async with self.pool.connection() as conn:
-            cur = await conn.execute("select outside_text from runs where id = %s", (run_id,))
-            return (await cur.fetchone())["outside_text"]
+            cur = await conn.execute(
+                "select outside_text and (%(but)s::text is null or outside_from <> "
+                "array[%(but)s::text]) as has from runs where id = %(run)s",
+                {"but": besides, "run": run_id},
+            )
+            return (await cur.fetchone())["has"]
 
     async def can_ask(self, run_id: UUID) -> bool:
         """Whether a question gets to a person. Not from an agent that ran by its schedule, which

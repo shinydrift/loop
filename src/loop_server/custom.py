@@ -21,8 +21,9 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from loop_server.config import REPOSITORY
+from loop_server.connections import known_tools
 from loop_server.db import RunQueue, clean, insert_run, note_outside_text
-from loop_server.guard import Access, NotPossible, current_run_id
+from loop_server.guard import Access, NotPossible, connection_of, current_run_id
 from loop_server.memory import LEARNER, TIDIER
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
@@ -305,19 +306,26 @@ class CustomAgents:
     async def trusted_with(
         self, key: str, person: str | None, since: datetime | None = None
     ) -> set[str | None]:
-        """The services that this person once let this version read with their access.
+        """The services that this person once let this version read with their access, and the
+        tools of connections that they let it use from then on.
 
         since: when it last learned something from someone else, which counts like a new version.
         """
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select distinct a.tool from actions a join runs r on r.id = a.run_id "
+                "select distinct a.tool, a.preview->>'lasts' = 'true' as lasts "
+                "from actions a join runs r on r.id = a.run_id "
                 "where r.agent = %s and r.requested_by = %s "
                 "and r.created_at > coalesce(%s, '-infinity'::timestamptz) "
                 "and a.status in ('approved', 'executing', 'done', 'failed')",
                 (key, person, since),
             )
-            return {service_of(row["tool"]) for row in await cur.fetchall()}
+            return {
+                row["tool"]
+                if row["lasts"] and connection_of(row["tool"])
+                else service_of(row["tool"])
+                for row in await cur.fetchall()
+            }
 
     async def watching(self) -> list[CustomAgent]:
         query = f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' and a.paused_at is null"
@@ -395,7 +403,10 @@ class CustomAgents:
         if definition.name in RESERVED:
             raise Refused("That name is taken. Choose another one.")
         if unknown := set(definition.tools) - set(TOOLS):
-            raise Refused(f"No such tool: {', '.join(sorted(unknown))}. There are: {_tool_list()}")
+            connected = await known_tools(self.pool)
+            if unknown := unknown - set(connected):
+                there = "; ".join([_tool_list(), *connected])
+                raise Refused(f"No such tool: {', '.join(sorted(unknown))}. There are: {there}")
         await self.check_skills(definition.skills)
         if existing is None and await self.count(person) >= MAX_PER_PERSON:
             raise Refused(f"One person can have {MAX_PER_PERSON} agents.")
@@ -877,7 +888,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             instructions: The job, complete, as the agent knows nothing of this conversation.
             tools: Any of "current_time", "remember", "forget", "run_python" (calculate and work on
                 data) and "github" (read code, issues and pull requests, with the access of whoever
-                uses it). Leave out what it does not need.
+                uses it), or a connection from list_connections, such as "linear". For just one of
+                its tools, "linear:create_issue". Leave out what it does not need.
             skills: Names from list_skills, for instructions that it shares with other agents. If
                 you change an agent, name those it keeps.
             cron: To run it by itself: a five-field cron expression, at most once an hour. Its

@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     # Where browsers reach "loop-server api". People come back to it from Google's sign-in.
     public_url: str = "http://127.0.0.1:8000"
 
+    # Hosts in the server's own network that admins may connect loop to, with commas between them.
+    # All other connections have to be at a public https address.
+    internal_hosts: Annotated[list[str], NoDecode] = []
+
     @property
     def is_local(self) -> bool:
         return urlsplit(self.public_url).hostname in LOCAL_HOSTS
@@ -152,6 +156,12 @@ class Settings(BaseSettings):
     def split_skills(cls, value: Any) -> list[str]:
         names = value.split(",") if isinstance(value, str) else value
         return list(dict.fromkeys(name.strip() for name in names if name.strip()))
+
+    @field_validator("internal_hosts", mode="before")
+    @classmethod
+    def split_hosts(cls, value: Any) -> list[str]:
+        names = value.split(",") if isinstance(value, str) else value
+        return [name.strip().lower() for name in names if name.strip()]
 
     @field_validator("keep_days")
     @classmethod

@@ -57,7 +57,9 @@ async def person_of(pool: AsyncConnectionPool, run_id: UUID) -> str:
     return person
 
 
-async def make_private(pool: AsyncConnectionPool, run_id: UUID, person: str) -> None:
+async def make_private(
+    pool: AsyncConnectionPool, run_id: UUID, person: str, source: str = "other"
+) -> None:
     """This part of the conversation becomes this person's alone: it will hold what they can read.
 
     When someone else goes on with the conversation, Conversations.enter begins a new part. The same
@@ -81,7 +83,7 @@ async def make_private(pool: AsyncConnectionPool, run_id: UUID, person: str) -> 
             # enter() prevents this. Better no answer than one that mixes two people's access.
             raise ToolException("This conversation holds what someone else's access could read.")
         # Before the call, so that a crash cannot leave the text without the mark.
-        await note_outside_text(conn, run_id)
+        await note_outside_text(conn, run_id, source)
 
 
 def github_tools(

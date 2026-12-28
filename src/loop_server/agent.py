@@ -11,7 +11,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server import activity, admin, asking, custom, manage, sandbox, skills
+from loop_server import activity, admin, asking, connection_admin, custom, manage, sandbox, skills
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
@@ -80,6 +80,7 @@ def make_tools(
     pool: AsyncConnectionPool,
     shared: Skills | None = None,
     admins: "admin.Admin | None" = None,
+    connecting: "connection_admin.ConnectionAdmin | None" = None,
 ) -> list[BaseTool]:
     agents = custom.CustomAgents(pool, shared)
     return [
@@ -93,6 +94,7 @@ def make_tools(
         *asking.asking_tools(RunQueue(pool), agents),
         *([skills.list_tool(shared)] if shared else []),
         *(admin.admin_tools(admins) if admins else []),
+        *(connection_admin.connection_tools(connecting) if connecting else []),
     ]
 
 
@@ -120,6 +122,7 @@ ACCESS: dict[str, Access] = {
     **custom.ACCESS,
     **manage.ACCESS,
     **admin.ACCESS,
+    **connection_admin.ACCESS,
     **asking.ACCESS,
     **sandbox.ACCESS,
     **skills.ACCESS,

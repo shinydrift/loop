@@ -72,7 +72,7 @@ async def _empty(conn: AsyncConnection, thread, part: int) -> None:
         await conn.execute(query, (thread, part))
     # What comes next must not go on from here.
     await conn.execute(
-        "update threads set part = part + 1, handover = null, outside_text = false "
-        "where id = %s and part = %s",
+        "update threads set part = part + 1, handover = null, outside_text = false, "
+        "outside_from = '{}' where id = %s and part = %s",
         (thread, part),
     )

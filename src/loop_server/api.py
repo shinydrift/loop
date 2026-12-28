@@ -13,7 +13,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from loop_server.config import ApiSettings
-from loop_server.connect import gmail_router
+from loop_server.connect import connection_router, gmail_router
+from loop_server.connections import make_connections
 from loop_server.db import IdempotencyConflict, NotPending, Run, RunQueue, open_pool
 from loop_server.signin import make_sign_ins
 
@@ -120,6 +121,8 @@ def create_app(settings: ApiSettings) -> FastAPI:
     sign_ins = make_sign_ins(pool, settings)
     if sign_ins and sign_ins.gmail:
         app.include_router(gmail_router(settings, sign_ins))
+    if sign_ins:
+        app.include_router(connection_router(make_connections(pool, settings, sign_ins)))
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:

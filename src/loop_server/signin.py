@@ -9,6 +9,7 @@ import hashlib
 import json
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +28,8 @@ GMAIL_PATH = "/connect/gmail"
 LINK_MINUTES = 10
 # Get a new token this long before the old one ends.
 EARLY_SECONDS = 300
+
+Renew = Callable[[str], Awaitable[dict[str, Any] | None]]
 
 
 class SignInFailed(Exception):
@@ -179,7 +182,7 @@ class SignIns:
                 "insert into sign_ins (person, service, account, secret) values (%s, %s, %s, %s) "
                 "on conflict (person, service) do update set account = excluded.account, "
                 "secret = excluded.secret, connected_at = now()",
-                (person, service, account, self._seal(person, service, tokens)),
+                (person, service, account, self.seal(person, service, tokens)),
             )
 
     async def forget(self, person: str, service: str | None = None) -> bool:
@@ -195,6 +198,10 @@ class SignIns:
 
     async def start_link(self, person: str) -> str:
         """The address at Google where this person can connect their Gmail."""
+        return self.gmail.link(*await self.begin_link(person, GMAIL))
+
+    async def begin_link(self, person: str, service: str) -> tuple[str, str]:
+        """What a link has to hold: whose it is, as a secret, and what proves who began it."""
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         async with self.pool.connection() as conn:
             await conn.execute(
@@ -202,15 +209,20 @@ class SignIns:
                 "(%s, %s, %s, %s, now() + make_interval(mins => %s)) "
                 "on conflict (person, service) do update set state_hash = excluded.state_hash, "
                 "secret = excluded.secret, expires_at = excluded.expires_at",
-                (
-                    person,
-                    GMAIL,
-                    _hash(state),
-                    self.box.encrypt(verifier.encode()),
-                    LINK_MINUTES,
-                ),
+                (person, service, _hash(state), self.box.encrypt(verifier.encode()), LINK_MINUTES),
             )
-        return self.gmail.link(state, verifier)
+        return state, verifier
+
+    async def whose_link(self, state: str) -> tuple[str, str] | None:
+        """The person and the service of a link that works. It goes on working."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select person, service from sign_in_links "
+                "where state_hash = %s and expires_at > now()",
+                (_hash(state),),
+            )
+            row = await cur.fetchone()
+        return (row["person"], row["service"]) if row else None
 
     async def take_link(self, state: str, service: str) -> tuple[str, str] | None:
         """Whose link this is, and its verifier. Only once, and only while it works."""
@@ -246,39 +258,60 @@ class SignIns:
                 "select person, secret from sign_ins where service = %s", (GMAIL,)
             )
             rows = await cur.fetchall()
-        opened = {row["person"]: self._open(row["person"], GMAIL, row["secret"]) for row in rows}
+        opened = {row["person"]: self.unseal(row["person"], GMAIL, row["secret"]) for row in rows}
         return {person: tokens["refresh_token"] for person, tokens in opened.items() if tokens}
 
-    async def token(self, person: str) -> str:
-        """A GitHub token that works now. Raises NotConnected if there is none."""
+    async def token(
+        self, person: str, service: str = GITHUB, name: str = "GitHub", renew: Renew | None = None
+    ) -> str:
+        """A token that works now. Raises NotConnected if there is none.
+
+        name: what people call the service.
+        renew: gets new tokens for a refresh token, or None if the sign-in has ended.
+        """
+        renew = renew or (self.github and self.github.renew)
         ended = False
         async with self.pool.connection() as conn, conn.transaction():
-            # Locked, because GitHub takes each refresh token only once.
+            # Locked, because a service can take each refresh token only once.
             cur = await conn.execute(
                 "select secret from sign_ins where person = %s and service = %s for update",
-                (person, GITHUB),
+                (person, service),
             )
             row = await cur.fetchone()
-            tokens = self._open(person, GITHUB, row["secret"]) if row else None
+            tokens = self.unseal(person, service, row["secret"]) if row else None
             if tokens and tokens.get("ends_at", float("inf")) < time.time() + EARLY_SECONDS:
-                tokens = await self.github.renew(tokens["refresh_token"])
+                if "refresh_token" in tokens:
+                    tokens = await renew(tokens["refresh_token"])
+                elif tokens["ends_at"] < time.time():
+                    tokens = None
                 if tokens:
                     await conn.execute(
                         "update sign_ins set secret = %s where person = %s and service = %s",
-                        (self._seal(person, GITHUB, tokens), person, GITHUB),
+                        (self.seal(person, service, tokens), person, service),
                     )
                 else:
                     ended = True
                     await conn.execute(
                         "delete from sign_ins where person = %s and service = %s",
-                        (person, GITHUB),
+                        (person, service),
                     )
         if tokens is None:
-            what = "Their GitHub sign-in has ended" if ended else "They have not connected GitHub"
-            raise NotConnected(f'{what}. They can do it by sending this message: "connect github".')
+            what = f"Their {name} sign-in has ended" if ended else f"They have not connected {name}"
+            say = f"connect {name.lower()}"
+            raise NotConnected(f'{what}. They can do it by sending this message: "{say}".')
         return tokens["access_token"]
 
-    def _seal(self, person: str, service: str, tokens: dict[str, Any]) -> bytes:
+    def lock(self, text: str) -> bytes:
+        return self.box.encrypt(text.encode())
+
+    def unlock(self, secret: bytes) -> str | None:
+        try:
+            return self.box.decrypt(bytes(secret)).decode()
+        except InvalidToken:
+            # Encrypted with a key that is no longer in the settings.
+            return None
+
+    def seal(self, person: str, service: str, tokens: dict[str, Any]) -> bytes:
         kept = {
             name: tokens[name]
             for name in ("access_token", "refresh_token", "ends_at")
@@ -287,7 +320,7 @@ class SignIns:
         # With whose it is inside, so that a row moved to another person does not work for them.
         return self.box.encrypt(json.dumps([person, service, kept]).encode())
 
-    def _open(self, person: str, service: str, secret: bytes) -> dict[str, Any] | None:
+    def unseal(self, person: str, service: str, secret: bytes) -> dict[str, Any] | None:
         try:
             *whose, tokens = json.loads(self.box.decrypt(bytes(secret)))
         except InvalidToken:

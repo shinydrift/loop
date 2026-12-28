@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
@@ -341,14 +341,16 @@ def heading(repository: str, number: int, title: str, author: str) -> str:
     return f"**New pull request: [{repository} #{number}]({link})**\n{title} (by {author})"
 
 
-def only_github_links(text: str) -> str:
+def only_safe_links(text: str, sites: Collection[str] = ()) -> str:
     """Text by an agent that read what others wrote. They could have it put something private into
-    an address, for a click to send. So only links to GitHub stay, and show where they lead."""
+    an address, for a click to send. So only links to GitHub and to the sites that an admin named
+    stay, and show where they lead."""
+    allowed = "|".join(re.escape(site) for site in ("github.com", *sites))
 
     def check(found: re.Match) -> str:
         link = found[0].rstrip(").,;:!?'\"*_`]}")
         # Without a query, as that can fill in a form there.
-        kept = re.fullmatch(r"https://github\.com(/[\w./%#@~+-]*)?", link, re.A)
+        kept = re.fullmatch(rf"https://({allowed})(/[\w./%#@~+-]*)?", link, re.A)
         return (link if kept else "(link removed)") + found[0][len(link) :]
 
     # Takes "[text](address)" and "[text]: address" apart, so that no address is behind a text.
