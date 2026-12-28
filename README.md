@@ -230,6 +230,9 @@ instructions, shows exactly what it will save, and saves it after you press Appr
   over from there, and sees nothing that was said before.
 - **It can also run on a schedule**, at most once an hour. Each time, the answer starts a new
   thread in the channel where you set it up.
+- **You can pause, rename or hand over an agent, and undo a change**: "Pause release-notes", "Give it to
+  ann@example.com", "Take it back to version 2". Showing an agent lists its versions. A paused agent
+  answers nobody, and what comes in meanwhile is not made up for.
 - Ask loop to list, show, change or remove agents. Everyone can see and use every agent, except that
   the one for your email is yours alone.
 - **An agent works for the person who talks to it.** It sees that person's notes only if they
@@ -250,7 +253,7 @@ instructions, shows exactly what it will save, and saves it after you press Appr
 |---|---|
 | member | Talks to every agent. Everyone in the workspace starts here |
 | builder | Adds agents, and changes or removes their own |
-| admin | Changes or removes any agent, and gives roles |
+| admin | Changes or removes any agent, writes [skills](#skills), changes [what loop itself does](#what-loop-itself-does), and gives roles |
 
 Name the first admin on the server, by the email address in their Slack profile. After that,
 admins can ask loop: "Make @Ann a builder".
@@ -281,11 +284,20 @@ asking loop. What comes in starts them, so you do not ask them anything.
 
 - **Tell loop how you want it**: "Keep my email drafts to three sentences". That adds to the
   instructions that come with the job, and counts from the next email or pull request on.
-- **Strangers write what they read, so they get no tools** besides saving a draft or skipping an
-  email. Nothing you save can change that.
+- **They can have [skills](#skills)**, such as how your team answers customers.
+- **Strangers write what they read, so they get no tools** besides saving a draft, skipping an email
+  or opening their skills. Nothing you save can change that.
+- **To stop one for a while**, ask loop to pause it. It leaves alone what came in meanwhile.
 - **To end the drafts**, remove the agent or say **disconnect gmail**. Connecting again brings it back
   as it was. The one for pull requests ends with its settings.
 - If somebody's agent has the name already, they get a longer one, such as `email-ann`.
+
+### What loop itself does
+
+Admins can tell loop what to do for everyone: "From now on, answer everyone in British English", or
+"Use the skill status-update yourself". It shows what changes, and after Approve that goes along with
+every message, so keep it short. "What do admins want from you?" shows it. What only you want for
+yourself is a [note](#memory).
 
 ### What loop and its agents did
 
@@ -328,6 +340,13 @@ requests, messages and scheduled runs, and can filter, count and group it. See
 A skill is a text that tells agents how to do one kind of work, such as how your team writes a status
 update. You write it once, and any number of agents can share it.
 
+**Admins write skills by asking loop**: "Write a skill for how we answer refunds: ...". loop shows the
+exact text and which agents have it, and saves it after Approve. The same goes for changing and removing
+one. Such a skill is kept in the database. If the server's folder has one of the same name, the
+written one goes first, and removing it brings back the one in the folder.
+
+Skills can also come from the server's disk, which is the way for those with other files:
+
 1. Make a folder in [`skills`](skills) with the skill's name, and a file called `SKILL.md` in it. There
    is an example to start from, [`status-update`](skills/status-update/SKILL.md):
 
@@ -342,23 +361,26 @@ update. You write it once, and any number of agents can share it.
 2. Ask loop: "Give my agents standup and projects the skill status-update". It shows each change, and
    makes it after you press Approve. "Which skills are there?" lists them, and also says what is wrong
    with one that cannot be used.
-3. To give a skill to loop itself, set `LOOP_ASSISTANT_SKILLS=status-update` in `.env`, with commas
+3. To give a skill to loop itself, an admin asks for it. Until one does, those in the settings count: set `LOOP_ASSISTANT_SKILLS=status-update` in `.env`, with commas
    between several.
 
 - **An agent opens a skill only when the work calls for it.** With each message it is told just the
   names and descriptions, so the description has to say when to use the skill. It costs little until
   it is opened.
 - **A change to a skill counts for all its agents from the next message on**, without a restart and
-  without asking anyone again. So let only people you trust change the folder, and read a skill that
+  without asking anyone again. So make only people you trust an admin, let only them change the folder, and read a skill that
   you got from elsewhere before you put it there.
 - **A skill gives no tools and no access**, whatever its header says. An agent that needs Python for it
   has to have run_python as well.
 - **Other text files in the folder come along**, such as templates and Python scripts. Scripts run in
   the [sandbox](#running-code), with its limits: no internet, nothing to install, no shell. Skills made
   for other products may need those, and then do not work here.
-- An agent can have up to 10 skills, and a `SKILL.md` up to 40,000 characters. Everyone who can talk to
+- An agent can have up to 10 skills, a `SKILL.md` up to 40,000 characters, and one written in Slack
+  up to 20,000. Everyone who can talk to
   loop can read all skills.
-- **Agents that read email or watch pull requests get none**, as strangers write what they read.
+- **A skill that someone else wrote in Slack counts like their instructions.** An agent that has it
+  does not see your notes, and asks again before it uses your access. On a schedule nobody is there to
+  answer, so after such a change, talk to the agent once and approve.
 - **To practise selling**, give loop itself the skill [`uber-eats-seller`](skills/uber-eats-seller/SKILL.md)
   with `LOOP_ASSISTANT_SKILLS`, and write "Let's practise. I own a pizza place and want to know what
   Uber Eats costs." It then plays the seller in that thread until you write "end practice".
@@ -589,7 +611,7 @@ channel once, and goes on when the person connects again.
    LOOP_GITHUB_SLACK_CHANNEL=C0123456789
    ```
 
-These settings make the agent `pull-requests`. An admin can ask loop to change what it looks at. Its
+These settings make the agent `pull-requests`. An admin can ask loop to change what it looks at, give it skills or pause it. Its
 repositories and its channel stay in the settings.
 
 Both can be used at once. A repository that is watched twice gets two summaries.

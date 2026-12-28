@@ -31,9 +31,12 @@ from loop_server.services import CHANGE_PREFIX, service_of
 from loop_server.skills import Skills
 
 PREFIX = "custom:"
+NAME = r"[a-z][a-z0-9-]{1,29}"
 MAX_PER_PERSON = 20
 MAX_WATCHED = 10
 MAX_SKILLS = 10
+# Of the versions of one agent.
+MAX_LISTED = 10
 # Names that would be mistaken for something else at the start of a message, or in the record.
 RESERVED = {"stop", "loop", "assistant", "http", "https", "from", "note", "todo"}
 RESERVED |= {LEARNER, TIDIER}
@@ -105,7 +108,7 @@ class AgentRemoved(Exception):
 
 
 class Definition(BaseModel):
-    name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,29}$")
+    name: str = Field(pattern=f"^{NAME}$")
     instructions: str = Field(max_length=8_000)
     tools: list[str] = []
     skills: list[str] = Field(default=[], max_length=MAX_SKILLS)
@@ -133,18 +136,16 @@ class Definition(BaseModel):
 
     @model_validator(mode="after")
     def fits_together(self) -> "Definition":
-        if self.watch_repositories and (self.tools or self.skills or self.cron):
+        if self.watch_repositories and (self.tools or self.cron):
             # Strangers write pull requests, so what reads them must not be able to do anything.
-            raise ValueError(
-                "An agent that watches repositories gets no tools, no skills and no schedule."
-            )
+            raise ValueError("An agent that watches repositories gets no tools and no schedule.")
         if self.watch_inbox and (
-            self.tools or self.skills or self.cron or self.watch_repositories or self.runs_as
+            self.tools or self.cron or self.watch_repositories or self.runs_as
         ):
             # The same goes for email.
             raise ValueError(
-                "An agent that watches an inbox gets no tools, no skills, no schedule and no "
-                "repositories, and runs only as the person whose inbox it is."
+                "An agent that watches an inbox gets no tools, no schedule and no repositories, "
+                "and runs only as the person whose inbox it is."
             )
         if not (self.watch_repositories or self.watch_inbox or self.instructions.strip()):
             raise ValueError("The instructions are empty. Say what the agent should do.")
@@ -190,6 +191,8 @@ class CustomAgent:
     runs_as_agreed: bool
     # Which of the jobs that come with loop it does, if any.
     built_in: str | None = None
+    # Until someone resumes it, it does nothing.
+    paused: bool = False
 
     @property
     def is_from_settings(self) -> bool:
@@ -233,19 +236,27 @@ class CustomAgent:
         return person == self.saved_by or (self.runs_as_agreed and person == self.runs_as)
 
     def describe(self) -> str:
+        lines = self._about()
+        if self.skills:
+            lines.append(f"Skills: {', '.join(self.skills)}")
+        if self.paused:
+            lines.append("Paused, so it does nothing until someone resumes it")
+        return "\n".join(lines)
+
+    def _about(self) -> list[str]:
         if self.built_in == EMAIL:
-            return (
-                f"{self.name}, drafts replies to new email for {self.owner}\n"
-                "Comes with loop. Works by itself and never sends anything"
-            )
+            return [
+                f"{self.name}, drafts replies to new email for {self.owner}",
+                "Comes with loop. Works by itself and never sends anything",
+            ]
         if self.is_from_settings:
-            return (
-                f"{self.name}, summarises new pull requests in {', '.join(self.watches)}\n"
+            return [
+                f"{self.name}, summarises new pull requests in {', '.join(self.watches)}",
                 "Comes with loop, and is set up in the server's settings. Works by itself, without "
-                "tools"
-            )
+                "tools",
+            ]
         lines = [f"{self.name}, made by {self.owner}"]
-        if self.cron and self.next_at:
+        if self.cron and self.next_at and not self.paused:
             when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime("%a %d %b %Y %H:%M")
             lines.append(f"Runs on a schedule ({self.cron} {self.timezone}), next {when}")
         if self.watches:
@@ -256,15 +267,14 @@ class CustomAgent:
         if self.trouble:
             lines.append(f"Not working: {self.trouble}")
         lines.append(f"Tools: {', '.join(self.tools) or 'none'}")
-        if self.skills:
-            lines.append(f"Skills: {', '.join(self.skills)}")
-        return "\n".join(lines)
+        return lines
 
 
 _SELECT = """
     select a.id, a.name, a.owner, a.next_at, a.channel, v.id as version, v.instructions, v.tools,
            v.cron, v.timezone, v.saved_by, coalesce(a.settings_watches, v.watches) as watches,
-           v.skills, a.trouble, v.runs_as, v.runs_as_agreed, a.built_in
+           v.skills, a.trouble, v.runs_as, v.runs_as_agreed, a.built_in,
+           a.paused_at is not null as paused
     from custom_agents a join custom_agent_versions v on v.agent_id = a.id
     where a.removed_at is null
 """
@@ -310,7 +320,18 @@ class CustomAgents:
             return {service_of(row["tool"]) for row in await cur.fetchall()}
 
     async def watching(self) -> list[CustomAgent]:
-        return await self._find(f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' order by a.name", ())
+        query = f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' and a.paused_at is null"
+        return await self._find(f"{query} order by a.name", ())
+
+    async def versions(self, agent: CustomAgent) -> list[tuple[CustomAgent, datetime]]:
+        """All that it has been, oldest first, and when each was saved."""
+        found = await self._find(f"{_SELECT} and a.id = %s order by v.seq", (agent.id,))
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select id, created_at from custom_agent_versions where agent_id = %s", (agent.id,)
+            )
+            saved = {row["id"]: row["created_at"] for row in await cur.fetchall()}
+        return [(one, saved[one.version]) for one in found]
 
     async def set_trouble(self, agent: CustomAgent, trouble: str | None) -> None:
         async with self.pool.connection() as conn:
@@ -352,7 +373,7 @@ class CustomAgents:
         if tool_name == "set_role":
             change = _valid(RoleChange, args)
             if role != "admin":
-                raise Refused(await self._who_can("Only an admin can give roles.", "admin"))
+                raise Refused(await self.who_can("Only an admin can give roles.", "admin"))
             if change.person == person and change.role != "admin":
                 raise Refused("An admin cannot give up their own role. Another admin can do it.")
             return person, change
@@ -365,11 +386,7 @@ class CustomAgents:
                     f"{existing.name} is not set to run as them. Whoever may change it can set it."
                 )
             return person, existing
-        if role == "member":
-            text = "Only people with the builder or admin role can add, change or remove agents."
-            raise Refused(await self._who_can(text, "admin"))
-        if existing and existing.owner != person and role != "admin":
-            raise Refused(f"{existing.name} belongs to {existing.owner}. They or an admin can.")
+        await self.check_role(person, role, existing)
         if tool_name == "remove_agent":
             if existing is None:
                 raise Refused("There is no agent with that name.")
@@ -379,9 +396,8 @@ class CustomAgents:
             raise Refused("That name is taken. Choose another one.")
         if unknown := set(definition.tools) - set(TOOLS):
             raise Refused(f"No such tool: {', '.join(sorted(unknown))}. There are: {_tool_list()}")
-        for name in definition.skills:
-            self._check_skill(name)
-        if existing is None and await self._count(person) >= MAX_PER_PERSON:
+        await self.check_skills(definition.skills)
+        if existing is None and await self.count(person) >= MAX_PER_PERSON:
             raise Refused(f"One person can have {MAX_PER_PERSON} agents.")
         try:
             ZoneInfo(definition.timezone)
@@ -413,7 +429,7 @@ class CustomAgents:
         if does == EMAIL and existing.owner != person:
             raise Refused("That name is taken. Choose another one.")
         if does == PULL_REQUESTS and role != "admin":
-            raise Refused(await self._who_can("Only an admin can change this one.", "admin"))
+            raise Refused(await self.who_can("Only an admin can change this one.", "admin"))
         if tool_name == "remove_agent":
             if does == PULL_REQUESTS:
                 raise Refused(
@@ -425,11 +441,12 @@ class CustomAgents:
         if not does and not args.get("watch_inbox"):
             return None
         definition = _valid(Definition, args)
+        await self.check_skills(definition.skills)
         if does == PULL_REQUESTS:
             if set(definition.watch_repositories) != set(existing.watches) or definition.runs_as:
                 raise Refused(
                     f"It watches {', '.join(existing.watches)}, with the access in the server's "
-                    "settings, and only its instructions can be changed here. For other "
+                    "settings, and only its instructions and skills can be changed here. For other "
                     "repositories, save another agent."
                 )
             return person, definition, existing, None
@@ -446,17 +463,39 @@ class CustomAgents:
                 raise Refused('They have no inbox connected. They can send "connect gmail".')
         return person, definition, existing, None
 
-    def _check_skill(self, name: str) -> None:
-        there = self.skills.names() if self.skills else []
-        if name not in there:
-            raise Refused(f"No such skill: {name}. There are: {', '.join(there) or 'none'}.")
-        if problem := self.skills.problem(name):
-            raise Refused(f"The skill {name} cannot be used: {problem}")
+    async def check_role(self, person: str, role: Role, existing: CustomAgent | None) -> None:
+        """Whether this person may add agents, or change this one."""
+        if role == "member":
+            text = "Only people with the builder or admin role can add, change or remove agents."
+            raise Refused(await self.who_can(text, "admin"))
+        if existing and existing.owner != person and role != "admin":
+            raise Refused(f"{existing.name} belongs to {existing.owner}. They or an admin can.")
+
+    async def check_skills(self, names: Sequence[str]) -> None:
+        if not names:
+            return
+        skills = await self.skills.current() if self.skills else None
+        there = skills.names() if skills else []
+        for name in names:
+            if name not in there:
+                raise Refused(f"No such skill: {name}. There are: {', '.join(there) or 'none'}.")
+            if problem := skills.problem(name):
+                raise Refused(f"The skill {name} cannot be used: {problem}")
 
     async def person_of(self, run_id: UUID) -> str | None:
         async with self.pool.connection() as conn:
             cur = await conn.execute("select requested_by from runs where id = %s", (run_id,))
             return (await cur.fetchone())["requested_by"]
+
+    async def paused_name(self, key: str) -> str | None:
+        """The name of the agent of a conversation, if it is paused."""
+        if not key.startswith(PREFIX):
+            return None
+        try:
+            agent = await self.of_run(key)
+        except AgentRemoved:
+            return None
+        return agent.name if agent.paused else None
 
     async def _asked_by(self, run_id: UUID) -> tuple[str, str | None]:
         # From the run itself, so that nothing in a message can claim to be someone else.
@@ -471,7 +510,7 @@ class CustomAgents:
             raise Refused("This only works in Slack, where it is clear who is asking.")
         return row["requested_by"], row["channel"]
 
-    async def _who_can(self, text: str, role: Role) -> str:
+    async def who_can(self, text: str, role: Role = "admin") -> str:
         people = [user for user, has in (await self.roles.all()).items() if has == role]
         return f"{text} Admins who can give that role: {', '.join(people) or 'none yet'}."
 
@@ -522,7 +561,8 @@ class CustomAgents:
             name = await _free_name(conn, [*wanted, "email", f"email-{own}"[:26].rstrip("-")])
             if before:
                 await conn.execute(
-                    "update custom_agents set removed_at = null, name = %s where id = %s",
+                    "update custom_agents set removed_at = null, paused_at = null, name = %s "
+                    "where id = %s",
                     (name, before["id"]),
                 )
             else:
@@ -557,13 +597,13 @@ class CustomAgents:
                 if before["removed_at"]:
                     name = await _free_name(conn, [name, "pull-requests"])
                 await conn.execute(
-                    "update custom_agents set removed_at = null, name = %s, settings_watches = %s "
-                    "where id = %s",
+                    "update custom_agents set removed_at = null, name = %s, settings_watches = %s, "
+                    "paused_at = case when removed_at is null then paused_at end where id = %s",
                     (name, list(repositories), before["id"]),
                 )
         return (await self._find(query, (PULL_REQUESTS,)))[0]
 
-    async def _count(self, owner: str) -> int:
+    async def count(self, owner: str) -> int:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
                 "select count(*) as n from custom_agents where owner = %s and removed_at is null",
@@ -571,8 +611,13 @@ class CustomAgents:
             )
             return (await cur.fetchone())["n"]
 
-    async def save(self, run_id: UUID, args: dict[str, Any]) -> CustomAgent:
+    async def save(
+        self, run_id: UUID, args: dict[str, Any], keeps_channel: bool = False
+    ) -> CustomAgent:
+        """keeps_channel: its answers go on to where they went, not to where it is changed."""
         person, new, existing, channel = await self._check(run_id, "save_agent", args)
+        if keeps_channel and existing:
+            channel = existing.channel or channel
         built_in = EMAIL if new.watch_inbox else existing and existing.built_in
         # Those in the settings stay there, as they are read with the server's access.
         watches = [] if built_in else new.watch_repositories
@@ -704,7 +749,7 @@ class CustomAgents:
     async def _lock_due(self, conn: AsyncConnection) -> CustomAgent | None:
         cur = conn.cursor(row_factory=class_row(CustomAgent))
         await cur.execute(
-            f"{_SELECT}{_NEWEST} and a.next_at <= now() "
+            f"{_SELECT}{_NEWEST} and a.next_at <= now() and a.paused_at is null "
             "order by a.next_at limit 1 for update of a skip locked"
         )
         return await cur.fetchone()
@@ -761,6 +806,14 @@ def access(tool_name: str, is_own: bool, trusted: Collection[str | None] = ()) -
     return Access.CAREFUL if is_own else Access.ASK
 
 
+def _history(versions: list[tuple[CustomAgent, datetime]]) -> str:
+    shown = [
+        f"{number} ({when:%d %b %Y %H:%M} UTC, by {one.saved_by})"
+        for number, (one, when) in enumerate(versions, 1)
+    ]
+    return f"Versions, the last one counts: {', '.join(shown[-MAX_LISTED:])}"
+
+
 def _tool_list() -> str:
     return "; ".join(f"{name} ({what})" for name, what in TOOLS.items())
 
@@ -780,17 +833,28 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         return "\n\n".join([*shown, BACKGROUND])
 
     @tool
-    async def show_agent(name: str, runtime: ToolRuntime) -> str:
-        """Show everything about one agent, including its instructions."""
+    async def show_agent(name: str, runtime: ToolRuntime, version: int | None = None) -> str:
+        """Show everything about one agent, including its instructions, and its earlier versions.
+
+        Args:
+            name: The agent's name.
+            version: The number of an earlier version, to see that one.
+        """
         agent = await agents.named(name)
         person = await agents.person_of(current_run_id(runtime))
         if agent is None or not agent.is_shown_to(person):
             return "There is no agent with that name."
+        versions = await agents.versions(agent)
+        if version is not None:
+            if not 1 <= version <= len(versions):
+                return f"There is no version {version}. The newest is {len(versions)}."
+            agent = versions[version - 1][0]
+        shown = f"{agent.describe()}\n{_history(versions)}"
         if agent.built_in and not agent.instructions:
-            return f"{agent.describe()}\n{NO_WISHES}"
+            return f"{shown}\n{NO_WISHES}"
         await agents.note_if_from_others(current_run_id(runtime), agent)
         about = "Instructions, besides those that come with the job" if agent.built_in else None
-        return f"{agent.describe()}\n{about or 'Instructions'}:\n{agent.instructions}"
+        return f"{shown}\n{about or 'Instructions'}:\n{agent.instructions}"
 
     @tool
     async def save_agent(
@@ -822,11 +886,11 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             watch_repositories: To have each new pull request in these GitHub repositories
                 ("owner/name") summarised in this Slack channel. How to do that is built in, so
                 instructions then only holds wishes that go beyond it, or is empty. Such an agent
-                gets no tools, no skills and no cron.
+                can have skills, but no tools and no cron.
             watch_inbox: True for the agent that drafts replies to this person's new email. It is
                 there once they connected their Gmail, so this is to change how it writes. The job
                 itself is built in, so instructions only holds what they want besides it, such as
-                "Keep it to three sentences", or is empty. It gets no tools, skills or cron.
+                "Keep it to three sentences", or is empty. It can have skills, but no tools or cron.
             runs_as: Only with cron or watch_repositories: the email address of the person whose
                 access it uses when it runs by itself. Leave it out for the person who asks you now.
                 Anyone else has to agree first, again after each change. If you change an agent,
@@ -859,6 +923,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             else "Everyone can just ask you, and you ask it. To talk to it directly, they begin a "
             f'message with "{saved.name}:".'
         )
+        if saved.paused:
+            use = "It is still paused."
         if saved.waits_for:
             use += (
                 f" It runs by itself only once {saved.waits_for} agrees. They now get a direct "

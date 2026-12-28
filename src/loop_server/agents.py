@@ -9,6 +9,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 
 from loop_server import (
+    admin,
     custom,
     documents,
     edits,
@@ -21,10 +22,12 @@ from loop_server import (
     services,
     skills,
 )
+from loop_server.admin import Admin, Rules
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue
 from loop_server.documents import Documents
+from loop_server.guard import Access
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
 from loop_server.signin import SignIns
@@ -78,22 +81,29 @@ def build_agents(
         instructions += knowledge.ABOUT
     if written:
         instructions += documents.ABOUT
-    opening = []
+    opening, admins = [], None
     if shared:
         instructions += skills.ABOUT
-        if assistant_skills:
+        # Admins can change both while this runs. Without a database for skills, as when scoring,
+        # only the settings count.
+        admins = Admin(queue.pool, shared, assistant_skills) if shared.pool else None
+        if admins:
+            instructions += admin.ABOUT
+        if admins or assistant_skills:
             instructions += skills.INSTRUCTIONS
-            opening = [skills.open_tool(shared, assistant_skills)]
+            having = admins.having if admins else skills.has(shared, assistant_skills)
+            opening = [skills.open_tool(having)]
+    rules = Rules(CustomAgents(queue.pool, shared), admins)
     agents = {
         "assistant": build_agent(
             model,
             saver,
             queue,
-            [*make_tools(queue.pool, shared), *opening, *code, *github],
+            [*make_tools(queue.pool, shared, admins), *opening, *code, *github],
             {**ACCESS, **services.ACCESS} if github else ACCESS,
             instructions,
-            refusal=CustomAgents(queue.pool, shared).refusal,
-            preview=CustomAgents(queue.pool).preview,
+            refusal=rules.refusal,
+            preview=rules.preview,
         ),
         email.AGENT: build_agent(
             model, saver, queue, email_tools, email.ACCESS, email.INSTRUCTIONS
@@ -159,15 +169,25 @@ class CustomBuilder:
             job = email if reads_email else pulls
             wishes = email.WISHES if reads_email else custom.WISHES
             wishes = wishes.format(job=agent.instructions) if agent.instructions else ""
+            tools = email.email_tools(self.queue) if reads_email else []
+            access = email.ACCESS if reads_email else {}
+            instructions, knows = job.INSTRUCTIONS + wishes, ""
+            if self.shared and agent.skills:
+                now = await self.shared.current()
+                instructions += skills.INSTRUCTIONS + skills.STRANGERS
+                tools = [*tools, skills.open_tool(skills.has(now, agent.skills))]
+                # A skill can have files, which become a part of the agent's saved state.
+                access = {**access, "open_skill": Access.ALLOW, **FILE_ACCESS}
+                knows = now.as_text(agent.skills)
             graph = build_agent(
                 self.model,
                 AsyncPostgresSaver(self.queue.pool),
                 self.queue,
-                email.email_tools(self.queue) if reads_email else [],
-                email.ACCESS if reads_email else {},
-                job.INSTRUCTIONS + wishes,
+                tools,
+                access,
+                instructions,
             )
-            return Built(graph, agent.is_own(person))
+            return Built(graph, agent.is_own(person), knows)
         # Only from the list for custom agents, whatever the database says.
         names = [name for name in agent.tools if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]
@@ -184,18 +204,23 @@ class CustomBuilder:
             except Unavailable as error:
                 log.warning("agent %s: could not load what it knows: %s", agent.name, error)
                 entries = None
+        now = await self.shared.current() if self.shared and agent.skills else None
+        # A skill that another admin wrote steers it as well. Those in the folder come from whoever
+        # runs the server.
+        written = [found for name in agent.skills if now and (found := now.by_admin(name))]
+        others = [one.created_at for one in written if one.saved_by != person]
         if entries is None:
             # An earlier attempt at this run may have loaded something, and nobody knows from whom.
             is_own, knows = False, knowledge.UNKNOWN
         else:
             # What someone else added steers it like instructions, so it counts like a new version.
-            others = [entry.added_at for entry in entries if entry.added_by != person]
+            others += [entry.added_at for entry in entries if entry.added_by != person]
             is_own, knows = is_own and not others, knowledge.as_text(entries)
             trusted = await self.agents.trusted_with(key, person, max(others, default=None))
-        if self.shared and agent.skills:
+        if now:
             instructions += skills.INSTRUCTIONS
-            tools.append(skills.open_tool(self.shared, agent.skills))
-            knows += self.shared.as_text(agent.skills)
+            tools.append(skills.open_tool(skills.has(now, agent.skills)))
+            knows += now.as_text(agent.skills)
         graph = build_agent(
             self.model,
             AsyncPostgresSaver(self.queue.pool),

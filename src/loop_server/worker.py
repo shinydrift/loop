@@ -15,6 +15,7 @@ from langgraph.graph.state import CompiledStateGraph
 from psycopg import AsyncConnection
 
 from loop_server import pulls
+from loop_server.admin import Admin
 from loop_server.agents import Built
 from loop_server.asking import ASKED, whom_to_ask
 from loop_server.config import Settings
@@ -144,7 +145,9 @@ class Worker:
         self.price = settings.price()
         self.schedules = Schedules(queue.pool)
         self.custom = CustomAgents(queue.pool)
-        self.skills = make_skills(settings)
+        self.itself = Admin(
+            queue.pool, make_skills(settings, queue.pool), settings.assistant_skills
+        )
         self.memory = Memory(queue.pool)
         self.conversations = Conversations(queue.pool)
         self._tidied_at = float("-inf")
@@ -247,8 +250,7 @@ class Worker:
             agent = self.agents.get(run.agent)
             if run.agent == "assistant" and self.build_custom:
                 knows = await whom_to_ask(self.custom, run.requested_by)
-                if self.skills:
-                    knows += self.skills.as_text(self.settings.assistant_skills)
+                knows += await self.itself.as_text()
         # Notes are private to a person. A pull request could talk its agent into repeating them,
         # and so could the instructions that someone else wrote for one.
         strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)

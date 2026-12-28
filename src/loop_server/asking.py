@@ -52,11 +52,15 @@ async def whom_to_ask(agents: CustomAgents, person: str | None = None) -> str:
     to steer whoever reads them.
     """
     found = [agent for agent in await agents.all() if agent.is_shown_to(person)]
+    paused = [agent.name for agent in found if agent.paused]
+    found = [agent for agent in found if not agent.paused]
     lines = [f"- {agent.name} ({_has(agent)})" for agent in found if can_be_asked(agent)]
     text = "\n\nAgents you can ask, with their tools:\n" + "\n".join(lines) if lines else ""
     if alone := [f"- {a.name}, for {a.starts_by()}" for a in found if not can_be_asked(a)]:
         text += "\n\nAgents that work by themselves. You cannot ask them, but look_up_activity "
         text += "says what they did:\n" + "\n".join(alone)
+    if paused:
+        text += f"\n\nAgents that are paused, so nobody can use them: {', '.join(paused)}"
     return text
 
 
@@ -66,7 +70,7 @@ def _has(agent: CustomAgent) -> str:
 
 
 def can_be_asked(agent: CustomAgent) -> bool:
-    return not agent.reads_strangers
+    return not agent.reads_strangers and not agent.paused
 
 
 def asking_tools(queue: RunQueue, agents: CustomAgents) -> list[BaseTool]:
@@ -90,6 +94,8 @@ def asking_tools(queue: RunQueue, agents: CustomAgents) -> list[BaseTool]:
         if asked is None:
             agent = await agents.named(name)
             if agent is None or not can_be_asked(agent):
+                if agent and agent.paused and not agent.reads_strangers:
+                    return "This agent is paused. An admin or its owner can have you resume it."
                 return "There is no agent with that name that can be asked."
             sender = SENDER.match((await queue.get(run_id)).message)
             message = (sender[0] if sender else "") + question

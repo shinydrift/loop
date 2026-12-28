@@ -11,7 +11,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server import activity, asking, custom, sandbox, skills
+from loop_server import activity, admin, asking, custom, manage, sandbox, skills
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
 from loop_server.db import RunQueue
@@ -57,7 +57,8 @@ guessing. A message that begins with an agent's name and a colon is for that age
 People can have agents of their own, each with one job. When someone wants one, find out what it
 should do and when, then call save_agent. They see exactly what you wrote and approve it, so do
 not ask for a yes yourself. To change one, look at it with show_agent first, as save_agent
-replaces all of it. An agent has only the tools you can list for it: if the job needs another, say
+replaces all of it. To pause, resume, rename or hand over an agent, or to undo a change to it, call
+change_agent. An agent has only the tools you can list for it: if the job needs another, say
 so and do not save it. To have new pull requests on GitHub summarised in a channel, save an agent
 with watch_repositories, from that channel. To change how the drafts for their email are written,
 change the agent that writes them, and keep watch_inbox. An agent that runs by itself runs as the
@@ -75,7 +76,11 @@ def current_time(timezone: str = "UTC") -> str:
         return f"Unknown timezone: {timezone}"
 
 
-def make_tools(pool: AsyncConnectionPool, shared: Skills | None = None) -> list[BaseTool]:
+def make_tools(
+    pool: AsyncConnectionPool,
+    shared: Skills | None = None,
+    admins: "admin.Admin | None" = None,
+) -> list[BaseTool]:
     agents = custom.CustomAgents(pool, shared)
     return [
         current_time,
@@ -84,8 +89,10 @@ def make_tools(pool: AsyncConnectionPool, shared: Skills | None = None) -> list[
         *conversation_tools(Conversations(pool)),
         *activity.activity_tools(activity.Activity(pool)),
         *custom.custom_agent_tools(agents),
+        *manage.manage_tools(manage.Manage(agents)),
         *asking.asking_tools(RunQueue(pool), agents),
         *([skills.list_tool(shared)] if shared else []),
+        *(admin.admin_tools(admins) if admins else []),
     ]
 
 
@@ -111,6 +118,8 @@ ACCESS: dict[str, Access] = {
     "read_conversation": Access.ALLOW,
     **activity.ACCESS,
     **custom.ACCESS,
+    **manage.ACCESS,
+    **admin.ACCESS,
     **asking.ACCESS,
     **sandbox.ACCESS,
     **skills.ACCESS,

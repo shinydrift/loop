@@ -9,7 +9,6 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import UTC
-from difflib import unified_diff
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -34,6 +33,7 @@ from loop_server.custom import (
     addressed,
 )
 from loop_server.db import IdempotencyConflict, NotPending, RunQueue, log_event
+from loop_server.manage import what_changes
 from loop_server.people import as_person
 from loop_server.plan import PlanUsedUp
 from loop_server.schedules import IN_REACH
@@ -48,7 +48,7 @@ from loop_server.signin import (
     make_sign_ins,
 )
 from loop_server.slack_threads import SlackThreads, Unread, text_of
-from loop_server.wording import label, lines, value
+from loop_server.wording import lines
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +86,10 @@ DISCONNECTED = (
 QUESTIONS = {
     "save_agent": "shall I save this agent?",
     "remove_agent": "shall I remove this agent?",
+    "change_agent": "shall I make this change?",
+    "save_skill": "shall I save this skill, for every agent that has it?",
+    "remove_skill": "shall I remove this skill?",
+    "change_loop": "shall I save this, for everyone who talks to me?",
     "set_role": "shall I give this role?",
     "run_agent_as_me": "is this right?",
     "schedule_task": "shall I book this?",
@@ -383,6 +387,14 @@ def make_app(
                             return
                         agent = found.key
                     text = parts[1]
+            if name := await custom.paused_name(agent):
+                # In a thread, even a request to resume it would go to the paused agent.
+                text = (
+                    f"{name} is paused. Its owner or an admin can ask me to resume it, in a new "
+                    "message outside this thread."
+                )
+                await client.chat_postMessage(**place, text=text)
+                return
             # In a DM, every message comes here by itself.
             in_thread = event.get("thread_ts") and not channel.startswith("D")
             unread = Unread()
@@ -1096,41 +1108,6 @@ def question_for(tool: str) -> str:
     if service := service_of(tool):
         return f"may I look this up in {service} with your access?"
     return QUESTIONS.get(tool) or f"may I use `{tool}` with this?"
-
-
-def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any], saver: str) -> str:
-    """How the agent that is there now differs from what would take its place."""
-    if tool == "remove_agent":
-        if existing.built_in:
-            return f"{existing.describe()}.\nNew email then gets no more drafts."
-        return f"{existing.name}, made by {existing.owner}. It will be gone for everyone."
-    # Whom it runs as can only change where it is a person's choice.
-    by_itself = bool(existing.cron or existing.watches) and not existing.built_in
-    now = {
-        "tools": sorted(existing.tools),
-        "skills": sorted(existing.skills),
-        "cron": existing.cron,
-        "timezone": existing.timezone,
-        "watch_repositories": existing.watches,
-        "runs_as": existing.runner if by_itself else None,
-    }
-    if args.get("cron") or (args.get("watch_repositories") and not existing.built_in):
-        args = {**args, "runs_as": as_person(args.get("runs_as") or saver)}
-    changes = []
-    for name, old in now.items():
-        new = args.get(name) or (
-            "UTC" if name == "timezone" else None if name in ("cron", "runs_as") else []
-        )
-        new = sorted(new) if name in ("tools", "skills") else new
-        if new != old:
-            changes.append(f"{label(name)}: {value(old)} → {value(new)}")
-    old, new = existing.instructions.splitlines(), str(args.get("instructions", "")).splitlines()
-    # Without its first two lines, which name files, and those that say where a change is.
-    diff = list(unified_diff(old, new, n=0, lineterm=""))[2:]
-    if diff := [line for line in diff if not line.startswith("@@")]:
-        changes += ["Instructions (- goes, + is new):", *diff]
-    title = existing.describe().splitlines()[0]
-    return "\n".join([title, *(changes or ["Nothing changes"])])
 
 
 def show_hidden(text: str) -> str:
