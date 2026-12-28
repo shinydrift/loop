@@ -6,7 +6,6 @@ It connects out to Slack (Socket Mode), so it needs no public address.
 import asyncio
 import logging
 import re
-import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -68,9 +67,9 @@ from loop_server.signin import (
     make_sign_ins,
 )
 from loop_server.slack_threads import SlackThreads, Unread, text_of
-from loop_server.suggestions import DAYS, Suggestion, decide, of_night
+from loop_server.suggestions import DAYS, SUGGESTED, Suggestion, decide, of_night
 from loop_server.tuning import LIMITS, Tuning, amount, dollars
-from loop_server.wording import lines, value
+from loop_server.wording import lines, show_hidden, value
 
 log = logging.getLogger(__name__)
 
@@ -135,13 +134,6 @@ QUESTIONS = {
 
 # When suggestions from the night are sent, in the person's own timezone.
 MORNING = 8
-SUGGESTED = {
-    "note": "Remember this about you",
-    "agent": "Change the agent {name}, for everyone who uses it",
-    "skill": "Save the skill {name}, for every agent that has it",
-    "loop": "Change what I do for everyone",
-    "knowledge": "Have the agent {name} know this, for everyone who uses it",
-}
 BECAME = {
     "declined": "Declined. I will not suggest this again.",
     "expired": "No answer, so nothing changed.",
@@ -1668,15 +1660,6 @@ def question_for(tool: str) -> str:
     if service := service_of(tool):
         return f"may I look this up in {service} with your access?"
     return QUESTIONS.get(tool) or f"may I use `{tool}` with this?"
-
-
-def show_hidden(text: str) -> str:
-    """Spell out invisible characters, which could make text read differently than it is."""
-    hidden = ("Cc", "Cf", "Zl", "Zp")
-    return "".join(
-        f"\\u{ord(c):04x}" if unicodedata.category(c) in hidden and c not in "\n\t" else c
-        for c in text
-    )
 
 
 def mrkdwn(text: str) -> dict[str, Any]:

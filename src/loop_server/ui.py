@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from psycopg.errors import QueryCanceled
 
-from loop_server import agent_pages
+from loop_server import agent_pages, improve_pages
 from loop_server.config import LOCAL_HOSTS, UiSettings
 from loop_server.connect import HEADERS, WithoutQuery
 from loop_server.db import open_pool
@@ -29,8 +29,10 @@ from loop_server.health import ITS_UPKEEP, RANGES, Watch
 from loop_server.knowledge import make_knowledge
 from loop_server.models import Models
 from loop_server.skills import make_skills
+from loop_server.suggestions import SUGGESTED
 from loop_server.traces import SHOWS, Traces
 from loop_server.visits import VISIT_DAYS, Visitor, Visits
+from loop_server.wording import show_hidden
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +41,8 @@ LIST_PATH = "/conversations"
 # Where Google sends people back to.
 RETURN_PATH = "/signed-in"
 SIGN_IN_SECONDS = 600
-SECTIONS = {"health.html": HOME} | dict.fromkeys(agent_pages.TEMPLATES, agent_pages.PATH)
+SECTIONS = {"health.html": HOME} | improve_pages.SECTIONS
+SECTIONS |= dict.fromkeys(agent_pages.TEMPLATES, agent_pages.PATH)
 SHOWN_AS = {"all": "All", "failed": "Failed", "waiting": "Waiting for a yes", "mine": "Mine"}
 
 
@@ -74,6 +77,8 @@ def create_ui(
         lstrip_blocks=True,
     )
     templates.filters |= {"when": when, "took": took, "dollars": dollars}
+    templates.filters |= {"show_hidden": show_hidden}
+    templates.globals["SUGGESTED"] = SUGGESTED
     # Browsers take names that begin with __Host- only over https, and from this host alone. "lax",
     # as people also come here from links elsewhere, and from Google.
     secure = ui_url.startswith("https://")
@@ -260,13 +265,14 @@ def create_ui(
         )
 
     agent_pages.add(app, desk, page, visitor_of, signed_out)
+    improve_pages.add(app, pool, page, visitor_of, signed_out)
 
     return app
 
 
 def _own_path(path: str) -> str:
     """Where to go after signing in. Never to another site."""
-    pages = LIST_PATH, agent_pages.PATH
+    pages = LIST_PATH, agent_pages.PATH, *improve_pages.SECTIONS.values()
     begins = f"{HOME}?", *(f"{one}{sign}" for one in pages for sign in "/?")
     is_own = path in pages or path.startswith(begins) and len(path) < 1_000
     return path if is_own else HOME

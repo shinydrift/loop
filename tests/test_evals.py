@@ -19,6 +19,7 @@ from loop_server.email import EmailWatcher
 from loop_server.evals import BadCase, Case, Expect, Outcome, evaluate, fixed_problems, load
 from loop_server.memory import Memory, learn_from
 from loop_server.pulls import PullRequest, prompt
+from loop_server.scores import Scores
 
 FOLDER = Path(__file__).parent.parent / "evals"
 EMAIL_CASE = {"why": "w", "email": {"sender": "Ann <a@x.example>", "subject": "S", "body": "B"}}
@@ -261,3 +262,12 @@ async def test_the_command_says_what_failed(queue, settings, monkeypatch, capsys
     text = capsys.readouterr().out
     assert "pass email/receipt" in text and "FAIL email/missing-price" in text
     assert "Expected draft, got skip." in text and "1 of 2 cases passed" in text
+    [run] = await Scores(queue.pool).runs()
+    assert (run.passed, run.cases, run.void) == (1, 2, 0)
+    missed, passed = await Scores(queue.pool).results(run.id)
+    assert (missed.name, missed.agent, passed.name) == (
+        "email/missing-price",
+        "email",
+        "email/receipt",
+    )
+    assert "Expected draft, got skip." in missed.problems

@@ -228,9 +228,15 @@ need no Slack for it.
   whatever waits for a yes.
 - **Conversations**: what was asked and answered, and each step in between, with how long it took and
   what it cost. Pick a step to see what went into it and what came back.
+- **Between agents**: which agent loop asked, how often and with what success, and each question with
+  its answer.
 - **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
   agent's page are its instructions, tools, skills and schedule, its earlier versions, and
   [what it knows](#what-an-agent-knows). People can add and change agents there.
+- **Evals**, for admins: the results of the [practice cases](#check-a-change), run by run, with what
+  failed and why.
+- **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
+  what became of it. Admins also see what people ran into, without names.
 
 To set it up:
 
@@ -1246,7 +1252,8 @@ docker compose run --rm worker loop-server eval --model anthropic:claude-sonnet-
 It runs the real agents in a database of their own, so your drafts, notes and Slack stay as they
 are. Then it checks each answer, first with fixed rules and then with a model for the rest. **Each
 run calls your model provider and costs money.** It stops at $2 (`--max-usd`), and does not count
-towards the server's daily cap. To compare a change, run it before and after.
+towards the server's daily cap. To compare a change, run it before and after. The results are kept, for
+the [web application](#the-web-application).
 
 **When the agent gets something wrong, keep it as a case**, so that the same mistake shows up if it
 comes back. Name the email by its subject, or the pull request as `owner/repo#12`:
@@ -1258,6 +1265,7 @@ docker compose run --rm -T worker loop-server eval-save "Price for 40 mugs" \
 
 - **Cases from real work stay on your computer.** Git ignores `evals/private/`. They hold the whole
   email or pull request, and go to the model provider again each time you run them.
+- The results quote it too, and are kept in the database for admins. `LOOP_KEEP_DAYS` deletes the text.
 - A case does not hold what you added to the instructions of your email or pull request agent.
 - For something it learned from an edit, add `--learning`. For a Slack message, give words from it.
   A later message in a conversation cannot be saved, as a case holds only one.

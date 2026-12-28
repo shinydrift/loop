@@ -48,7 +48,7 @@ _RUNS = f"""
 
 # The time in which a worker had each run, as worked() in traces.py counts it. What went on between
 # the last sign of a worker that crashed and the next start is not known, so it is left out.
-_WORKED = """
+WORKED = """
     select run_id, sum(extract(epoch from until - created_at)) filter (where is_held) as seconds
     from (
         select e.run_id, e.created_at,
@@ -250,7 +250,7 @@ class Watch:
             f"""
             with shown as materialized (
                 select id, agent_shown, status from ({_RUNS}) found where created_at >= %(since)s
-            ), took as ({_WORKED})
+            ), took as ({WORKED})
             select s.agent_shown as agent,
                    percentile_cont(0.5) within group (order by took.seconds) as typical,
                    percentile_cont(0.95) within group (order by took.seconds) as slow

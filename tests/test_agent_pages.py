@@ -12,9 +12,9 @@ from test_custom import ask, sql
 from test_gmail import CLIENT
 from test_knowledge import known  # noqa: F401
 
-from loop_server.agent_pages import MAX_FORM_BYTES
 from loop_server.config import UiSettings
 from loop_server.custom import CustomAgents
+from loop_server.forms import MAX_BYTES
 from loop_server.models import Models
 from loop_server.tuning import Tuning
 from loop_server.ui import create_ui
@@ -215,7 +215,7 @@ async def test_forms_count_only_from_the_persons_own_page(queue, agents, enter):
     for key in ({}, {"key": ""}, {"key": "é"}, {"key": theirs}):
         page = await ann.client.post("/agents/sales", data=form | key)
         assert page.status_code == 403
-    page = await ann.client.post("/agents/sales", data={"text": "x" * MAX_FORM_BYTES})
+    page = await ann.client.post("/agents/sales", data={"text": "x" * MAX_BYTES})
     assert page.status_code == 413
     ann.client.cookies.clear()
     assert (await ann.client.post("/agents/sales", data=form)).status_code == 401

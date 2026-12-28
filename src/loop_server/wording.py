@@ -6,6 +6,7 @@ stays recognisable as one value.
 
 import json
 import re
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from difflib import unified_diff
 from typing import Any
@@ -69,3 +70,12 @@ def lines(values: dict[str, Any]) -> str:
         else:
             shown.append(f"{label(name)}: {value(one)}")
     return "\n".join(shown)
+
+
+def show_hidden(text: str) -> str:
+    """Spell out invisible characters, which could make text read differently than it is."""
+    hidden = ("Cc", "Cf", "Zl", "Zp")
+    return "".join(
+        f"\\u{ord(c):04x}" if unicodedata.category(c) in hidden and c not in "\n\t" else c
+        for c in text
+    )

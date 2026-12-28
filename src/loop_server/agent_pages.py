@@ -1,12 +1,7 @@
-"""The pages of the web application on which people see and change agents.
+"""The pages of the web application on which people see and change agents."""
 
-Each form carries the key of the person's visit, so that no other site can send one for them.
-"""
-
-import secrets
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
@@ -14,15 +9,12 @@ from fastapi.responses import RedirectResponse, Response
 from loop_server.connect import HEADERS
 from loop_server.custom import CustomAgent, Refused
 from loop_server.desk import DAYS, Desk
+from loop_server.forms import BadForm, Form, first, read
 from loop_server.visits import Visitor
 
 PATH = "/agents"
 TEMPLATES = ("agents.html", "agent.html", "review.html")
-# More than all that an agent can be made of.
-MAX_FORM_BYTES = 100_000
 TABS = {"setup": "Setup", "versions": "Versions", "knows": "What it knows"}
-
-type Form = dict[str, list[str]]
 
 
 def add(
@@ -90,21 +82,17 @@ def add(
         visitor = await visitor_of(request)
         if visitor is None:
             return signed_out(request)
-        form = await _read(request)
-        if form is None:
-            return refused(visitor, Refused("That is too much text."), 413)
-        key = _first(form, "key")
-        if not visitor.form_key or not secrets.compare_digest(key.encode(), _key(visitor)):
-            text = "This page is from an earlier visit. Go back, load it again and try once more."
-            return refused(visitor, Refused(text), 403)
-        return visitor, form
+        try:
+            return visitor, await read(request, visitor)
+        except BadForm as error:
+            return refused(visitor, Refused(str(error)), error.status)
 
     @app.post(PATH)
     async def add_agent(request: Request) -> Response:
         if isinstance(got := await sent(request), Response):
             return got
         visitor, form = got
-        name, instructions = _first(form, "name").strip(), _first(form, "instructions")
+        name, instructions = first(form, "name").strip(), first(form, "instructions")
         try:
             made = await desk.add(visitor, name, instructions)
         except Refused as error:
@@ -124,7 +112,7 @@ def add(
             found = await desk.find(visitor, name)
         except Refused as error:
             return refused(visitor, error)
-        change = CHANGES.get(_first(form, "do"))
+        change = CHANGES.get(first(form, "do"))
         if change is None:
             return refused(visitor, Refused("There is no such change."), 400)
         tab, make = change
@@ -135,10 +123,10 @@ def add(
         except Refused as error:
             kept, text = form if tab == "setup" and "instructions" in form else None, ""
             if tab == "knows":
-                text = _first(form, "text")
+                text = first(form, "text")
             return await agent_page(visitor, found, tab, str(error), kept, text)
         if review is None:
-            if _first(form, "back") == "list" or _first(form, "do") == "remove":
+            if first(form, "back") == "list" or first(form, "do") == "remove":
                 return RedirectResponse(PATH, 303, HEADERS)
             query = "" if tab == "setup" else f"?tab={tab}"
             return RedirectResponse(f"{PATH}/{found.name}{query}", 303, HEADERS)
@@ -153,20 +141,20 @@ async def _setup(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -
 
 
 async def _model(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
-    model = _first(form, "model")
+    model = first(form, "model")
     if "sure" not in form:
         review, seen = await desk.review_model(visitor, agent, model)
         form["seen"] = [seen]
         return review
-    await desk.set_model(visitor, agent, model, _first(form, "seen"))
+    await desk.set_model(visitor, agent, model, first(form, "seen"))
 
 
 async def _restore(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
-    number = _first(form, "number")
+    number = first(form, "number")
     number = int(number) if number.isdecimal() and len(number) < 9 else 0
     if "sure" not in form:
         return await desk.review_restore(visitor, agent, number)
-    await desk.restore(visitor, agent, number, _first(form, "version"))
+    await desk.restore(visitor, agent, number, first(form, "version"))
 
 
 async def _remove(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
@@ -177,16 +165,16 @@ async def _remove(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) 
 
 async def _pause(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
     # Pressed twice, it is still what they wanted.
-    if agent.paused != (pause := _first(form, "do") == "pause"):
+    if agent.paused != (pause := first(form, "do") == "pause"):
         await desk.pause(visitor, agent, pause)
 
 
 async def _teach(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
-    await desk.teach(visitor, agent, _first(form, "text"))
+    await desk.teach(visitor, agent, first(form, "text"))
 
 
 async def _unteach(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
-    await desk.unteach(visitor, agent, _first(form, "text"))
+    await desk.unteach(visitor, agent, first(form, "text"))
 
 
 # By what the form says, the part of the page that it is on, and what makes it. That returns what
@@ -201,26 +189,3 @@ CHANGES = {
     "teach": ("knows", _teach),
     "unteach": ("knows", _unteach),
 }
-
-
-async def _read(request: Request) -> Form | None:
-    """None if it is too long or not a form."""
-    body = b""
-    async for part in request.stream():
-        body += part
-        if len(body) > MAX_FORM_BYTES:
-            return None
-    try:
-        form = parse_qs(body.decode(), keep_blank_values=True, max_num_fields=1_000)
-    except ValueError:
-        return None
-    # Browsers send each line of a text with the line ends of Windows.
-    return {name: [one.replace("\r\n", "\n") for one in some] for name, some in form.items()}
-
-
-def _first(form: Form, name: str) -> str:
-    return form[name][0] if form.get(name) else ""
-
-
-def _key(visitor: Visitor) -> bytes:
-    return visitor.form_key.encode()
