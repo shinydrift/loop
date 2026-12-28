@@ -67,7 +67,7 @@ jobs:
           docker compose exec -T backup bash /backup.sh healthy
           first=$(backup list)
           if backup restore; then exit 1; fi
-          docker compose stop api worker
+          docker compose stop api ui worker
           ask "update runs set message = 'changed'"
           backup restore
           is hi
@@ -78,7 +78,7 @@ jobs:
           backup restore "$first"
           is hi
           test "$(ask "select count(*) from pg_database where datname like 'loop%'")" = 1
-          docker compose up --detach api worker
+          docker compose up --detach api ui worker
           curl --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
       - run: |
           for _ in $(seq 40); do docker compose logs sandbox | grep ready && break; sleep 1; done

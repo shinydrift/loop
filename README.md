@@ -1050,7 +1050,7 @@ docker compose exec backup bash /backup.sh list         # which copies there are
 **To go back to a copy**, stop loop, restore, and start it again the way you usually do:
 
 ```bash
-docker compose stop api worker slack email github
+docker compose stop api ui worker slack email github
 docker compose run --rm backup bash /backup.sh restore
 docker compose --profile slack up -d
 ```
