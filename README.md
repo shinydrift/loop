@@ -259,6 +259,7 @@ To set it up:
   with the address that they have in Slack. It has to be a Gmail address, or one in a Google
   Workspace, as Google cannot tell who has any other address now. Whoever leaves Slack is out within
   an hour.
+- **Light or dark** follows the device, unless you choose one at the top of the page.
 - **Times are times of work.** Waiting for a person's yes is shown, but not counted.
 - A browser stays signed in for 7 days, or until you sign out.
 - What loop does for its own upkeep, such as [dreaming](#dreaming) and looking for notes, is not
@@ -270,6 +271,17 @@ To set it up:
 - **Other computers cannot open `127.0.0.1`.** For teammates or a phone, give the application a public
   https address of its own, set it as `LOOP_UI_URL`, and add it with `/signed-in` to a "Web
   application" client.
+
+The pages are made with React and the components of [shadcn/ui](https://ui.shadcn.com), in the folder
+[`web`](web). They load nothing from other sites. The server decides what each page gets to show, and
+who may see or change it: [`views.py`](src/loop_server/views.py) has all that a browser is told.
+Docker builds the pages along with the rest. Without Docker, build them once, and again after each
+change to them, with Node 22 or newer:
+
+```bash
+cd web && npm ci && npm run build      # npm run watch builds after each change
+uv run loop-server ui                  # from the folder above
+```
 
 Changes to agents follow the same [roles](#your-own-agents) as in Slack, which are checked again when
 a change is saved. Before a change to what an agent does, the page shows once more exactly what will be
@@ -1358,6 +1370,7 @@ docker compose exec postgres createdb -U postgres loop_test
 export LOOP_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/loop_test
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
+cd web && npm run format -- --check && npm run build      # the pages
 ```
 
 They use a scripted model and need no model key. `tests/test_crash.py` kills a real worker

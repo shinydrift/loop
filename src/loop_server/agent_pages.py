@@ -13,8 +13,7 @@ from loop_server.forms import BadForm, Form, first, read
 from loop_server.visits import Visitor
 
 PATH = "/agents"
-TEMPLATES = ("agents.html", "agent.html", "review.html")
-TABS = {"setup": "Setup", "versions": "Versions", "knows": "What it knows"}
+TABS = ("setup", "versions", "knows")
 
 
 def add(
@@ -25,12 +24,12 @@ def add(
     signed_out: Callable[[Request], Response],
 ) -> None:
     def refused(visitor: Visitor, error: Refused, status: int = 404) -> Response:
-        return page("note.html", status, visitor, title="That did not work", text=str(error))
+        return page("note", status, visitor, title="That did not work", text=str(error))
 
     async def list_page(visitor: Visitor, status: int = 200, **filled_in: str) -> Response:
         rows = await desk.rows(visitor)
         return page(
-            "agents.html",
+            "agents",
             status,
             visitor,
             team=[row for row in rows if row.agent and not row.agent.built_in],
@@ -50,12 +49,11 @@ def add(
         text: str = "",
     ) -> Response:
         return page(
-            "agent.html",
+            "agent",
             400 if problem else 200,
             visitor,
             one=await desk.page(visitor, agent, form),
             tab=tab,
-            tabs=TABS,
             all_days=DAYS,
             problem=problem,
             text=text,
@@ -116,8 +114,6 @@ def add(
         if change is None:
             return refused(visitor, Refused("There is no such change."), 400)
         tab, make = change
-        if "edit" in form:
-            return await agent_page(visitor, found, tab, form=form)
         try:
             review = await make(desk, visitor, found, form)
         except Refused as error:
@@ -131,7 +127,7 @@ def add(
             query = "" if tab == "setup" else f"?tab={tab}"
             return RedirectResponse(f"{PATH}/{found.name}{query}", 303, HEADERS)
         left = [(key, one) for key, some in form.items() if key != "sure" for one in some]
-        return page("review.html", 200, visitor, name=found.name, review=review, form=left, tab=tab)
+        return page("review", 200, visitor, name=found.name, review=review, form=left, tab=tab)
 
 
 async def _setup(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:

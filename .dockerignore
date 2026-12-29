@@ -3,4 +3,7 @@
 !uv.lock
 !README.md
 !src
+src/loop_server/static
+!web
+web/node_modules
 **/__pycache__

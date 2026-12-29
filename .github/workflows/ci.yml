@@ -21,6 +21,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest
+      - run: npm ci --no-audit --no-fund && npm run format -- --check && npm run build
+        working-directory: web
   containers:
     runs-on: ubuntu-latest
     steps:
@@ -45,7 +47,9 @@ jobs:
       # The web application sends people to Google.
       - run: |
           curl --fail --retry 60 --retry-delay 1 --retry-all-errors localhost:8001/healthz
-          curl --silent 127.0.0.1:8001/ -L | grep "Sign in with Google"
+          curl --silent 127.0.0.1:8001/ -L | tee page | grep '"page": "sign_in"'
+          for file in $(grep -o '/static/[^"]*' page); do curl --fail --output /dev/null 127.0.0.1:8001$file; done
+          grep "/static/assets/main-.*js" page
           curl --silent --head -X GET 127.0.0.1:8001/sign-in | grep "location: https://accounts.google.com/"
       # So a failed attempt shows that the worker took the run.
       - run: |

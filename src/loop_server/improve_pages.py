@@ -21,7 +21,7 @@ from loop_server.traces import ITSELF, Traces
 from loop_server.visits import Visitor
 
 BETWEEN, SUGGESTIONS, EVALS = "/between", "/suggestions", "/evals"
-SECTIONS = {"between.html": BETWEEN, "suggestions.html": SUGGESTIONS, "evals.html": EVALS}
+PATHS = (BETWEEN, SUGGESTIONS, EVALS)
 
 
 def add(
@@ -34,7 +34,7 @@ def add(
     between, traces, scores = Between(pool), Traces(pool), Scores(pool)
 
     def note(visitor: Visitor, title: str, text: str, status: int) -> Response:
-        return page("note.html", status, visitor, title=title, text=text)
+        return page("note", status, visitor, title=title, text=text)
 
     @app.get(BETWEEN)
     async def between_agents(request: Request, agent: str = "", before: str = "") -> Response:
@@ -49,7 +49,7 @@ def add(
         newest = f"{BETWEEN}?{urlencode({'agent': agent})}" if agent else BETWEEN
         older = {"agent": agent, "before": more} if agent else {"before": more}
         return page(
-            "between.html",
+            "between",
             visitor=visitor,
             pairs=pairs,
             asked=asked,
@@ -67,7 +67,7 @@ def add(
             return signed_out(request)
         made = await made_for(pool, visitor.person)
         return page(
-            "suggestions.html",
+            "suggestions",
             visitor=visitor,
             waiting=[one for one in made if one.status == "waiting"],
             decided=[one for one in made if one.status != "waiting"],
@@ -106,7 +106,7 @@ def add(
         chosen = next((one for one in runs if str(one.id) == run), runs[0] if runs else None)
         there = await asyncio.to_thread(case_names)
         return page(
-            "evals.html",
+            "evals",
             visitor=visitor,
             runs=runs,
             standings=standings,

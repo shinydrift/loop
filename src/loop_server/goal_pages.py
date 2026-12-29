@@ -33,9 +33,9 @@ def add(
             standings = await goals.look(visitor.person)
         except QueryCanceled:
             text = "Try again a little later."
-            return page("note.html", 503, visitor, title="This took too long", text=text)
+            return page("note", 503, visitor, title="This took too long", text=text)
         return page(
-            "goals.html",
+            "goals",
             400 if problem else 200,
             visitor,
             standings=standings,
@@ -60,7 +60,7 @@ def add(
             form = await forms.read(request, visitor)
         except forms.BadForm as error:
             title = "That did not work"
-            return page("note.html", error.status, visitor, title=title, text=str(error))
+            return page("note", error.status, visitor, title=title, text=str(error))
         try:
             if id := forms.first(form, "remove"):
                 await goals.remove(visitor.person, UUID(id))
