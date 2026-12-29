@@ -8,7 +8,6 @@ import { RouterProvider, useRouter } from "@/lib/router"
 import type { Payload } from "@/lib/types"
 import { AgentPage } from "@/pages/agent"
 import { AgentsPage } from "@/pages/agents"
-import { BetweenPage } from "@/pages/between"
 import { ConversationPage } from "@/pages/conversation"
 import { ConversationsPage } from "@/pages/conversations"
 import { EvalsPage } from "@/pages/evals"
@@ -21,7 +20,6 @@ import { SettingsPage } from "@/pages/settings"
 import { SkillPage, SkillsPage } from "@/pages/skills"
 import { SuggestionsPage } from "@/pages/suggestions"
 import { WaitingPage } from "@/pages/waiting"
-import { YouPage } from "@/pages/you"
 import "@/index.css"
 
 function Page({ payload }: { payload: Payload }) {
@@ -33,8 +31,6 @@ function Page({ payload }: { payload: Payload }) {
       return <ConversationsPage data={payload.data} isAdmin={isAdmin} />
     case "conversation":
       return <ConversationPage key={payload.data.turn.id} data={payload.data} />
-    case "between":
-      return <BetweenPage data={payload.data} isAdmin={isAdmin} />
     case "agents":
       return <AgentsPage data={payload.data} isAdmin={isAdmin} />
     case "agent":
@@ -57,8 +53,6 @@ function Page({ payload }: { payload: Payload }) {
       return <ConnectionsPage data={payload.data} isAdmin={isAdmin} />
     case "connection":
       return <ConnectionPage key={payload.data.name} data={payload.data} isAdmin={isAdmin} />
-    case "you":
-      return <YouPage data={payload.data} />
     case "waiting":
       return <WaitingPage data={payload.data} />
     case "note":

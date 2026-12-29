@@ -229,7 +229,7 @@ function StepRow({
               isBad && "text-destructive"
             )}
           >
-            {step.name}
+            {step.kind === "agent" ? `Asked ${step.name}` : step.name}
           </span>
         </span>
         <span aria-hidden className="relative h-2 w-14 shrink-0 rounded-full bg-muted sm:w-40">

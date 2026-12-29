@@ -1,27 +1,22 @@
-"""The pages of the web application on how agents work together and get better: what they ask each
-other, what loop suggests, and how the agents did on the practice cases."""
+"""The pages of the web application on how agents get better: what loop suggests, and how the agents
+did on the practice cases."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
-from psycopg.errors import QueryCanceled
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server import forms
-from loop_server.between import DAYS, Between
 from loop_server.connect import HEADERS
 from loop_server.scores import Scores, case_names
-from loop_server.suggestions import DAYS as DAYS_TO_ANSWER
-from loop_server.suggestions import decide, findings, made_for
-from loop_server.traces import ITSELF, Traces
+from loop_server.suggestions import DAYS, decide, findings, made_for
 from loop_server.visits import Visitor
 
-BETWEEN, SUGGESTIONS, EVALS = "/between", "/suggestions", "/evals"
-PATHS = (BETWEEN, SUGGESTIONS, EVALS)
+SUGGESTIONS, EVALS = "/suggestions", "/evals"
+PATHS = (SUGGESTIONS, EVALS)
 
 
 def add(
@@ -31,34 +26,10 @@ def add(
     visitor_of: Callable[[Request], Awaitable[Visitor | None]],
     signed_out: Callable[[Request], Response],
 ) -> None:
-    between, traces, scores = Between(pool), Traces(pool), Scores(pool)
+    scores = Scores(pool)
 
     def note(visitor: Visitor, title: str, text: str, status: int) -> Response:
         return page("note", status, visitor, title=title, text=text)
-
-    @app.get(BETWEEN)
-    async def between_agents(request: Request, agent: str = "", before: str = "") -> Response:
-        visitor = await visitor_of(request)
-        if visitor is None:
-            return signed_out(request)
-        start = int(before) if before.isdecimal() and len(before) < 19 else None
-        try:
-            pairs, asked, more = await between.look(visitor, agent or None, start)
-        except QueryCanceled:
-            return note(visitor, "This took too long", "Try it with one agent.", 503)
-        newest = f"{BETWEEN}?{urlencode({'agent': agent})}" if agent else BETWEEN
-        older = {"agent": agent, "before": more} if agent else {"before": more}
-        return page(
-            "between",
-            visitor=visitor,
-            pairs=pairs,
-            asked=asked,
-            days=DAYS,
-            agent=agent,
-            agents=[name for name in await traces.agents(visitor) if name != ITSELF],
-            more=f"{BETWEEN}?{urlencode(older)}" if more else None,
-            newest=newest if start else None,
-        )
 
     @app.get(SUGGESTIONS)
     async def suggestions(request: Request) -> Response:
@@ -72,7 +43,7 @@ def add(
             waiting=[one for one in made if one.status == "waiting"],
             decided=[one for one in made if one.status != "waiting"],
             findings=await findings(pool) if visitor.is_admin else [],
-            days=DAYS_TO_ANSWER,
+            days=DAYS,
         )
 
     @app.post(SUGGESTIONS)

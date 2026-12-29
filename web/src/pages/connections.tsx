@@ -1,6 +1,7 @@
 import * as React from "react"
 import { PlugIcon, PlusIcon, Trash2Icon } from "lucide-react"
 
+import { Accounts } from "@/components/accounts"
 import { Choose, Field, Form } from "@/components/form"
 import { ListCard, Nothing, PageHead, Problem, Said } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
@@ -17,27 +18,20 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { useRouter } from "@/lib/router"
-import type { Connection, ConnectionRow } from "@/lib/types"
+import type { Connection, Connections } from "@/lib/types"
 import { count } from "@/lib/utils"
 
-export function ConnectionsPage({
-  data,
-  isAdmin,
-}: {
-  data: { connections: ConnectionRow[] }
-  isAdmin: boolean
-}) {
+export function ConnectionsPage({ data, isAdmin }: { data: Connections; isAdmin: boolean }) {
   return (
     <>
       <PageHead title="Connections" actions={isAdmin && <NewConnection />}>
-        Other systems that agents can work with, such as Linear or Notion. Each person signs in with
-        their own account, under{" "}
-        <a href="/you" className="font-medium text-foreground underline underline-offset-4">
-          Accounts and notes
-        </a>
-        .
+        The systems that agents can work with, and your own accounts there.
       </PageHead>
-      <Card className="gap-0 overflow-hidden py-0">
+      <Accounts data={data} />
+      <ListCard
+        title="Other systems"
+        about="Such as Linear or Notion. Admins connect them and choose which tools agents may use."
+      >
         {data.connections.length ? (
           <ul className="divide-y">
             {data.connections.map((one) => (
@@ -72,10 +66,10 @@ export function ConnectionsPage({
           <Nothing icon={PlugIcon} title="Nothing is connected yet">
             {isAdmin
               ? "Any system with an MCP server can be connected."
-              : "Admins connect other systems."}
+              : "Once an admin connects one, it is here."}
           </Nothing>
         )}
-      </Card>
+      </ListCard>
     </>
   )
 }
@@ -252,7 +246,7 @@ export function ConnectionPage({ data, isAdmin }: { data: Connection; isAdmin: b
                       : "Not connected yet."}
                   </p>
                   <Button asChild variant="outline">
-                    <a href="/you">
+                    <a href="/connections">
                       {data.mine.connected_at ? "Change it" : "Connect your account"}
                     </a>
                   </Button>

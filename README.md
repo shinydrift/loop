@@ -225,32 +225,32 @@ A part of its own shows in the browser what loop and its agents did, and is wher
 Whatever can be changed by asking loop in Slack can be changed there too. People sign in with Google,
 and need no Slack for it.
 
+- **Conversations**: what was asked and answered, and each step in between, with how long it took and
+  what it cost. Pick a step to see what went into it and what came back. When loop asked an agent, that is
+  the question, the answer and the agent's own steps. What still runs can be stopped there. Under "In the
+  background" is what loop does for itself, such as [dreaming](#dreaming).
 - **Waiting for you**: what agents may do only once you say yes. Answer there or in Slack; the first
   answer counts.
-- **Accounts and notes**: connect and disconnect your own Gmail, GitHub and other systems, see and
-  change what loop remembers about you, and cancel work that you booked. Nobody else sees this page.
-- **Health**: what needs a look now, how many runs there were and how many failed, what was spent each
-  day, how long each agent takes, and which tools fail or are slow. An agent needs a look when it has
-  not succeeded since it last failed. So do runs that no worker takes, spending near the daily limit, and
-  whatever waits for a yes.
-- **Conversations**: what was asked and answered, and each step in between, with how long it took and
-  what it cost. Pick a step to see what went into it and what came back. What still runs can be
-  stopped there. Under "In the background" is what loop does for itself, such as [dreaming](#dreaming).
-- **Between agents**: which agent loop asked, how often and with what success, and each question with
-  its answer.
 - **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
   agent's page are its instructions, tools, skills and schedule, its earlier versions, and
   [what it knows](#what-an-agent-knows). People can add, change, rename and hand over agents there, and
   choose when they run, in which Slack channel they answer, and as whom they run.
-- **[Skills](#skills)** and **[Connections](#connecting-other-systems)**: the guides that agents share, and
-  the other systems that they can use, with a switch for each tool.
+- **[Skills](#skills)**: the guides that agents share.
+- **[Connections](#connecting-other-systems)**: your own accounts, such as Gmail and GitHub, which nobody else
+  sees, and the other systems that agents can use, with a switch for each tool.
+- **Health**: what needs a look now, how many runs there were and how many failed, what was spent each
+  day, how long each agent takes, and which tools fail or are slow. An agent needs a look when it has
+  not succeeded since it last failed. So do runs that no worker takes, spending near the daily limit, and
+  whatever waits for a yes.
 - **[Goals](#goals)**: what agents are meant to achieve, and whether they do.
-- **Evals**, for admins: the results of the [practice cases](#check-a-change), run by run, with what
-  failed and why.
 - **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
   what became of it. Admins also see what people ran into, without names.
-- **People** and **Settings**: who has which [role](#your-own-agents), what loop itself should always do,
-  its model, and the [spending limits](#models-and-spending-limits).
+- **Evals**, for admins: the results of the [practice cases](#check-a-change), run by run, with what
+  failed and why.
+- **People**: who has which [role](#your-own-agents).
+- **Settings**: for everyone, what loop itself should always do, its model, and the
+  [spending limits](#models-and-spending-limits). For you, what loop remembers about you and the work that
+  you booked, which nobody else sees.
 
 To set it up:
 
@@ -272,7 +272,7 @@ To set it up:
   with the address that they have in Slack. It has to be a Gmail address, or one in a Google
   Workspace, as Google cannot tell who has any other address now. Whoever leaves Slack is out within
   an hour.
-- **Light or dark** follows the device, unless you choose one at the top of the page.
+- **Light or dark** follows the device, unless you choose one in the menu under your name.
 - **Times are times of work.** Waiting for a person's yes is shown, but not counted.
 - A browser stays signed in for 7 days, or until you sign out.
 - **What loop does in the background** is not among the other conversations. Admins see all of it, and

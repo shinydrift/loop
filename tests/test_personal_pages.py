@@ -35,44 +35,44 @@ def account(browser, name):
 
 async def test_connecting_github_with_a_code(enter, github, sign_ins):  # noqa: F811
     ann, bob = await enter(ANN), await enter(BOB)
-    await ann.get("/you")
+    await ann.get("/connections")
     assert account(ann, "GitHub")["account"] == "" and account(ann, "Gmail")["problem"]
-    await ann.send("/you", do="connect", service=GITHUB)
-    assert ann.page.headers["location"] == "/you"
-    await ann.get("/you")
+    await ann.send("/accounts", do="connect", service=GITHUB)
+    assert ann.page.headers["location"] == "/connections"
+    await ann.get("/connections")
     assert ann.data["code"]["code"] == "WDJB-MJHT"
-    await bob.get("/you")
+    await bob.get("/connections")
     assert bob.data["code"] is None
     github.answers.append(github.tokens())
     async with asyncio.timeout(10):
         while not account(ann, "GitHub")["account"]:
             await asyncio.sleep(0.05)
-            await ann.get("/you")
+            await ann.get("/connections")
     assert account(ann, "GitHub")["account"] == "alice-gh" and ann.data["code"] is None
     assert "token-" not in words(ann.page)
     assert await sign_ins.people() == [ANN]
-    await bob.get("/you")
-    await bob.send("/you", do="disconnect", service=GITHUB)
+    await bob.get("/connections")
+    await bob.send("/accounts", do="disconnect", service=GITHUB)
     assert bob.page.status_code == 400 and await sign_ins.people() == [ANN]
-    await ann.send("/you", do="disconnect", service=GITHUB)
+    await ann.send("/accounts", do="disconnect", service=GITHUB)
     assert await sign_ins.people() == []
 
 
 async def test_a_code_that_was_declined_and_one_that_was_given_up(enter, github, sign_ins):  # noqa: F811
     ann = await enter(ANN)
-    await ann.get("/you")
+    await ann.get("/connections")
     github.answers.append("access_denied")
-    await ann.send("/you", do="connect", service=GITHUB)
+    await ann.send("/accounts", do="connect", service=GITHUB)
     async with asyncio.timeout(10):
-        await ann.get("/you")
+        await ann.get("/connections")
         while not ann.data["code"]["problem"]:
             await asyncio.sleep(0.05)
-            await ann.get("/you")
+            await ann.get("/connections")
     assert ann.data["code"]["code"] == ""
     # Once it is asked for again, the earlier code connects nothing.
-    await ann.send("/you", do="connect", service=GITHUB)
-    await ann.get("/you")
-    await ann.send("/you", do="disconnect", service=GITHUB)
+    await ann.send("/accounts", do="connect", service=GITHUB)
+    await ann.get("/connections")
+    await ann.send("/accounts", do="disconnect", service=GITHUB)
     github.answers.append(github.tokens())
     await asyncio.sleep(0.3)
     assert await sign_ins.people() == []
@@ -83,35 +83,35 @@ async def test_a_key_and_a_link(queue, enter, tracker, sign_ins):  # noqa: F811
     tracker.sign_in = "key"
     made = await connected.add("tracker", f"{tracker.url}/mcp", None, ADMIN)
     ann = await enter(ANN)
-    await ann.get("/you")
+    await ann.get("/connections")
     assert account(ann, "tracker")["how"] == "key"
     for wrong in ("nope", "", "x" * 5_001):
-        await ann.send("/you", do="key", service=made.service, secret=wrong)
+        await ann.send("/accounts", do="key", service=made.service, secret=wrong)
         assert ann.page.status_code == 400
         # What somebody typed as a key never comes back.
         assert not wrong or wrong not in ann.page.text
-        await ann.get("/you")
-    await ann.send("/you", do="key", service=made.service, secret=" the-key ")
-    await ann.get("/you")
+        await ann.get("/connections")
+    await ann.send("/accounts", do="key", service=made.service, secret=" the-key ")
+    await ann.get("/connections")
     assert account(ann, "tracker")["connected_at"] and "the-key" not in ann.page.text
     await connected.remove(made)
 
     tracker.sign_in = "register"
     made = await connected.add("tracker", f"{tracker.url}/mcp", None, ADMIN)
-    await ann.get("/you")
-    await ann.send("/you", do="connect", service=made.service)
+    await ann.get("/connections")
+    await ann.send("/accounts", do="connect", service=made.service)
     assert ann.data["link"].startswith(f"{tracker.url}/authorize?")
-    await ann.get("/you")
-    await ann.send("/you", do="connect", service="nothing")
+    await ann.get("/connections")
+    await ann.send("/accounts", do="connect", service="nothing")
     assert ann.page.status_code == 400
 
 
 async def test_notes_and_booked_work_are_ones_own(queue, enter):
     ann, bob, admin = await enter(ANN), await enter(BOB), await enter(ADMIN)
-    await ann.get("/you")
-    await ann.send("/you", do="note", text="Ann likes tables.")
-    await ann.get("/you")
-    await ann.send("/you", do="note", text=" ")
+    await ann.get("/settings?tab=you")
+    await ann.send("/notes", do="note", text="Ann likes tables.")
+    await ann.get("/settings?tab=you")
+    await ann.send("/notes", do="note", text=" ")
     assert ann.page.status_code == 400
     talk = await queue.enqueue("remind me", requested_by=ANN)
     await sql(
@@ -121,29 +121,29 @@ async def test_notes_and_booked_work_are_ones_own(queue, enter):
         "values (gen_random_uuid(), %s, 'Say hello', 'UTC', now() + interval '1 hour', %s, 'k')",
         *(talk.thread_id, ANN),
     )
-    await ann.get("/you")
+    await ann.get("/settings?tab=you")
     [note], [booked] = ann.data["notes"], ann.data["booked"]
     assert note["text"] == "Ann likes tables." and booked["task"] == "Say hello"
     for other in (bob, admin):
-        page = await other.get("/you")
+        page = await other.get("/settings?tab=you")
         assert "tables" not in page and "Say hello" not in page
-        await other.send("/you", do="forget", id=note["id"])
+        await other.send("/notes", do="forget", id=note["id"])
         assert other.page.status_code == 400
-        await other.get("/you")
-        await other.send("/you", do="cancel", id=booked["id"])
+        await other.get("/settings?tab=you")
+        await other.send("/notes", do="cancel", id=booked["id"])
         assert other.page.status_code == 400
-        await other.get("/you")
+        await other.get("/settings?tab=you")
     assert len(await Memory(queue.pool).notes(ANN)) == 1
     for do in ("forget", "cancel"):
         for wrong in ("x", "", "9" * 30, "\u0663"):
-            await ann.get("/you")
-            await ann.send("/you", do=do, id=wrong)
+            await ann.get("/settings?tab=you")
+            await ann.send("/notes", do=do, id=wrong)
             assert ann.page.status_code == 400
-    await ann.get("/you")
-    await ann.send("/you", do="forget", id=note["id"])
-    await ann.get("/you")
-    await ann.send("/you", do="cancel", id=booked["id"])
-    await ann.get("/you")
+    await ann.get("/settings?tab=you")
+    await ann.send("/notes", do="forget", id=note["id"])
+    await ann.get("/settings?tab=you")
+    await ann.send("/notes", do="cancel", id=booked["id"])
+    await ann.get("/settings?tab=you")
     assert ann.data["notes"] == [] and ann.data["booked"] == []
 
 

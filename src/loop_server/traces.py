@@ -483,6 +483,8 @@ def _of_run(
                 continue
             answer = asked["output"] or asked["error"]
             facts = [("Asked", without_sender(asked["message"])), ("Answered", answer)]
+            cost = sum(float(one["cost_usd"] or 0) for one in asked["events"])
+            facts.append(("Cost", f"${cost:.2f}"))
             ended = asked["finished_at"]
             step = add("agent", asked["agent"], at, ended or now, *facts, is_open=ended is None)
             step.failed = bool(asked["error"])

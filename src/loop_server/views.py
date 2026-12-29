@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from loop_server.between import Asked, Pair
 from loop_server.connections import MODES
 from loop_server.custom import CustomAgent
 from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
@@ -190,51 +189,6 @@ def _conversation(visitor: Visitor, trace: Trace, chosen: int) -> Data:
                 "facts": [{"what": what, "text": text} for what, text in step.facts],
             }
             for step in trace.steps
-        ],
-    }
-
-
-def _between(
-    visitor: Visitor,
-    pairs: Sequence[Pair],
-    asked: Sequence[Asked],
-    days: int,
-    agent: str,
-    agents: list[str],
-    more: str | None,
-    newest: str | None,
-) -> Data:
-    return {
-        "days": days,
-        "agent": agent,
-        "agents": agents,
-        "more": more,
-        "newest": newest,
-        "pairs": [
-            {
-                "asker": pair.asker,
-                "agent": pair.agent,
-                "times": pair.times,
-                "failed": pair.failed,
-                "typical": took(pair.typical),
-                "cost": dollars(pair.cost),
-            }
-            for pair in pairs
-        ],
-        "asked": [
-            {
-                "asker": one.asker,
-                "agent": one.agent,
-                "person": one.person,
-                "at": when(one.at, visitor),
-                "outcome": one.outcome,
-                "question": one.question,
-                "answer": one.answer,
-                "time": took(one.seconds) if one.seconds else "",
-                "cost": dollars(one.cost),
-                "link": f"/conversations/{one.thread_id}?run={one.turn}",
-            }
-            for one in asked
         ],
     }
 
@@ -562,7 +516,9 @@ def _people(visitor: Visitor, people: Sequence[Colleague], roles: Mapping[str, s
     }
 
 
-def _settings(visitor: Visitor, house: House) -> Data:
+def _settings(
+    visitor: Visitor, house: House, tab: str, notes: Sequence[Note], booked: Sequence[Schedule]
+) -> Data:
     return {
         "wishes": house.itself.wishes,
         "skills": _choices(house.skills, visitor.is_admin),
@@ -574,6 +530,25 @@ def _settings(visitor: Visitor, house: House) -> Data:
         "own_model": house.own_model,
         "default_model": house.default_model,
         "models": house.models,
+        "tab": tab,
+        "notes": [
+            {
+                "id": str(note.id),
+                "text": note.text,
+                "is_learned": note.source != "told",
+                "at": when(note.created_at, visitor),
+            }
+            for note in notes
+        ],
+        "booked": [
+            {
+                "id": str(one.id),
+                "task": one.task,
+                "next_at": when(one.next_at, visitor),
+                "repeats": schedule(one.cron, one.timezone) if one.cron else "",
+            }
+            for one in booked
+        ],
     }
 
 
@@ -592,8 +567,14 @@ def _connected(link: Connected) -> Data:
     }
 
 
-def _connections(visitor: Visitor, links: Sequence[Connected]) -> Data:
-    return {"connections": [_connected(link) for link in links]}
+def _connections(
+    visitor: Visitor, links: Sequence[Connected], accounts: Sequence[Account], code: Data | None
+) -> Data:
+    return {
+        "connections": [_connected(link) for link in links],
+        "accounts": [_account(visitor, one) for one in accounts],
+        "code": code,
+    }
 
 
 def _account(visitor: Visitor, one: Account) -> Data:
@@ -628,37 +609,6 @@ def _connection(visitor: Visitor, link: Connected, mine: Account | None, redirec
                 "is_there": tool.is_there,
             }
             for tool in link.tools
-        ],
-    }
-
-
-def _you(
-    visitor: Visitor,
-    accounts: Sequence[Account],
-    code: Data | None,
-    notes: Sequence[Note],
-    booked: Sequence[Schedule],
-) -> Data:
-    return {
-        "accounts": [_account(visitor, one) for one in accounts],
-        "code": code,
-        "notes": [
-            {
-                "id": str(note.id),
-                "text": note.text,
-                "is_learned": note.source != "told",
-                "at": when(note.created_at, visitor),
-            }
-            for note in notes
-        ],
-        "booked": [
-            {
-                "id": str(one.id),
-                "task": one.task,
-                "next_at": when(one.next_at, visitor),
-                "repeats": schedule(one.cron, one.timezone) if one.cron else "",
-            }
-            for one in booked
         ],
     }
 
@@ -707,7 +657,6 @@ VIEWS: dict[str, Callable[..., Data]] = {
     "health": _health,
     "conversations": _conversations,
     "conversation": _conversation,
-    "between": _between,
     "agents": _agents,
     "agent": _agent,
     "review": _review,
@@ -720,7 +669,6 @@ VIEWS: dict[str, Callable[..., Data]] = {
     "settings": _settings,
     "connections": _connections,
     "connection": _connection,
-    "you": _you,
     "waiting": _waiting,
     "leave": _leave,
     "note": _note,
