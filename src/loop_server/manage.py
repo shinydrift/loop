@@ -32,7 +32,10 @@ from loop_server.wording import changed_lines, label, value
 
 ACCESS = {"change_agent": Access.ASK}
 # What counts for a value of an agent that is not given. For the others, it is an empty list.
-OTHERWISE = {"timezone": "UTC", "cron": None, "runs_as": None, "watch_inbox": False}
+OTHERWISE = {
+    **{"timezone": "UTC", "cron": None, "runs_as": None},
+    **{"watch_inbox": False, "without_notes": False},
+}
 CHANGES = ("pause", "new_name", "new_owner", "version")
 
 
@@ -188,6 +191,7 @@ def to_save(agent: CustomAgent, person: str) -> dict[str, Any]:
         "timezone": agent.timezone,
         "watch_repositories": agent.watches,
         "watch_inbox": agent.watches_inbox,
+        "without_notes": agent.without_notes,
     }
     # Whoever it ran as has to agree again, unless they are the one who saves it.
     if (agent.cron or agent.watches) and agent.runner != person:
@@ -221,6 +225,7 @@ def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any], saver: 
         "watch_repositories": existing.watches,
         "watch_inbox": existing.watches_inbox,
         "runs_as": existing.runner if by_itself else None,
+        "without_notes": existing.without_notes,
     }
     if args.get("cron") or args.get("watch_repositories"):
         args = {**args, "runs_as": as_person(args.get("runs_as") or saver)}

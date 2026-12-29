@@ -85,6 +85,7 @@ async def _empty(conn: AsyncConnection, thread, part: int) -> None:
         "update pull_requests set title = '', author = '', posted_at = coalesce(posted_at, now()) "
         f"where run_id in {runs}",
         "update runs set message = '', output = null, error = null, "
+        "found_links = '{}', "
         f"delivered_at = coalesce(delivered_at, now()) where id in {runs}",
     ):
         await conn.execute(query, (thread, part))

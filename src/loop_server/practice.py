@@ -162,6 +162,7 @@ def with_change(agent: CustomAgent, setup: Mapping[str, Any]) -> CustomAgent:
         skills=sorted(set(setup["skills"])),
         watches=setup.get("watch_repositories") or [],
         watches_inbox=bool(setup.get("watch_inbox")),
+        without_notes=bool(setup.get("without_notes")),
     )
 
 

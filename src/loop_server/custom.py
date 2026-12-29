@@ -132,6 +132,7 @@ class Definition(BaseModel):
     watch_repositories: list[str] = Field(default=[], max_length=MAX_WATCHED)
     watch_inbox: bool = False
     runs_as: str | None = None
+    without_notes: bool = False
 
     @field_validator("runs_as")
     @classmethod
@@ -160,6 +161,8 @@ class Definition(BaseModel):
             )
         if not self.instructions.strip():
             raise ValueError("The instructions are empty. Say what the agent should do.")
+        if self.without_notes and {"remember", "forget"} & set(self.tools):
+            raise ValueError("An agent without notes cannot have the tools remember and forget.")
         if self.runs_as and not (self.cron or self.watch_repositories):
             raise ValueError(
                 "Only for an agent that runs by itself. Any other runs as whoever uses it."
@@ -204,6 +207,8 @@ class CustomAgent:
     runs_as_agreed: bool
     # Until someone resumes it, it does nothing.
     paused: bool = False
+    # It is not told what loop remembers about the person.
+    without_notes: bool = False
 
     @property
     def reads_strangers(self) -> bool:
@@ -265,13 +270,15 @@ class CustomAgent:
         if self.trouble:
             lines.append(f"Not working: {self.trouble}")
         lines.append(f"Tools: {', '.join(self.tools) or 'none'}")
+        if self.without_notes:
+            lines.append("Never sees the notes about a person")
         return lines
 
 
 _SELECT = """
     select a.id, a.name, a.owner, a.next_at, a.channel, v.id as version, v.instructions, v.tools,
            v.cron, v.timezone, v.saved_by, v.watches, v.watches_inbox,
-           v.skills, a.trouble, v.runs_as, v.runs_as_agreed,
+           v.skills, a.trouble, v.runs_as, v.runs_as_agreed, v.without_notes,
            a.paused_at is not null as paused
     from custom_agents a join custom_agent_versions v on v.agent_id = a.id
     where a.removed_at is null
@@ -612,8 +619,8 @@ class CustomAgents:
                 await conn.execute(
                     "insert into custom_agent_versions "
                     "(id, agent_id, instructions, tools, cron, timezone, saved_by, watches, "
-                    "watches_inbox, skills, runs_as) "
-                    "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "watches_inbox, skills, runs_as, without_notes) "
+                    "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         uuid4(),
                         agent_id,
@@ -626,6 +633,7 @@ class CustomAgents:
                         new.watch_inbox,
                         sorted(set(new.skills)),
                         new.runs_as,
+                        new.without_notes,
                     ),
                 )
         except UniqueViolation:
@@ -818,6 +826,7 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         watch_repositories: list[str] | None = None,
         watch_inbox: bool = False,
         runs_as: str | None = None,
+        without_notes: bool = False,
     ) -> str:
         """Add an agent, or replace all of an existing one. The person approves it first.
 
@@ -848,6 +857,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
                 access it uses when it runs by itself. Leave it out for the person who asks you now.
                 Anyone else has to agree first, again after each change. If you change an agent,
                 name the one it has.
+            without_notes: True to keep the notes about a person from it, such as for an agent that
+                searches the web. If you change an agent, say this again if it has none.
         """
         args = {
             "name": name,
@@ -864,6 +875,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             args["watch_inbox"] = True
         if runs_as:
             args["runs_as"] = runs_as
+        if without_notes:
+            args["without_notes"] = True
         try:
             saved = await agents.save(current_run_id(runtime), args)
         except Refused as error:

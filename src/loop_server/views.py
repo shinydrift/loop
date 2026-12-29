@@ -298,6 +298,7 @@ def _agent(
         "skills": _choices(one.skills, may),
         "repositories": one.repositories,
         "saved_runs_as": one.runs_as,
+        "notes": "no" if one.args.get("without_notes") else "yes",
         "channel": one.channel,
         "places": [{"value": place.channel, "label": place.label} for place in one.places]
         if may
