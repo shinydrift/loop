@@ -76,6 +76,16 @@ services:
   api:
     <<: *server
     ports: ["127.0.0.1:8000:8000"]
+    # As for the web application, since agents can be changed through both.
+    environment: &managing
+      <<: *environment
+      LOOP_LOOM_KEY_FILE: /run/loom-key/private.pem
+      LOOP_SKILLS_PATH: /skills
+    volumes: &setup
+      - ".:/config:ro"
+      - "loom-key:/run/loom-key:ro"
+      - "${LOOP_SKILLS_FOLDER:-./skills}:/skills:ro"
+    networks: [default, loom]
 
   # The web application. Needs the Google client in .env: docker compose --profile ui up --build
   ui:
@@ -83,14 +93,8 @@ services:
     command: loop-server ui --host 0.0.0.0
     ports: ["127.0.0.1:8001:8001"]
     # What agents can be given and what they know, as people change that there too.
-    environment:
-      <<: *environment
-      LOOP_LOOM_KEY_FILE: /run/loom-key/private.pem
-      LOOP_SKILLS_PATH: /skills
-    volumes:
-      - ".:/config:ro"
-      - "loom-key:/run/loom-key:ro"
-      - "${LOOP_SKILLS_FOLDER:-./skills}:/skills:ro"
+    environment: *managing
+    volumes: *setup
     networks: [default, loom]
     profiles: [ui]
 

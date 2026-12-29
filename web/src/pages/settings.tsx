@@ -1,4 +1,5 @@
 import { Choose, Field, Form } from "@/components/form"
+import { Keys } from "@/components/keys"
 import { Booked, Notes } from "@/components/notes"
 import { Picks } from "@/components/picks"
 import { PageHead, Said } from "@/components/parts"
@@ -37,7 +38,7 @@ export function SettingsPage({ data, isAdmin }: { data: Settings; isAdmin: boole
         }
       >
         {data.tab === "you"
-          ? "Your notes and booked work. Nobody else sees them."
+          ? "Your notes, booked work and API keys. Nobody else sees them."
           : `What counts for everyone who uses loop.${isAdmin ? "" : " Only admins change it."}`}
       </PageHead>
       <TabsContent
@@ -53,6 +54,7 @@ export function SettingsPage({ data, isAdmin }: { data: Settings; isAdmin: boole
       <TabsContent value="you" className="grid items-start gap-3 md:gap-4 lg:grid-cols-2">
         <Notes data={data} />
         <Booked data={data} />
+        <Keys data={data} />
       </TabsContent>
     </Tabs>
   )

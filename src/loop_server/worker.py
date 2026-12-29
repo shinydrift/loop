@@ -36,6 +36,7 @@ from loop_server.guard import (
     SpendMeter,
 )
 from loop_server.knowledge import make_knowledge
+from loop_server.live import Writer, clear
 from loop_server.memory import DREAMER, GOAL_CHECKER, TEAM_DREAMER, Memory, owner_of
 from loop_server.models import Models
 from loop_server.plan import PlanProblem, PlanUsedUp
@@ -98,7 +99,14 @@ async def execute(
             if part.carries_files and not earlier:
                 new_input["files"] = await _files_before(agent, run, part)
         # "sync" saves each step before the next one begins.
-        await agent.ainvoke(new_input, config, durability="sync")
+        if run.is_live:
+            async with Writer(conversations.pool, run.id) as writer:
+                async for message, about in agent.astream(
+                    new_input, config, stream_mode="messages", durability="sync"
+                ):
+                    writer.add(message, about.get("langgraph_node"))
+        else:
+            await agent.ainvoke(new_input, config, durability="sync")
         state = await agent.aget_state(config)
     if state.next:
         return None
@@ -224,6 +232,7 @@ class Worker:
             await self.queue.expire_actions(self.settings.approval_hours)
             if self.settings.keep_days:
                 await delete_old(self.queue.pool, self.settings.keep_days)
+            await clear(self.queue.pool)
             await self.memory.queue_tidying()
             await expire(self.queue.pool)
             plan = self.settings.claude_person if self.settings.uses_plan else None

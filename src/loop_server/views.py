@@ -14,11 +14,12 @@ from loop_server.custom import CustomAgent
 from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
 from loop_server.goals import READ, Standing
 from loop_server.health import Health
+from loop_server.keys import DAYS, Key
 from loop_server.memory import Note
 from loop_server.office import OFF, Colleague, House, SkillRow
 from loop_server.office import Link as Connected
 from loop_server.personal import Account
-from loop_server.personal import Asked as Question
+from loop_server.questions import Asked as Question
 from loop_server.schedules import Schedule
 from loop_server.scores import EvalResult, EvalRun
 from loop_server.scores import Standing as Score
@@ -517,7 +518,13 @@ def _people(visitor: Visitor, people: Sequence[Colleague], roles: Mapping[str, s
 
 
 def _settings(
-    visitor: Visitor, house: House, tab: str, notes: Sequence[Note], booked: Sequence[Schedule]
+    visitor: Visitor,
+    house: House,
+    tab: str,
+    notes: Sequence[Note],
+    booked: Sequence[Schedule],
+    keys: Sequence[Key],
+    new_key: str,
 ) -> Data:
     return {
         "wishes": house.itself.wishes,
@@ -549,6 +556,18 @@ def _settings(
             }
             for one in booked
         ],
+        "keys": [
+            {
+                "id": str(one.id),
+                "name": one.name,
+                "read_only": one.read_only,
+                "expires_at": when(one.expires_at, visitor),
+                "last_used_at": when(one.last_used_at, visitor) if one.last_used_at else "",
+            }
+            for one in keys
+        ],
+        "key_days": list(DAYS),
+        "new_key": new_key,
     }
 
 

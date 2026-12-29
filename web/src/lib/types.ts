@@ -265,6 +265,16 @@ export type Settings = {
   tab: "team" | "you"
   notes: { id: string; text: string; is_learned: boolean; at: string }[]
   booked: { id: string; task: string; next_at: string; repeats: string }[]
+  keys: {
+    id: string
+    name: string
+    read_only: boolean
+    expires_at: string
+    last_used_at: string
+  }[]
+  key_days: number[]
+  /** Only right after it was made. */
+  new_key: string
 }
 
 export type ConnectionRow = {

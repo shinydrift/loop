@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,6 +31,8 @@ SIGN_IN = "Sign in with: docker compose run --rm relay claude auth login --claud
 # How Claude Code names the tools of the server that this script plays.
 SERVER = "loop"
 PREFIX = f"mcp__{SERVER}__"
+# An answer in pieces: a line of JSON for each, and a last one with the status and the whole.
+LINES = "application/x-ndjson"
 
 # All that Claude Code sees of the environment. Above all no ANTHROPIC_API_KEY, which it
 # would use before the plan, and which costs credits.
@@ -100,16 +103,17 @@ class Claude:
             raise Problem(REFUSED, f"Claude Code is not signed in with a Claude plan. {SIGN_IN}")
         return status["subscriptionType"]
 
-    def ask(self, question):
-        """One answer: text, or tools that loop should run."""
+    def ask(self, question, say=None):
+        """One answer: text, or tools that loop should run. say: gets each piece of the text at
+        once, while Claude Code writes it."""
         if time.time() < self.paused_until:
             when = time.strftime("%H:%M UTC", time.gmtime(self.paused_until))
             raise Problem(LIMIT, f"The Claude plan is used up until {when}.", self.paused_until)
         self.check_plan()
         with tempfile.TemporaryDirectory(dir=self.folder) as folder:
-            return self._read(self._run(question, Path(folder)))
+            return self._read(self._run(question, Path(folder), say))
 
-    def _run(self, question, folder):
+    def _run(self, question, folder, say):
         tools, config, system = folder / "tools.json", folder / "mcp.json", folder / "system.txt"
         tools.write_text(json.dumps(question["tools"]))
         system.write_text(question["system"])
@@ -128,27 +132,54 @@ class Claude:
             *(NO_SETTINGS, "--disable-slash-commands", "--no-session-persistence"),
             # Refuses each call, and ends after one answer. So asking for a tool is all it can do.
             *("--permission-mode", "dontAsk", "--max-turns", "1"),
+            *(("--include-partial-messages",) if say else ()),
         ]
-        try:
-            done = subprocess.run(
+        # As files, since neither side then has to wait for the other to read.
+        asked, wrong = folder / "question.json", folder / "errors.txt"
+        asked.write_text(json.dumps(message) + "\n")
+        with asked.open() as given, wrong.open("w") as errors:
+            running = subprocess.Popen(
                 command,
-                input=json.dumps(message) + "\n",
+                stdin=given,
                 env=self._environment(CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(question["max_tokens"])),
                 cwd=self.empty,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=errors,
                 text=True,
-                timeout=CALL_SECONDS,
             )
-        except subprocess.TimeoutExpired:
-            raise Problem(TOO_LONG, "Claude Code took too long to answer.") from None
+        late = threading.Event()
+
+        def give_up():
+            late.set()
+            running.kill()
+
+        timer = threading.Timer(CALL_SECONDS, give_up)
+        timer.start()
         events = []
-        for line in done.stdout.splitlines():
-            try:
-                events.append(json.loads(line))
-            except ValueError:
-                continue
+        try:
+            for line in running.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("type") == "stream_event":
+                    if say and (piece := _piece(event)):
+                        say(piece)
+                    continue
+                if event.get("type") == "system" and event.get("subtype") == "init":
+                    # Before anything is passed on.
+                    self._check_start(event)
+                events.append(event)
+            running.wait()
+        finally:
+            timer.cancel()
+            running.kill()
+            running.wait()
+            running.stdout.close()
+        if late.is_set():
+            raise Problem(TOO_LONG, "Claude Code took too long to answer.")
         if not events:
-            print(done.stderr[-2000:], file=sys.stderr, flush=True)
+            print(wrong.read_text()[-2000:], file=sys.stderr, flush=True)
             raise Problem(REFUSED, "Claude Code did not start. The relay's log shows why.")
         return events
 
@@ -156,9 +187,7 @@ class Claude:
         content, result, limit = [], None, {}
         for event in events:
             kind = event.get("type")
-            if kind == "system" and event.get("subtype") == "init":
-                self._check_start(event)
-            elif kind == "assistant" and event["message"].get("model") != "<synthetic>":
+            if kind == "assistant" and event["message"].get("model") != "<synthetic>":
                 content += [part for block in event["message"]["content"] if (part := _part(block))]
             elif kind == "rate_limit_event":
                 limit = event.get("rate_limit_info") or {}
@@ -191,6 +220,14 @@ class Claude:
             raise Problem(REFUSED, f"Claude Code has tools it must not have: {', '.join(others)}.")
         if event.get("apiKeySource") != "none":
             raise Problem(REFUSED, "Claude Code used an API key, which costs credits.")
+
+
+def _piece(event):
+    """The text that this event adds to the answer, if any. Not its private reasoning."""
+    inner = event.get("event") or {}
+    delta = inner.get("delta") or {}
+    is_text = inner.get("type") == "content_block_delta" and delta.get("type") == "text_delta"
+    return delta.get("text") if is_text else None
 
 
 def _part(block):
@@ -227,7 +264,21 @@ def make_server(claude, key, host, port):
             self._answer(lambda: {"plan": claude.check_plan()})
 
         def do_POST(self):
-            self._answer(lambda: claude.ask(self._question()))
+            self._answer(self._ask)
+
+        def _ask(self):
+            question = self._question()
+            return claude.ask(question, self._say if question.get("stream") is True else None)
+
+        def _say(self, text):
+            """Send a piece of the text, each on a line of its own. The whole answer follows."""
+            if not self.has_begun:
+                self.has_begun = True
+                self.send_response(200)
+                self.send_header("Content-Type", LINES)
+                self.end_headers()
+            self.wfile.write(json.dumps({"text": text}).encode() + b"\n")
+            self.wfile.flush()
 
         def _question(self):
             size = int(self.headers.get("Content-Length") or 0)
@@ -239,6 +290,7 @@ def make_server(claude, key, host, port):
                 raise Problem(400, "The relay does not understand this question.") from None
 
         def _answer(self, work):
+            self.has_begun = False
             began, status, wrong = time.monotonic(), 200, ""
             try:
                 given = self.headers.get("Authorization") or ""
@@ -248,6 +300,9 @@ def make_server(claude, key, host, port):
             except Problem as problem:
                 status, wrong = problem.status, str(problem)
                 body = {"error": wrong, "until": problem.until}
+            except ConnectionError:
+                # loop stopped waiting, so Claude Code was ended too.
+                status, wrong, body = 499, "loop left.", {}
             except Exception as error:
                 status, wrong = 500, f"{type(error).__name__}: {error}"
                 body = {"error": "The relay failed. Its log shows why."}
@@ -256,6 +311,10 @@ def make_server(claude, key, host, port):
             print(time.strftime("%Y-%m-%d %H:%M:%S"), status, f"{seconds:.1f}s", wrong, flush=True)
             data = json.dumps(body).encode()
             try:
+                if self.has_begun:
+                    # The status was sent before anyone could know it, so it comes with the answer.
+                    self.wfile.write(json.dumps({"status": status, "body": body}).encode() + b"\n")
+                    return
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
