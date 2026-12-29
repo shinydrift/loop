@@ -29,9 +29,10 @@ export function useRouter() {
   return router
 }
 
-const LOST = "The server did not answer. Try again in a moment."
+export const LOST = "The server did not answer. Try again in a moment."
 
-async function ask(url: string, options: RequestInit = {}) {
+/** The data of a page, without going there. */
+export async function ask(url: string, options: RequestInit = {}) {
   const answer = await fetch(url, { ...options, headers: { "X-Loop-Data": "1" } })
   if (!answer.headers.get("content-type")?.startsWith("application/json")) return null
   const payload = (await answer.json()) as Partial<Payload>

@@ -9,6 +9,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
+import { AgentIcon, LookPicker, UNCHOSEN } from "@/components/agent"
 import { Choose, Field, Form } from "@/components/form"
 import { Picks } from "@/components/picks"
 import { Changes, Nothing, PageHead, Problem, Said } from "@/components/parts"
@@ -47,6 +48,7 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
     >
       <PageHead
         title={data.name}
+        icon={<AgentIcon name={data.name} size="lg" />}
         above={{ title: "Agents", path: "/agents" }}
         below={
           <TabsList className="max-sm:w-full">
@@ -380,6 +382,7 @@ function Aside({ data }: { data: Agent }) {
           )}
         </CardContent>
       </Card>
+      {data.can_change && <LookCard data={data} />}
       <Card className="gap-4">
         <CardHeader>
           <CardTitle>Model</CardTitle>
@@ -474,6 +477,35 @@ function Aside({ data }: { data: Agent }) {
         </Form>
       )}
     </div>
+  )
+}
+
+/** Only for the pages. It changes nothing that the agent does. */
+function LookCard({ data }: { data: Agent }) {
+  const { payload, busy } = useRouter()
+  const now = payload.visitor?.looks[data.name] ?? UNCHOSEN
+  const [look, setLook] = React.useState(now)
+  const isSame = look.icon === now.icon && look.color === now.color
+  return (
+    <Card className="gap-4">
+      <CardHeader className="flex items-center justify-between gap-3">
+        <CardTitle>Icon and color</CardTitle>
+        <AgentIcon name={data.name} look={look} size="lg" className="-my-2" />
+      </CardHeader>
+      <CardContent>
+        <Form
+          action={pathOf(data)}
+          hidden={change(data, "look")}
+          done="Icon and color saved"
+          className="grid gap-4"
+        >
+          <LookPicker look={look} onChange={setLook} />
+          <Button variant="outline" disabled={busy || isSame}>
+            Save icon and color
+          </Button>
+        </Form>
+      </CardContent>
+    </Card>
   )
 }
 

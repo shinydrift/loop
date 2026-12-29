@@ -188,6 +188,7 @@ def _conversation(
                 **_turn(visitor, one),
                 "asked": from_slack(one.asked) if one.asked_in == "slack" else one.asked,
                 "answer": one.answer,
+                "answered_at": when(one.finished_at, visitor) if one.finished_at else "",
                 "asked_is_text": one.asked_in == "text",
                 "answer_is_text": one.answer_in == "text",
                 "has_links": one.has_links,
@@ -869,5 +870,6 @@ def payload(name: str, visitor: Visitor | None, values: Mapping[str, Any]) -> Da
         "timezone": visitor.timezone.key,
         # Goes along with each form. See forms.py.
         "key": visitor.form_key,
+        "looks": visitor.looks,
     }
     return {"page": name, "visitor": who, "data": VIEWS[name](visitor, **values)}

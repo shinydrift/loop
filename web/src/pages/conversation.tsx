@@ -1,12 +1,13 @@
 import * as React from "react"
 import { SquareIcon, ThumbsDownIcon } from "lucide-react"
 
+import { AgentName } from "@/components/agent"
 import { Form } from "@/components/form"
 import { OutcomeBadge, PageHead } from "@/components/parts"
-import { StepKinds, Steps } from "@/components/steps"
+import { WhatHappened } from "@/components/steps"
 import { Turn } from "@/components/turns"
 import { Button } from "@/components/ui/button"
-import { Card, CardDescription, CardHeader } from "@/components/ui/card"
+import { Card } from "@/components/ui/card"
 import {
   Dialog,
   DialogContent,
@@ -15,26 +16,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
-import { useRouter } from "@/lib/router"
+import { ask, LOST, useRouter } from "@/lib/router"
 import type { Conversation } from "@/lib/types"
 
 export function ConversationPage({ data }: { data: Conversation }) {
-  const { turn, steps } = data
+  const { turn, turns } = data
   const { busy } = useRouter()
-  const [tab, setTab] = React.useState("said")
   return (
-    <Tabs value={tab} onValueChange={setTab} className="gap-3 md:gap-4">
+    <>
       <PageHead
         title={turn.title}
         above={{ title: "Conversations", path: "/conversations" }}
-        below={
-          <TabsList className="max-sm:w-full">
-            <TabsTrigger value="said">Conversation</TabsTrigger>
-            <TabsTrigger value="steps">What happened</TabsTrigger>
-          </TabsList>
-        }
         actions={
           data.is_running && (
             <Form action={`/conversations/${turn.thread}`} hidden={{ run: turn.id }} done="Stopped">
@@ -48,80 +41,105 @@ export function ConversationPage({ data }: { data: Conversation }) {
       >
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <OutcomeBadge outcome={turn.outcome} />
-          <span>
-            {turn.agent} for {turn.person ?? "the team"}
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+            <AgentName name={turn.agent} />
+            for {turn.person ?? "the team"}
           </span>
           <span>
             {turn.began}, {turn.at}
           </span>
         </span>
       </PageHead>
-      <TabsContent value="said">
-        <Messages data={data} onSteps={() => setTab("steps")} />
-      </TabsContent>
-      <TabsContent value="steps">
-        <Card className="gap-4 overflow-hidden pb-0">
-          <CardHeader>
-            <CardDescription>
-              {steps.length
-                ? `${turn.time || "0.0 s"} of work, ${turn.cost}` +
-                  (data.waited && `. Waiting for a person: ${data.waited}`)
-                : turn.outcome === "In progress"
-                  ? "It has not begun yet."
-                  : "Its steps were deleted, as it is old."}
-              {data.turns.length > 1 &&
-                ". This is about one message. Choose another in the conversation."}
-            </CardDescription>
-            {steps.length > 0 && <StepKinds />}
-          </CardHeader>
-          {steps.length > 0 ? (
-            <Steps key={turn.id} steps={steps} className="border-t" />
-          ) : (
-            <div className="pb-2" />
-          )}
-        </Card>
-      </TabsContent>
-    </Tabs>
+      <Card aria-label="What was said" className="gap-10 px-6">
+        {data.has_more && (
+          <p className="text-sm text-muted-foreground">
+            Only the newest {turns.length} messages are shown.
+          </p>
+        )}
+        {turns.map((one) => (
+          <Message key={one.id} one={one} data={data} />
+        ))}
+      </Card>
+    </>
   )
 }
 
-function Messages({ data, onSteps }: { data: Conversation; onSteps: () => void }) {
+type One = Conversation["turns"][number]
+type Kept = Pick<Conversation, "steps" | "waited">
+
+function Message({ one, data }: { one: One; data: Conversation }) {
+  const place = React.useRef<HTMLElement>(null)
+  // A link can be about one of many messages. Going back leaves the page where it was.
+  React.useEffect(() => {
+    const asked = new URLSearchParams(location.search).get("run")
+    if (asked === one.id && one.id !== data.turns[0].id && !history.state?.scroll) {
+      place.current?.scrollIntoView()
+    }
+  }, [one.id, data.turns])
   return (
-    <Card aria-label="What was said" className="gap-8 px-6">
-      {data.has_more && (
-        <p className="text-sm text-muted-foreground">
-          Only the newest {data.turns.length} messages are shown.
-        </p>
-      )}
-      {data.turns.map((one) => (
-        <Turn
-          key={one.id}
-          who={one.person ?? "The team"}
-          at={one.at}
-          agent={one.agent}
-          asked={{ text: one.asked, isText: one.asked_is_text, hasLinks: one.has_links }}
-          missing="Deleted, as it is old"
-          answer={{ text: one.answer, isText: one.answer_is_text, hasLinks: one.has_links }}
-        >
-          <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <OutcomeBadge outcome={one.outcome} />
-            <span className="tabular-nums">
-              {one.time && `${one.time}, `}
-              {one.cost}
-            </span>
-            {/* The page of another message is asked for, and then shows its steps. */}
-            <a
-              href={`/conversations/${one.thread}?run=${one.id}`}
-              onClick={onSteps}
-              className="font-medium text-foreground underline-offset-4 hover:underline max-md:py-2"
-            >
-              What happened
-            </a>
-            <BadAnswer key={one.bad} turn={one} />
-          </div>
-        </Turn>
-      ))}
-    </Card>
+    <Turn
+      ref={place}
+      className="scroll-mt-20"
+      who={one.person ?? "The team"}
+      at={one.at}
+      agent={one.agent}
+      answeredAt={one.answered_at}
+      asked={{ text: one.asked, isText: one.asked_is_text, hasLinks: one.has_links }}
+      missing="Deleted, as it is old"
+      answer={{ text: one.answer, isText: one.answer_is_text, hasLinks: one.has_links }}
+      state={one.outcome !== "Done" && <OutcomeBadge outcome={one.outcome} />}
+    >
+      {/* What was loaded before it went on is out of date. */}
+      <StepsOf
+        key={one.outcome}
+        one={one}
+        kept={one.id === data.turn.id ? data : null}
+        actions={<BadAnswer key={one.bad} turn={one} />}
+      />
+    </Turn>
+  )
+}
+
+/** The page has the steps of one message. Those of the others are loaded once somebody looks. */
+function StepsOf({
+  one,
+  kept,
+  actions,
+}: {
+  one: One
+  kept: Kept | null
+  actions: React.ReactNode
+}) {
+  const [loaded, setLoaded] = React.useState<Kept | null>(null)
+  const [problem, setProblem] = React.useState("")
+  const got = kept ?? loaded
+  const load = async () => {
+    if (got) return
+    setProblem("")
+    try {
+      const page = await ask(`/conversations/${one.thread}?run=${one.id}`)
+      if (page?.payload.page === "conversation") setLoaded(page.payload.data)
+      else setProblem(LOST)
+    } catch {
+      setProblem(LOST)
+    }
+  }
+  const none =
+    one.outcome === "In progress"
+      ? "It has not begun yet."
+      : "The steps were deleted, as it is old."
+  return (
+    <WhatHappened
+      about={[one.time, one.cost].filter(Boolean).join(", ")}
+      steps={got?.steps}
+      note={
+        problem ||
+        (got && !got.steps.length ? none : got?.waited && `Waited for a person: ${got.waited}`) ||
+        undefined
+      }
+      actions={actions}
+      onOpen={() => void load()}
+    />
   )
 }
 
@@ -138,7 +156,7 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
         type="button"
         variant="ghost"
         size="sm"
-        className="-ml-3 text-xs"
+        className="-mx-2 px-2 text-xs has-[>svg]:px-2"
         onClick={() => setOpen(true)}
       >
         <ThumbsDownIcon />

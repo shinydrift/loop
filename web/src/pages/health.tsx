@@ -8,6 +8,7 @@ import {
 } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts"
 
+import { AgentName } from "@/components/agent"
 import { Choose } from "@/components/form"
 import { ListCard, PageHead, Stat } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
@@ -136,7 +137,9 @@ export function HealthPage({ data, isAdmin }: { data: Health; isAdmin: boolean }
           <TableBody>
             {data.by_agent.map((row) => (
               <TableRow key={row.name}>
-                <TableCell className="font-medium break-words">{row.name}</TableCell>
+                <TableCell className="font-medium">
+                  <AgentName name={row.name} />
+                </TableCell>
                 <TableCell className={numbers}>{row.runs.toLocaleString("en-US")}</TableCell>
                 <TableCell className={cn(numbers, row.failed && "font-medium text-destructive")}>
                   {row.failed}
@@ -182,7 +185,9 @@ export function HealthPage({ data, isAdmin }: { data: Health; isAdmin: boolean }
                       {row.at && `. ${row.at}: ${row.problem}`}
                     </div>
                   </TableCell>
-                  <TableCell className="max-md:hidden">{row.agent}</TableCell>
+                  <TableCell className="max-md:hidden">
+                    <AgentName name={row.agent} />
+                  </TableCell>
                   <TableCell
                     className={cn(
                       numbers,
@@ -230,7 +235,7 @@ function Alerts({ alerts }: { alerts: Health["alerts"] }) {
               <Badge variant={one.kind === "Failed" ? "destructive" : "warning"}>{one.title}</Badge>
             </div>
             <div className="min-w-0 flex-1 basis-60 break-words">
-              <span className="font-medium">{one.agent}</span>
+              <AgentName name={one.agent} className="font-medium" />
               <span className="text-muted-foreground">: {one.text}</span>
             </div>
             {one.link && (

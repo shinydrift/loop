@@ -15,12 +15,14 @@ import { cn } from "@/lib/utils"
 /** The card on top of a page: where they are, what they can choose there, and its tabs. */
 export function PageHead({
   title,
+  icon,
   above,
   children,
   actions,
   below,
 }: {
   title: string
+  icon?: React.ReactNode
   /** The list that this page belongs to. */
   above?: { title: string; path: string }
   children?: React.ReactNode
@@ -44,8 +46,12 @@ export function PageHead({
           )}
           <h1
             tabIndex={-1}
-            className="text-xl font-semibold tracking-tight break-words outline-none"
+            className={cn(
+              "text-xl font-semibold tracking-tight break-words outline-none",
+              icon && "flex items-center gap-2.5 py-1"
+            )}
           >
+            {icon}
             {title}
           </h1>
           {children && (

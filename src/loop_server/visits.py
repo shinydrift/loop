@@ -6,10 +6,13 @@ hash.
 
 import hashlib
 import secrets
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg_pool import AsyncConnectionPool
+
+from loop_server.looks import Look, looks
 
 VISIT_DAYS = 7
 
@@ -34,6 +37,8 @@ class Visitor:
     is_admin: bool
     # Every form of theirs carries it. Another site can send a form too, but cannot know this.
     form_key: str = ""
+    # What the agents that they may know of look like, as any page can name one.
+    looks: Mapping[str, Look] = field(default_factory=dict, compare=False)
 
 
 class Visits:
@@ -65,13 +70,15 @@ class Visits:
                 (_hash(secret),),
             )
             row = await cur.fetchone()
-        if row is None:
-            return None
+            if row is None:
+                return None
+            is_admin = row["role"] == "admin"
+            seen = await looks(conn, row["person"], is_admin)
         try:
             zone = ZoneInfo(row["timezone"])
         except (ZoneInfoNotFoundError, ValueError):
             zone = ZoneInfo("UTC")
-        return Visitor(row["person"], zone, row["role"] == "admin", _form_key(secret))
+        return Visitor(row["person"], zone, is_admin, _form_key(secret), seen)
 
     async def end(self, secret: str) -> None:
         async with self.pool.connection() as conn:
