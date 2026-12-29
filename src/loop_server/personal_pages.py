@@ -10,11 +10,14 @@ from loop_server.connect import HEADERS
 from loop_server.custom import Refused
 from loop_server.forms import first, reader
 from loop_server.office import Office
-from loop_server.personal import Personal, shown_code
+from loop_server.office_pages import CONNECTIONS, SETTINGS
+from loop_server.personal import Personal
 from loop_server.visits import Visitor
 
-WAITING, YOU = "/waiting", "/you"
-PATHS = (WAITING, YOU)
+WAITING = "/waiting"
+PATHS = (WAITING,)
+# Where forms go. What they change is shown among the connections and the settings.
+ACCOUNTS, NOTES = "/accounts", "/notes"
 
 
 def add(
@@ -72,28 +75,12 @@ def add(
             return refused(visitor, error)
         return RedirectResponse(WAITING, 303, HEADERS)
 
-    @app.get(YOU)
-    async def you(request: Request) -> Response:
-        visitor = await visitor_of(request)
-        if visitor is None:
-            return signed_out(request)
-        person = visitor.person
-        return page(
-            "you",
-            visitor=visitor,
-            accounts=await personal.accounts(person),
-            code=shown_code(personal.typing.get(person)),
-            notes=await personal.notes(person),
-            booked=await personal.booked(person),
-        )
-
-    @app.post(YOU)
-    async def change(request: Request) -> Response:
+    @app.post(ACCOUNTS)
+    async def change_account(request: Request) -> Response:
         if isinstance(got := await sent(request), Response):
             return got
         visitor, form = got
-        person, do = visitor.person, first(form, "do")
-        service = first(form, "service")
+        person, do, service = visitor.person, first(form, "do"), first(form, "service")
         try:
             if do == "connect":
                 if link := await personal.connect(person, service):
@@ -102,7 +89,20 @@ def add(
                 await personal.save_key(person, service, first(form, "secret"))
             elif do == "disconnect":
                 await personal.disconnect(person, service)
-            elif do == "note":
+            else:
+                raise Refused("There is no such change.")
+        except Refused as error:
+            return refused(visitor, error)
+        return RedirectResponse(CONNECTIONS, 303, HEADERS)
+
+    @app.post(NOTES)
+    async def change_notes(request: Request) -> Response:
+        if isinstance(got := await sent(request), Response):
+            return got
+        visitor, form = got
+        person, do = visitor.person, first(form, "do")
+        try:
+            if do == "note":
                 await personal.add_note(person, first(form, "text"))
             elif do == "forget":
                 await personal.remove_note(person, first(form, "id"))
@@ -114,4 +114,4 @@ def add(
             return refused(visitor, "There is no such booked work.")
         except Refused as error:
             return refused(visitor, error)
-        return RedirectResponse(YOU, 303, HEADERS)
+        return RedirectResponse(f"{SETTINGS}?tab=you", 303, HEADERS)

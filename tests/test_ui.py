@@ -148,7 +148,7 @@ async def test_signing_in_with_google(queue, browser):
     assert asked["redirect_uri"] == f"{URL}/signed-in"
     answer = {"code": "good", "state": asked["state"]}
     entered = await browser.get("/signed-in", params=answer)
-    assert (entered.status_code, entered.headers["location"]) == (303, "/health")
+    assert (entered.status_code, entered.headers["location"]) == (303, LIST)
     kept = entered.headers["set-cookie"].lower()
     assert "httponly" in kept and "samesite=lax" in kept
     [form] = browser.google.forms
@@ -209,7 +209,7 @@ async def test_signing_in_leads_back_to_the_page_but_never_to_another_site(queue
     page = await browser.get(path)
     assert data(page)["link"] == f"/sign-in?then={quote_plus(path)}"
     assert (await enter(browser, queue, BOB, path)).headers["location"] == path
-    for path in ("/skills", "/people", "/settings", "/connections/tracker", "/you", "/waiting"):
+    for path in ("/skills", "/people", "/settings", "/connections/tracker", "/health", "/waiting"):
         assert (await enter(browser, queue, BOB, path)).headers["location"] == path
     for odd in (
         "https://evil.test",
@@ -218,11 +218,11 @@ async def test_signing_in_leads_back_to_the_page_but_never_to_another_site(queue
         "/sign-out",
         "\u20ac",
     ):
-        assert (await enter(browser, queue, BOB, odd)).headers["location"] == "/health"
+        assert (await enter(browser, queue, BOB, odd)).headers["location"] == LIST
     # Google sends people back to one address only, so signing in begins there.
     page = await browser.get("http://localhost:8001/sign-in")
     assert page.headers["location"].startswith(f"{URL}/sign-in")
-    assert (await browser.get("/")).headers["location"] == "/health"
+    assert (await browser.get("/")).headers["location"] == LIST
     assert (await browser.get("/healthz")).json() == {"status": "ok"}
 
 
@@ -395,6 +395,10 @@ async def test_an_agent_that_loop_asked_is_shown_inside(queue, one_at_a_time, br
     ]
     assert [step["depth"] for step in data(page)["steps"]] == [0, 0, 1, 1, 1, 0]
     assert data(page)["turn"]["cost"] == "$4.00"  # Of both together.
+    # What was passed on, what came back and what that cost.
+    passed_on = facts(page, 1)
+    assert "Asked: How many days carry over?" in passed_on and "Answered: answer" in passed_on
+    assert "Cost: $" in passed_on
     # It is not a conversation of its own, and is found by the agent's name.
     page = await browser.get(LIST, params={"agent": "handbook"})
     assert [turn["title"] for turn in data(page)["turns"]] == ["How many days?"]

@@ -1,4 +1,5 @@
 import { Choose, Field, Form } from "@/components/form"
+import { Booked, Notes } from "@/components/notes"
 import { Picks } from "@/components/picks"
 import { PageHead, Said } from "@/components/parts"
 import { Button } from "@/components/ui/button"
@@ -11,25 +12,49 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useRouter } from "@/lib/router"
 import type { Settings } from "@/lib/types"
 
 export function SettingsPage({ data, isAdmin }: { data: Settings; isAdmin: boolean }) {
+  const { visit } = useRouter()
   return (
-    <>
-      <PageHead title="Settings">
-        What counts for everyone who uses loop.
-        {!isAdmin && " Only admins change it."}
+    <Tabs
+      value={data.tab}
+      onValueChange={(tab) =>
+        visit(tab === "you" ? "/settings?tab=you" : "/settings", { stay: true })
+      }
+      className="gap-3 md:gap-4"
+    >
+      <PageHead
+        title="Settings"
+        below={
+          <TabsList className="max-sm:w-full">
+            <TabsTrigger value="team">For everyone</TabsTrigger>
+            <TabsTrigger value="you">For you</TabsTrigger>
+          </TabsList>
+        }
+      >
+        {data.tab === "you"
+          ? "Your notes and booked work. Nobody else sees them."
+          : `What counts for everyone who uses loop.${isAdmin ? "" : " Only admins change it."}`}
       </PageHead>
-      <div className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <TabsContent
+        value="team"
+        className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]"
+      >
         <Itself key={JSON.stringify([data.wishes, data.skills])} data={data} may={isAdmin} />
         <div className="grid min-w-0 gap-3 md:gap-4">
           <Limits key={JSON.stringify(data.limits)} data={data} may={isAdmin} />
           <Model data={data} />
         </div>
-      </div>
-    </>
+      </TabsContent>
+      <TabsContent value="you" className="grid items-start gap-3 md:gap-4 lg:grid-cols-2">
+        <Notes data={data} />
+        <Booked data={data} />
+      </TabsContent>
+    </Tabs>
   )
 }
 

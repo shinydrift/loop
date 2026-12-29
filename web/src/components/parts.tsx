@@ -1,7 +1,6 @@
 import * as React from "react"
 import { ChevronLeftIcon, ChevronRightIcon, CircleAlertIcon, type LucideIcon } from "lucide-react"
 
-import { ThemeMenu } from "@/components/layout"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -55,9 +54,6 @@ export function PageHead({
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:w-full empty:max-md:hidden">
           {actions}
-          <div className="max-md:hidden">
-            <ThemeMenu />
-          </div>
         </div>
       </div>
       {below && <div className="flex flex-wrap items-center gap-3 border-t pt-4">{below}</div>}

@@ -2,6 +2,7 @@ import * as React from "react"
 import {
   ActivityIcon,
   BotIcon,
+  CheckIcon,
   ChevronsUpDownIcon,
   FlaskConicalIcon,
   GraduationCapIcon,
@@ -16,9 +17,7 @@ import {
   SettingsIcon,
   SunIcon,
   TargetIcon,
-  UserIcon,
   UsersIcon,
-  WaypointsIcon,
 } from "lucide-react"
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -56,16 +55,8 @@ const GROUPS = [
   {
     title: "You",
     pages: [
-      { title: "Waiting for you", path: "/waiting", icon: InboxIcon },
-      { title: "Accounts and notes", path: "/you", icon: UserIcon },
-    ],
-  },
-  {
-    title: "Watch",
-    pages: [
-      { title: "Health", path: "/health", icon: ActivityIcon },
       { title: "Conversations", path: "/conversations", icon: MessagesSquareIcon },
-      { title: "Between agents", path: "/between", icon: WaypointsIcon },
+      { title: "Waiting for you", path: "/waiting", icon: InboxIcon },
     ],
   },
   {
@@ -74,12 +65,13 @@ const GROUPS = [
       { title: "Agents", path: "/agents", icon: BotIcon },
       { title: "Skills", path: "/skills", icon: GraduationCapIcon },
       { title: "Connections", path: "/connections", icon: PlugIcon },
-      { title: "Goals", path: "/goals", icon: TargetIcon },
     ],
   },
   {
     title: "Improve",
     pages: [
+      { title: "Health", path: "/health", icon: ActivityIcon },
+      { title: "Goals", path: "/goals", icon: TargetIcon },
       { title: "Suggestions", path: "/suggestions", icon: LightbulbIcon },
       { title: "Evals", path: "/evals", icon: FlaskConicalIcon, isForAdmins: true },
     ],
@@ -117,7 +109,7 @@ function Navigation({ visitor }: { visitor: Visitor }) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
-              <a href="/health" onClick={() => setOpenMobile(false)}>
+              <a href="/conversations" onClick={() => setOpenMobile(false)}>
                 <Logo />
                 <span className="grid leading-tight">
                   <span className="truncate font-semibold">loop</span>
@@ -204,6 +196,8 @@ function UserMenu({ visitor }: { visitor: Visitor }) {
             </div>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
+          <Themes />
+          <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => signOut.current?.requestSubmit()}>
             <LogOutIcon />
             Sign out
@@ -220,8 +214,23 @@ const THEMES: { value: Theme; title: string; icon: typeof SunIcon }[] = [
   { value: "system", title: "As this device", icon: MonitorIcon },
 ]
 
-export function ThemeMenu() {
+function Themes() {
   const { theme, setTheme } = useTheme()
+  return THEMES.map((one) => (
+    <DropdownMenuItem
+      key={one.value}
+      onSelect={() => setTheme(one.value)}
+      aria-current={theme === one.value || undefined}
+    >
+      <one.icon />
+      {one.title}
+      {theme === one.value && <CheckIcon className="ml-auto" />}
+    </DropdownMenuItem>
+  ))
+}
+
+/** For the page to sign in, which has no profile menu. */
+export function ThemeMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -232,17 +241,7 @@ export function ThemeMenu() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {THEMES.map((one) => (
-          <DropdownMenuItem
-            key={one.value}
-            onSelect={() => setTheme(one.value)}
-            className={cn(theme === one.value && "font-medium")}
-            aria-current={theme === one.value || undefined}
-          >
-            <one.icon />
-            {one.title}
-          </DropdownMenuItem>
-        ))}
+        <Themes />
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -273,9 +272,6 @@ export function Layout({ visitor, children }: { visitor: Visitor; children: Reac
           <Card className="sticky top-3 z-20 flex-row items-center gap-2 px-2 py-1 md:hidden">
             <SidebarTrigger />
             <span className="font-semibold">loop</span>
-            <div className="ml-auto">
-              <ThemeMenu />
-            </div>
           </Card>
           {children}
         </div>

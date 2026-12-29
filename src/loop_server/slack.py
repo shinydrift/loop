@@ -1442,9 +1442,11 @@ class Delivery:
                       < now() - make_interval(secs => %s)
                   and not exists (select 1 from run_events e
                                   where e.run_id = r.id and e.kind = 'slow_told')
-                  -- It was told already when this, or what an agent was asked for it, goes on.
+                  -- About this, or what an agent was asked for it, a limit was or will be told.
                   and not exists (select 1 from run_events e join runs o on o.id = e.run_id
-                                  where r.id in (o.id, o.asked_by) and e.kind = 'limit_told')
+                                  where r.id in (o.id, o.asked_by) and (e.kind = 'limit_told'
+                                    or e.kind = 'limit_reached'
+                                       and (e.detail->>'until')::timestamptz > now()))
                 order by r.created_at limit 1
                 """,
                 (SLOW_SECONDS,),

@@ -1,91 +1,22 @@
-"""The pages on what agents ask each other, what loop suggests, and how the practice cases went."""
+"""The pages on what loop suggests, and how the practice cases went."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
 from pages import data, key, payload, words
 from scripted import ScriptedModel
 from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
-from test_asking import make_worker as with_agents
 from test_custom import sql
 from test_dreams import FROM, NOTE, WHY, dream, dreams, shared, suggestions, wrote  # noqa: F401  # noqa: F401
 from test_dreams import make_worker as at_night
-from test_health import ADMIN, MEMBER, ran, took
 from test_ui import ALICE, BOB, as_admin, browser, enter, google  # noqa: F401
-from test_worker import finish, serving
 
-from loop_server import between as between_agents
-from loop_server.between import Between
 from loop_server.evals import Costs, Result, Verdict, load
 from loop_server.memory import Memory
 from loop_server.retention import delete_old
 from loop_server.roles import Roles
 from loop_server.scores import Scores, folder
-
-
-async def passed_on(queue, asker_run, agent="handbook", ago=timedelta(), **values):
-    """A question that loop passed on, which took 3 seconds and cost 20 cents."""
-    run = await ran(queue, *took(3, values.get("status", "succeeded"), 0.2), ago=ago, **values)
-    await sql(
-        queue,
-        "update runs set asked_by = %s, agent = %s, message = %s, output = 'Five <b>' "
-        "where id = %s",
-        *(asker_run.id, agent, f"{FROM}How many days?", run.id),
-    )
-    return run
-
-
-async def test_a_real_question_between_agents(queue, one_at_a_time, browser):  # noqa: F811
-    await make_agent(queue, "handbook")
-    run = await queue.enqueue(f"{FROM}How many days?", requested_by=BOB)
-    async with serving(with_agents(queue, one_at_a_time, asker(), asker())):
-        await finish(queue, run)
-    [pair], [asked], more = await Between(queue.pool).look(MEMBER)
-    assert (pair.asker, pair.agent, pair.times, pair.failed) == ("loop", "handbook", 1, 0)
-    assert (asked.question, asked.outcome, asked.person) == (
-        "How many days carry over?",
-        "Done",
-        BOB,
-    )
-    assert asked.answer and (asked.thread_id, asked.turn, more) == (run.thread_id, run.id, None)
-
-    await enter(browser, queue, BOB)
-    page = await browser.get("/between")
-    assert "How many days carry over?" in words(page) and data(page)["agents"] == ["handbook"]
-    [shown] = data(page)["asked"]
-    assert (await browser.get(shown["link"])).status_code == 200
-
-
-async def test_who_asked_whom(queue, browser, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(between_agents, "PAGE", 2)
-    run = await queue.enqueue("hello", requested_by=BOB)
-    for agent in ("handbook", "handbook", "orders"):
-        await passed_on(queue, run, agent)
-    await passed_on(queue, run, status="failed", requested_by=ALICE)
-    await passed_on(queue, run, ago=timedelta(days=8))
-    between = Between(queue.pool)
-    pairs, asked, more = await between.look(ADMIN)
-    assert [(p.agent, p.times, p.failed, p.typical, round(p.cost, 2)) for p in pairs] == [
-        ("handbook", 3, 1, 3, 0.6),
-        ("orders", 1, 0, 3, 0.2),
-    ]
-    assert (len(asked), asked[0].seconds, asked[0].cost) == (2, 3, 0.2)
-    _, older, more = await between.look(ADMIN, before=more)
-    _, oldest, end = await between.look(ADMIN, before=more)
-    assert (len(older), len(oldest), end) == (2, 1, None)
-    assert [one.agent for one in (await between.look(ADMIN, "orders"))[1]] == ["orders"]
-    # Others see what was asked for them.
-    own, _, _ = await between.look(MEMBER)
-    assert sum(pair.times for pair in own) == 3 and not any(pair.failed for pair in own)
-
-    assert (await browser.get("/between")).status_code == 401
-    await enter(browser, queue, BOB)
-    page = await browser.get("/between")
-    assert "Five <b>" in words(page) and "Five <b>" not in page.text
-    assert data(page)["more"].startswith("/between?before=")
-    page = await browser.get("/between", params={"agent": "nobody", "before": "x" * 30})
-    assert data(page)["pairs"] == [] and data(page)["asked"] == []
 
 
 async def test_a_suggestion_is_approved_on_its_page(

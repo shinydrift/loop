@@ -46,7 +46,8 @@ from loop_server.visits import VISIT_DAYS, Visitor, Visits
 
 log = logging.getLogger(__name__)
 
-HOME = "/health"
+HEALTH = "/health"
+# The first page after signing in.
 LIST_PATH = "/conversations"
 # Where Google sends people back to.
 RETURN_PATH = "/signed-in"
@@ -130,7 +131,7 @@ def create_ui(
 
     @app.get("/")
     async def start() -> Response:
-        return RedirectResponse(HOME, 303, HEADERS)
+        return RedirectResponse(LIST_PATH, 303, HEADERS)
 
     @app.get("/sign-in")
     async def sign_in(request: Request, then: str = "") -> Response:
@@ -188,7 +189,7 @@ def create_ui(
         response.delete_cookie(visit_cookie, **kept)
         return response
 
-    @app.get(HOME)
+    @app.get(HEALTH)
     async def health_page(request: Request, days: str = "7", agent: str = "") -> Response:
         visitor = await visitor_of(request)
         if visitor is None:
@@ -298,9 +299,9 @@ def _own_path(path: str) -> str:
     """Where to go after signing in. Never to another site."""
     pages = LIST_PATH, agent_pages.PATH, goal_pages.PATH, *improve_pages.PATHS
     pages += (*office_pages.PATHS, *personal_pages.PATHS)
-    begins = f"{HOME}?", *(f"{one}{sign}" for one in pages for sign in "/?")
-    is_own = path in pages or path.startswith(begins) and len(path) < 1_000
-    return path if is_own else HOME
+    begins = f"{HEALTH}?", *(f"{one}{sign}" for one in pages for sign in "/?")
+    is_own = path in (HEALTH, *pages) or path.startswith(begins) and len(path) < 1_000
+    return path if is_own else LIST_PATH
 
 
 def _uuid(text: str) -> UUID | None:

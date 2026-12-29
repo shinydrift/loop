@@ -101,34 +101,6 @@ export type Conversation = {
   steps: Step[]
 }
 
-export type Between = {
-  days: number
-  agent: string
-  agents: string[]
-  more: string | null
-  newest: string | null
-  pairs: {
-    asker: string
-    agent: string
-    times: number
-    failed: number
-    typical: string
-    cost: string
-  }[]
-  asked: {
-    asker: string
-    agent: string
-    person: string | null
-    at: string
-    outcome: string
-    question: string
-    answer: string
-    time: string
-    cost: string
-    link: string
-  }[]
-}
-
 export type AgentRow = {
   name: string
   does: string
@@ -290,6 +262,9 @@ export type Settings = {
   own_model: string
   default_model: string
   models: string[]
+  tab: "team" | "you"
+  notes: { id: string; text: string; is_learned: boolean; at: string }[]
+  booked: { id: string; task: string; next_at: string; repeats: string }[]
 }
 
 export type ConnectionRow = {
@@ -330,11 +305,10 @@ export type Connection = ConnectionRow & {
   }[]
 }
 
-export type You = {
+export type Connections = {
+  connections: ConnectionRow[]
   accounts: Account[]
   code: { code: string; url: string; minutes: number; problem: string } | null
-  notes: { id: string; text: string; is_learned: boolean; at: string }[]
-  booked: { id: string; task: string; next_at: string; repeats: string }[]
 }
 
 export type Waiting = {
@@ -355,7 +329,6 @@ export type Pages = {
   health: Health
   conversations: Conversations
   conversation: Conversation
-  between: Between
   agents: Agents
   agent: Agent
   review: Review
@@ -366,9 +339,8 @@ export type Pages = {
   skill: Skill
   people: People
   settings: Settings
-  connections: { connections: ConnectionRow[] }
+  connections: Connections
   connection: Connection
-  you: You
   waiting: Waiting
   leave: { link: string }
   note: { title: string; text: string }

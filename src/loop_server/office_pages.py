@@ -11,7 +11,7 @@ from loop_server.connect import HEADERS
 from loop_server.custom import Refused
 from loop_server.forms import Form, first, reader
 from loop_server.office import MAY, OFF, Office, wanted
-from loop_server.personal import Personal
+from loop_server.personal import Personal, shown_code
 from loop_server.traces import ITSELF
 from loop_server.tuning import LIMITS
 from loop_server.visits import Visitor
@@ -100,11 +100,19 @@ def add(
     # What counts for everyone
 
     @app.get(SETTINGS)
-    async def settings(request: Request) -> Response:
+    async def settings(request: Request, tab: str = "") -> Response:
         visitor = await visitor_of(request)
         if visitor is None:
             return signed_out(request)
-        return page("settings", visitor=visitor, house=await office.house(visitor))
+        return page(
+            "settings",
+            visitor=visitor,
+            house=await office.house(visitor),
+            tab="you" if tab == "you" else "team",
+            # Only their own, for admins too.
+            notes=await personal.notes(visitor.person),
+            booked=await personal.booked(visitor.person),
+        )
 
     @app.post(SETTINGS)
     async def change_settings(request: Request) -> Response:
@@ -135,7 +143,14 @@ def add(
         visitor = await visitor_of(request)
         if visitor is None:
             return signed_out(request)
-        return page("connections", visitor=visitor, links=await office.links())
+        return page(
+            "connections",
+            visitor=visitor,
+            links=await office.links(),
+            # Only their own, for admins too.
+            accounts=await personal.accounts(visitor.person),
+            code=shown_code(personal.typing.get(visitor.person)),
+        )
 
     @app.get(f"{CONNECTIONS}/{{name}}")
     async def connection(request: Request, name: str) -> Response:
@@ -215,11 +230,11 @@ def _to_you(text: str) -> str:
     for theirs, yours in (
         (
             "They can renew it by sending this message",
-            "Renew it under Accounts and notes, or tell loop in Slack",
+            "Renew it under Connections, or tell loop in Slack",
         ),
         (
             "They can do it by sending this message",
-            "Do it under Accounts and notes, or tell loop in Slack",
+            "Do it under Connections, or tell loop in Slack",
         ),
         ("They have not connected", "You have not connected"),
         ("Their ", "Your "),
