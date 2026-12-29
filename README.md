@@ -72,10 +72,46 @@ curl -N localhost:8000/runs -H "Authorization: Bearer <your LOOP_API_KEY>" \
   one piece, and so does the answer to a message that was sent in Slack.
 - Changing the settings ends open streams, as the API starts again.
 
-**Give each person a key of their own**, with
-`LOOP_API_KEYS=ann@example.com=<key>,ben@example.com=<key>`. They then see and decide only what is
-theirs, as in Slack, and the log says who decided. `LOOP_API_KEY` sees and decides everything, so
-keep it to yourself. Someone who leaves keeps their key until you remove it.
+### Keys
+
+**Everyone makes their own keys** in the [web application](#the-web-application), under Settings, For
+you. A key only reads or does all that its person may do, works for a week up to a year, and stops at
+once when they remove it or [leave](#your-own-agents). loop shows it once and keeps only a hash.
+
+- **With a person's key, they see and decide only what is theirs**, admins too, and the log says who
+  decided.
+- **A key that does more than read can change agents**, also by asking loop in words and then saying yes
+  to it. So give it only to what you trust as much as yourself.
+- `LOOP_API_KEYS=ann@example.com=<key>,ben@example.com=<key>` still gives people keys without the web
+  application. Those do all that the person may do, and work until you take them out, also after the
+  person left.
+- `LOOP_API_KEY` sees and decides everything in conversations, so keep it to yourself. It belongs to
+  nobody, so it cannot change how loop is set up.
+
+### Changing agents and settings
+
+These need the key of a person, and go by that person's [role](#your-own-agents), as in the web application. A
+change is made at once, without another look at it. An unknown field is refused.
+
+| Request | What it does |
+|---|---|
+| `GET /agents/{name}` | How an agent is set up, its versions and what it knows |
+| `POST /agents` | Add one: `name`, `instructions`, and if needed `tools`, `skills`, `cron`, `timezone`, `watch_repositories`, `watch_inbox`, `runs_as`, `channel` |
+| `PATCH /agents/{name}` | Change any of those but the name. Send the `version` that you read to have it refused if someone else was faster |
+| `PUT /agents/{name}/name`, `/owner`, `/paused`, `/model` | Change that one thing, such as `{"paused": true}` |
+| `POST /agents/{name}/restore` | Go back to the version with this `number` |
+| `POST /agents/{name}/agree` | Let it run as you, or not: `agree`, and the `version` that you read |
+| `POST /agents/{name}/knowledge`, `DELETE /agents/{name}/knowledge/{id}` | Teach it a `text`, or make it forget one |
+| `DELETE /agents/{name}` | Remove it |
+| `GET /channels` | The Slack channels that your agents' answers can go to |
+| `GET /skills`, `GET`, `PUT` and `DELETE /skills/{name}` | Skills, with `description` and `text` |
+| `GET /people`, `PUT /people/{email}` | Who has which `role` |
+| `GET /settings`, `PATCH /settings/loop`, `PUT /settings/model`, `PATCH` and `DELETE /settings/limits` | What loop does for everyone, its model and the spending limits |
+| `GET` and `POST /connections`, `GET` and `DELETE /connections/{name}` | Other systems, with `name`, `url` and `links_to` |
+| `PATCH /connections/{name}/tools` | `{"tools": {"<tool>": "ask"}}`, or `at_once`, `always` or `off` |
+
+Signing in at another system needs a browser. Goals, suggestions, evals and health are only in the web
+application. `http://localhost:8000/docs` describes each request.
 
 ### Changing settings
 
@@ -396,7 +432,7 @@ docker compose run --rm worker loop-server roles ann@example.com admin
 docker compose run --rm worker loop-server roles                    # show them all
 ```
 
-When someone leaves the Slack workspace, then within an hour their role, connected accounts,
+When someone leaves the Slack workspace, then within an hour their role, API keys, connected accounts,
 schedules and notes are gone, and agents that run as them no longer run by themselves. Others can still use
 those agents. `loop-server memory restore` brings notes back.
 
@@ -1237,13 +1273,13 @@ computer, all parts read the same `.env`.
 |---|---|
 | `LOOP_DATABASE_URL`, with a password of your own | all |
 | `LOOP_API_KEY`, `LOOP_API_KEYS` | api |
-| The key of the model provider | worker |
+| The key of the model provider | worker, and ui and api to offer its models |
 | `LOOP_CLAUDE_RELAY_KEY` | worker, relay |
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
 | `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, ui, and api for connecting Gmail and other systems |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
-| The file `LOOP_LOOM_KEY_FILE`, from `loop-server loom-key` | worker |
+| The file `LOOP_LOOM_KEY_FILE`, from `loop-server loom-key` | worker, ui, api |
 
 To have settings reload there too, mount a Kubernetes Secret with a `.env` file as a folder, not
 with `subPath`, and set `LOOP_CONFIG_FILE` to the file. Without that variable, the parts read

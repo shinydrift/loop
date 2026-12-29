@@ -7,27 +7,36 @@ import logging
 import secrets
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
-from fastapi.responses import StreamingResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from psycopg.errors import QueryCanceled
+from psycopg.errors import DataError, QueryCanceled
 from pydantic import BaseModel, ConfigDict, Field
 
 from loop_server.asking import can_be_asked
 from loop_server.config import ApiSettings
 from loop_server.connect import WithoutQuery, connection_router, gmail_router
 from loop_server.connections import make_connections
-from loop_server.custom import CustomAgents
+from loop_server.custom import CustomAgents, Refused
 from loop_server.db import IdempotencyConflict, NotPending, Run, RunQueue, open_pool
+from loop_server.desk import Desk
+from loop_server.keys import Keys
+from loop_server.knowledge import make_knowledge
 from loop_server.live import Follower
+from loop_server.manage_api import manage_router
+from loop_server.models import Models
+from loop_server.office import Office
+from loop_server.office_pages import to_you
 from loop_server.questions import waiting
 from loop_server.signin import make_sign_ins
+from loop_server.skills import make_skills
 from loop_server.traces import ITSELF, Traces
 from loop_server.visits import Visitor
 
@@ -144,11 +153,18 @@ class EventView(BaseModel):
     cost_usd: Decimal | None
 
 
-def create_app(settings: ApiSettings) -> FastAPI:
+@dataclass(frozen=True)
+class Caller:
+    # None for the key that sees every conversation. It belongs to nobody.
+    person: str | None
+    read_only: bool = False
+
+
+def create_app(settings: ApiSettings, models: Models | None = None) -> FastAPI:
     logging.getLogger("uvicorn.access").addFilter(WithoutQuery())
     pool = open_pool(settings.database_url)
     queue = RunQueue(pool)
-    agents, traces = CustomAgents(pool), Traces(pool)
+    agents, traces, keys = CustomAgents(pool), Traces(pool), Keys(pool)
     bearer = HTTPBearer(auto_error=False)
 
     @asynccontextmanager
@@ -156,21 +172,46 @@ def create_app(settings: ApiSettings) -> FastAPI:
         async with pool:
             yield
 
-    def authorize(
+    async def authorize(
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    ) -> str | None:
-        """Whose key it is. None for the one that may do everything."""
+    ) -> Caller:
         given = credentials.credentials.encode() if credentials else b""
         if secrets.compare_digest(given, settings.api_key.get_secret_value().encode()):
-            return None
+            return Caller(None)
         for person, key in settings.api_keys.items():
             if secrets.compare_digest(given, key.get_secret_value().encode()):
-                return person
+                return Caller(person)
+        if credentials and (key := await keys.find(credentials.credentials)):
+            return Caller(key.person, key.read_only)
         raise HTTPException(401, "Missing or wrong API key")
 
-    Caller = Annotated[str | None, Depends(authorize)]
+    async def may_change(caller: Annotated[Caller, Depends(authorize)]) -> Caller:
+        if caller.read_only:
+            raise HTTPException(403, "This key can only read")
+        return caller
 
-    async def allowed(run_id: UUID, person: Caller) -> Run:
+    async def reader(caller: Annotated[Caller, Depends(authorize)]) -> str | None:
+        """Whose key it is, or None for the one that belongs to nobody."""
+        return caller.person
+
+    async def sender(caller: Annotated[Caller, Depends(may_change)]) -> str | None:
+        """The same, for a request that a key for reading is not good for."""
+        return caller.person
+
+    Reader = Annotated[str | None, Depends(reader)]
+    Sender = Annotated[str | None, Depends(sender)]
+
+    async def visitor(person: Reader) -> Visitor:
+        """For how loop is set up, where it counts who somebody is."""
+        if person is None:
+            raise HTTPException(403, "This needs the key of a person, not LOOP_API_KEY")
+        role = await agents.roles.of(person)
+        return Visitor(person, ZoneInfo("UTC"), is_admin=role == "admin")
+
+    async def changer(person: Sender, visitor: Annotated[Visitor, Depends(visitor)]) -> Visitor:
+        return visitor
+
+    async def allowed(run_id: UUID, person: Reader) -> Run:
         run = await queue.get(run_id)
         # The same answer for both, so that it does not tell which ids exist.
         if run is None or (person and run.requested_by != person):
@@ -219,8 +260,27 @@ def create_app(settings: ApiSettings) -> FastAPI:
     sign_ins = make_sign_ins(pool, settings)
     if sign_ins and sign_ins.gmail:
         app.include_router(gmail_router(settings, sign_ins))
+    connections = make_connections(pool, settings, sign_ins)
     if sign_ins:
-        app.include_router(connection_router(make_connections(pool, settings, sign_ins)))
+        app.include_router(connection_router(connections))
+    desk = Desk(
+        pool,
+        settings,
+        make_skills(settings, pool),
+        models or Models(settings),
+        make_knowledge(settings),
+    )
+    office = Office(desk, settings, connections)
+    app.include_router(manage_router(desk, office, visitor, changer))
+
+    @app.exception_handler(Refused)
+    async def refused(_: Request, error: Refused) -> JSONResponse:
+        return JSONResponse({"detail": to_you(str(error))}, 400)
+
+    @app.exception_handler(DataError)
+    async def unusable(_: Request, error: DataError) -> JSONResponse:
+        """Such as a text with a zero character, which Postgres cannot hold."""
+        return JSONResponse({"detail": "Something in this request cannot be used"}, 400)
 
     @app.get("/healthz")
     async def health() -> dict[str, str]:
@@ -229,7 +289,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/agents")
-    async def list_agents(person: Caller) -> list[AgentView]:
+    async def list_agents(person: Reader) -> list[AgentView]:
         """Those that a message can be for, and those that work by themselves."""
         itself = AgentView(
             name=ITSELF,
@@ -258,7 +318,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
         ]
 
     @app.get("/waiting")
-    async def list_waiting(person: Caller) -> list[QuestionView]:
+    async def list_waiting(person: Reader) -> list[QuestionView]:
         """All that waits for a yes, the oldest first."""
         return [
             QuestionView(
@@ -277,14 +337,12 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     @app.get("/threads")
     async def list_threads(
-        person: Caller,
+        person: Reader,
         show: Literal["all", "failed", "waiting"] = "all",
         agent: str | None = None,
         before: Annotated[int | None, Query(ge=0, lt=2**63)] = None,
     ) -> ThreadPage:
         """Conversations, the newest first, wherever they were begun."""
-        if agent and "\0" in agent:
-            raise HTTPException(404, "No such agent")
         # The key that sees everything counts like an admin, but is nobody.
         visitor = Visitor(person or "", ZoneInfo("UTC"), is_admin=person is None)
         try:
@@ -313,7 +371,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     @app.post("/runs", status_code=202, response_model=RunView)
     async def create_run(
         body: NewRun,
-        person: Caller,
+        person: Sender,
         idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
         accept: Annotated[str, Header()] = "",
     ) -> Any:
@@ -362,7 +420,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
         return await follow(run, last_event_id)
 
     @app.post("/runs/{run_id}/stop")
-    async def stop_run(run: Allowed) -> RunView:
+    async def stop_run(run: Allowed, _: Sender) -> RunView:
         return await show(await queue.stop(run.id))
 
     @app.get("/runs/{run_id}/actions")
@@ -370,7 +428,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
         return [ActionView.model_validate(a) for a in await queue.list_actions(run.id)]
 
     @app.post("/runs/{run_id}/actions/{action_id}/decision")
-    async def decide(run: Allowed, action_id: UUID, body: Decision, person: Caller) -> ActionView:
+    async def decide(run: Allowed, action_id: UUID, body: Decision, person: Sender) -> ActionView:
         # It can belong to an agent that this run asked.
         actions = await queue.list_actions(run.id)
         asking = next((a.run_id for a in actions if a.id == action_id), run.id)
@@ -389,7 +447,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
         return [EventView.model_validate(e) for e in await queue.list_events(run.id)]
 
     @app.get("/threads/{thread_id}/runs")
-    async def list_runs(thread_id: UUID, person: Caller) -> list[RunView]:
+    async def list_runs(thread_id: UUID, person: Reader) -> list[RunView]:
         return await shown(
             [
                 run

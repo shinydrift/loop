@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
+from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
@@ -10,6 +11,7 @@ from fastapi.responses import RedirectResponse, Response
 from loop_server.connect import HEADERS
 from loop_server.custom import Refused
 from loop_server.forms import Form, first, reader
+from loop_server.keys import Keys
 from loop_server.office import MAY, OFF, Office, wanted
 from loop_server.personal import Personal, shown_code
 from loop_server.traces import ITSELF
@@ -30,9 +32,10 @@ def add(
     signed_out: Callable[[Request], Response],
 ) -> None:
     sent = reader(page, visitor_of, signed_out)
+    keys = Keys(office.pool)
 
     def refused(visitor: Visitor, error: Refused | str, status: int = 400) -> Response:
-        return page("note", status, visitor, title="That did not work", text=_to_you(str(error)))
+        return page("note", status, visitor, title="That did not work", text=to_you(str(error)))
 
     async def change(
         visitor: Visitor, form: Form, path: str, name: str, args: dict[str, Any], then: str
@@ -99,20 +102,25 @@ def add(
 
     # What counts for everyone
 
+    async def settings_page(visitor: Visitor, tab: str, new_key: str = "") -> Response:
+        return page(
+            "settings",
+            visitor=visitor,
+            house=await office.house(visitor),
+            tab=tab,
+            # Only their own, for admins too.
+            notes=await personal.notes(visitor.person),
+            booked=await personal.booked(visitor.person),
+            keys=await keys.of(visitor.person),
+            new_key=new_key,
+        )
+
     @app.get(SETTINGS)
     async def settings(request: Request, tab: str = "") -> Response:
         visitor = await visitor_of(request)
         if visitor is None:
             return signed_out(request)
-        return page(
-            "settings",
-            visitor=visitor,
-            house=await office.house(visitor),
-            tab="you" if tab == "you" else "team",
-            # Only their own, for admins too.
-            notes=await personal.notes(visitor.person),
-            booked=await personal.booked(visitor.person),
-        )
+        return await settings_page(visitor, "you" if tab == "you" else "team")
 
     @app.post(SETTINGS)
     async def change_settings(request: Request) -> Response:
@@ -120,6 +128,24 @@ def add(
             return got
         visitor, form = got
         do = first(form, "do")
+        try:
+            if do == "add_key":
+                days = first(form, "days")
+                secret = await keys.make(
+                    visitor.person,
+                    first(form, "name"),
+                    int(days) if days.isdecimal() and len(days) < 5 else 0,
+                    # Unless they clearly want more.
+                    first(form, "may") != "all",
+                )
+                return await settings_page(visitor, "you", secret)
+            if do == "remove_key":
+                await keys.remove(visitor.person, UUID(first(form, "id")))
+                return RedirectResponse(f"{SETTINGS}?tab=you", 303, HEADERS)
+        except ValueError:
+            return refused(visitor, "There is no such key.")
+        except Refused as error:
+            return refused(visitor, error)
         if do == "loop":
             args = {"wishes": first(form, "wishes"), "skills": form.get("skills", [])}
             return await change(visitor, form, SETTINGS, "change_loop", args, SETTINGS)
@@ -169,7 +195,7 @@ def add(
         return page(
             "connection",
             visitor=visitor,
-            link=replace(link, problem=_to_you(link.problem)),
+            link=replace(link, problem=to_you(link.problem)),
             mine=mine[0] if mine else None,
             redirect=office.connections.redirect,
         )
@@ -225,7 +251,7 @@ def add(
         return await change(visitor, form, OFFERS, "offer_email_change", args, "/agents")
 
 
-def _to_you(text: str) -> str:
+def to_you(text: str) -> str:
     """The rules speak to the agent that passes on what a person wants."""
     for theirs, yours in (
         (
