@@ -18,18 +18,20 @@ from decimal import Decimal
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import class_row
 from pydantic import ValidationError, model_validator
 
 from loop_server import email, memory, pulls, simulated
+from loop_server.agent import build_agent
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.config import Settings
 from loop_server.db import Run, RunQueue, columns, insert_run, migrate, open_pool
@@ -249,10 +251,9 @@ class CaseWorker(Worker):
 
 
 class CaseQueue(RunQueue):
-    async def works_for(self, run_id: UUID) -> tuple[str | None, bool]:
-        """The people in the cases are made up. It all is for whoever runs this server, as only
-        they can start a scoring run. So it may use their own Claude plan."""
-        return None, True
+    # The people in the cases are made up, and only whoever runs this server can start a scoring
+    # run. So it may use their own Claude plan.
+    is_all_theirs = True
 
 
 class Evaluation:
@@ -614,6 +615,14 @@ async def working(
     agents = build_agents(
         model, queue, sandbox_folder=sandbox, shared=shared, assistant_skills=skills
     )
+    # These cases have no agent that somebody made, so they go to an example of one.
+    saver = AsyncPostgresSaver(queue.pool)
+    for name, text, job, tools, access in (
+        (email.AGENT, email.INSTRUCTIONS, email.JOB, email.email_tools(queue), email.ACCESS),
+        (pulls.AGENT, pulls.INSTRUCTIONS, pulls.JOB, [], {}),
+    ):
+        instructions = text.format(name=name.replace("_", "-"), job=job)
+        agents[name] = build_agent(model, saver, queue, tools, access, instructions)
     # Only with this does the worker tell the assistant about its skills.
     custom = CustomBuilder(model, queue, sandbox_folder=sandbox, shared=shared)
     worker = CaseWorker(queue, agents["assistant"], settings, agents, custom.build)
@@ -629,10 +638,10 @@ async def working(
 async def save(queue: RunQueue, search: str, learning: bool, why: str, expect: Expect) -> str:
     """Turn a real run into a case, as YAML. "search" is a run's id, or words from its subject."""
     agents = [memory.LEARNER] if learning else [email.AGENT, pulls.AGENT, "assistant"]
-    # What else the owner of an inbox or repository wants from its agent is not kept in a case.
+    # What the agent was told to do is not kept in a case. It is scored with the example of a job.
     of_inbox = "r.agent like 'custom:%%' and e.run_id = r.id"
-    of_settings = "r.agent like 'custom:%%' and p.run_id = r.id and p.agent_id is null"
-    kind = f"""case when {of_inbox} then '{email.AGENT}' when {of_settings} then '{pulls.AGENT}'
+    of_pull = "r.agent like 'custom:%%' and p.run_id = r.id"
+    kind = f"""case when {of_inbox} then '{email.AGENT}' when {of_pull} then '{pulls.AGENT}'
                     else r.agent end"""
     async with queue.pool.connection() as conn:
         cur = conn.cursor(row_factory=class_row(Run))

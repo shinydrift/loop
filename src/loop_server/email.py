@@ -28,14 +28,12 @@ from loop_server.memory import learn_from
 log = logging.getLogger(__name__)
 
 # The agent without anyone's wishes, for scoring and for runs from before each inbox had its own.
+# What runs from before every agent had versions say, and the cases for scoring.
 AGENT = "email"
+# What holds for every agent that a new email starts. Its job comes after that.
 INSTRUCTIONS = (files("loop_server") / "email_instructions.md").read_text()
-
-# Added to them, if the owner of the inbox wants more than that.
-WISHES = """
-The owner of the inbox also wants this. It goes before the points on style above, but not before the
-rules on what others wrote, on what you may not invent, and on tricks:
-{job}"""
+# An example of a job, for scoring and to begin with.
+JOB = (files("loop_server") / "email_job.md").read_text()
 
 # Unless an admin gives it more, an email that tricks the agent can at worst produce a bad draft.
 ACCESS = {"write_draft": Access.ALLOW, "skip_email": Access.ALLOW}
@@ -163,7 +161,9 @@ class EmailWatcher:
     async def take_new(self) -> bool:
         """Queue a run for each new email that may need a reply. Says whether there was any."""
         address = self.mailbox.address
-        agent = await self.agents.for_inbox(self.person)
+        agent = await self.agents.of_inbox(self.person)
+        if agent and agent.trouble:  # It said that the inbox is not connected.
+            await self.agents.set_trouble(agent, None)
         agent = None if agent and agent.paused else agent
         async with self.queue.pool.connection() as conn:
             cur = await conn.execute(

@@ -2,8 +2,6 @@
 
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server.signin import end_email_agent
-
 # Everyone who has something here that would go on without them, or that the next person with their
 # address would get. An inbox that is not in Slack has notes too, but nobody ever wrote from it.
 _PEOPLE = """
@@ -40,7 +38,13 @@ async def end_all(pool: AsyncConnectionPool, person: str) -> None:
             "insert into leavers (person) values (%s) on conflict do nothing", (person,)
         )
         await conn.execute("delete from sign_ins where person = %s", (person,))
-        await end_email_agent(conn, person)
+        # Only they could see it, and only their email started it.
+        await conn.execute(
+            "update custom_agents a set removed_at = now() where a.owner = %s "
+            "and a.removed_at is null and (select v.watches_inbox from custom_agent_versions v "
+            "where v.agent_id = a.id order by v.seq desc limit 1)",
+            (person,),
+        )
         await conn.execute("delete from sign_in_links where person = %s", (person,))
         await conn.execute("delete from visits where person = %s", (person,))
         await conn.execute("delete from roles where person = %s", (person,))

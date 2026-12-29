@@ -213,10 +213,10 @@ class Suggestions:
 
     async def _may(self, person: str, agent: CustomAgent) -> bool:
         role = await self.agents.roles.of(person)
-        if agent.is_from_settings or agent.owner != person:
+        if agent.owner != person:
             return role == "admin"
         # Whoever has an inbox connected needs no role for its agent.
-        return agent.built_in is not None or role != "member"
+        return agent.watches_inbox or role != "member"
 
     async def agent(self, person: str, name: str) -> CustomAgent:
         agent = await self.agents.named(name)

@@ -154,9 +154,10 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
         asyncio.create_task(name_channels(queue, client)),
     ]
     try:
-        await Delivery(queue, client, settings.github_slack_channel).serve(
-            stop, settings.poll_seconds
-        )
+        await Delivery(
+            queue,
+            client,
+        ).serve(stop, settings.poll_seconds)
     finally:
         for task in watching:
             task.cancel()
@@ -357,8 +358,9 @@ class Connecting:
         await self._say(
             private,
             f"To connect your Gmail, <{link}|sign in to Google as {person}> and allow both "
-            f"permissions. The link works once, for {LINK_MINUTES} minutes.{where} I will save "
-            "reply drafts for new emails, and never send them.",
+            f"permissions. The link works once, for {LINK_MINUTES} minutes.{where} After that, new "
+            "email can start an agent of yours, such as one that drafts replies. I never send "
+            "an email.",
         )
         if private is not place:
             await self._say(place, "I sent you a direct message to connect your Gmail.")
@@ -905,10 +907,9 @@ class Delivery:
     A crash between posting and noting it posts the message twice, which beats losing it.
     """
 
-    def __init__(self, queue: RunQueue, client: AsyncWebClient, pulls_channel: str = "") -> None:
+    def __init__(self, queue: RunQueue, client: AsyncWebClient) -> None:
         self.queue = queue
         self.client = client
-        self.pulls_channel = pulls_channel
 
     async def serve(self, stop: asyncio.Event, poll_seconds: float) -> None:
         while not stop.is_set():
@@ -1091,15 +1092,13 @@ class Delivery:
                 select p.id, p.repository, p.number, p.title, p.author, p.run_id,
                        r.thread_id, r.agent, r.status, r.output, r.error,
                        true as about_pull_request,
-                       case when p.agent_id is null then %(fixed)s else a.channel end as channel
+                       a.channel
                 from pull_requests p join runs r on r.id = p.run_id
-                                     left join custom_agents a on a.id = p.agent_id
+                                     join custom_agents a on a.id = p.agent_id
                 where p.posted_at is null and p.post_after <= now() and r.finished_at is not null
-                  and case when p.agent_id is null then %(fixed)s <> ''
-                           else a.removed_at is null end
+                  and a.removed_at is null
                 order by r.finished_at limit 1 for update of p skip locked
-                """,
-                {"fixed": self.pulls_channel},
+                """
             )
             row = await cur.fetchone()
             if row is None:

@@ -12,7 +12,7 @@ from typing import Any
 from loop_server.between import Asked, Pair
 from loop_server.connections import MODES
 from loop_server.custom import CustomAgent
-from loop_server.desk import AS_IT_IS, WATCH, Change, Choice, Page, Review, Row, schedule
+from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
 from loop_server.goals import READ, Standing
 from loop_server.health import Health
 from loop_server.memory import Note
@@ -259,8 +259,7 @@ def _row(row: Row) -> Data:
 
 def _agents(
     visitor: Visitor,
-    team: Sequence[Row],
-    built_in: Sequence[Row],
+    agents: Sequence[Row],
     can_add: bool,
     tools: Sequence[Choice],
     skills: Sequence[Choice],
@@ -269,8 +268,7 @@ def _agents(
     problem: str,
 ) -> Data:
     return {
-        "team": [_row(row) for row in team],
-        "built_in": [_row(row) for row in built_in],
+        "agents": [_row(row) for row in agents],
         "can_add": can_add,
         # For suggesting a change to the agent of somebody's email.
         "tools": _choices(tools, True),
@@ -305,24 +303,28 @@ def _agent(
     visitor: Visitor, one: Page, tab: str, all_days: Mapping[str, str], problem: str, text: str
 ) -> Data:
     agent, may = one.agent, one.row.can_change
+    inbox = {"value": INBOX, "label": "On a new email"}
     days = [{"value": "", "label": "Only when asked"}]
     if one.days == AS_IT_IS:
         days.append({"value": AS_IT_IS, "label": f"As it is: {agent.cron}"})
     days += [{"value": value, "label": label} for value, label in all_days.items()]
     days.append({"value": WATCH, "label": "When a pull request opens"})
+    if agent.owner == visitor.person:
+        days.append(inbox)
+    if agent.watches_inbox:
+        # What it was told about their email would else be open to everyone.
+        days = [inbox]
     return {
         **_row(one.row),
         "tab": tab,
         "problem": problem,
         "text": text,
-        "is_built_in": agent.built_in is not None,
-        "is_from_settings": agent.is_from_settings,
+        "watches_inbox": agent.watches_inbox,
         "reads_strangers": agent.reads_strangers,
         "runs_as": agent.runner if agent.cron or agent.watches else "",
         "instructions": one.args["instructions"],
         "tools": _choices(one.tools, may),
         "skills": _choices(one.skills, may),
-        "can_schedule": one.can_schedule and may,
         "repositories": one.repositories,
         "saved_runs_as": one.runs_as,
         "channel": one.channel,

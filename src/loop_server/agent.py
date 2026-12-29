@@ -70,12 +70,13 @@ should do and when, then call save_agent. They see exactly what you wrote and ap
 not ask for a yes yourself. To change one, look at it with show_agent first, as save_agent
 replaces all of it. To pause, resume, rename or hand over an agent, or to undo a change to it, call
 change_agent. An agent has only the tools you can list for it: if the job needs another, say
-so and do not save it. To have new pull requests on GitHub summarised in a channel, save an agent
-with watch_repositories, from that channel. To change how the drafts for their email are written,
-change the agent that writes them, and keep watch_inbox. An admin can suggest a change to someone
-else's with offer_email_change, and that person sees and accepts it with answer_email_offer. An
-agent that runs by itself runs as the person who saves it, or as the one in runs_as, who has to
-agree first. When someone wants to let an agent run as them, or no longer wants that, call
+so and do not save it. New pull requests on GitHub can start an agent, with watch_repositories,
+saved from the channel for its answers. New email to the person who asks can start one too, with
+watch_inbox, such as to draft replies. Keep these when you change such an agent. An admin can
+suggest a change to someone else's agent for email with offer_email_change, and that person sees
+and accepts it with answer_email_offer. An agent that runs by itself runs as the person who saves
+it, or as the one in runs_as, who has to agree first. When someone wants to let an agent run as
+them, or no longer wants that, call
 run_agent_as_me. For a single reminder or follow-up, use schedule_task instead."""
 
 

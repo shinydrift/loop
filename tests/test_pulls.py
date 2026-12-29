@@ -38,6 +38,12 @@ from loop_server.signin import SignIns
 from loop_server.worker import Worker
 
 REPO = "acme/shop"
+ALICE = "alice@acme.test"
+WATCH = {
+    "name": "reviews",
+    "instructions": "Mention the tests.",
+    "watch_repositories": ["Acme/Shop"],
+}
 
 
 class FakeGitHub:
@@ -91,9 +97,17 @@ async def github():
         yield fake
 
 
-@pytest.fixture
-def watcher(queue, github):
-    return PullRequestWatcher(queue, github.client, [REPO])
+@pytest_asyncio.fixture
+async def watcher(queue, github, sign_ins):
+    """For an agent of Alice's, which answers in the channel C9."""
+    agents = CustomAgents(queue.pool)
+    await agents.roles.give(ALICE, "builder", "test")
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    asked = await ask(queue, channel="C9")
+    made = await agents.save(asked, WATCH)
+    await sql(queue, "delete from slack_conversations")
+    await sql(queue, "delete from runs where id = %s", asked)
+    return PullRequestWatcher(queue, github.client, made)
 
 
 async def rows(queue, query):
@@ -108,11 +122,10 @@ async def numbers(queue):
 
 @asynccontextmanager
 async def working(queue, settings, model=None):
-    model = model or ScriptedModel()
+    build = CustomBuilder(model or ScriptedModel(), queue).build
     saver = AsyncPostgresSaver(queue.pool)
-    others = {pulls.AGENT: build_agent(model, saver, queue, [], {}, pulls.INSTRUCTIONS)}
     assistant = build_agent(ScriptedModel(steps=["never"]), saver, queue, [])
-    async with serving(Worker(queue, assistant, settings, others)):
+    async with serving(Worker(queue, assistant, settings, build_custom=build)):
         yield
 
 
@@ -125,7 +138,6 @@ async def test_a_new_pull_request_reaches_slack_once(queue, settings, github, wa
     assert await watcher.take_new(REPO) == 1
     assert await watcher.take_new(REPO) == 0
     model = ScriptedModel()
-    slack.delivery.pulls_channel = "C9"
     async with working(queue, settings, model):
         await slack.said("C9")
         await asyncio.sleep(0.5)
@@ -185,7 +197,7 @@ async def test_a_failure_halfway_loses_and_repeats_nothing(queue, github, watche
     assert await numbers(queue) == [1]
     monkeypatch.undo()
     # A second watcher at the same moment makes no difference.
-    other = PullRequestWatcher(queue, github.client, [REPO])
+    other = PullRequestWatcher(queue, github.client, watcher.agent)
     await asyncio.gather(watcher.take_new(REPO), other.take_new(REPO))
     assert await numbers(queue) == [1, 2]
     assert len(await rows(queue, "select 1 from runs")) == 2
@@ -196,7 +208,6 @@ async def test_a_summary_waits_until_slack_accepts_it(queue, settings, github, w
     github.change(1)
     await watcher.take_new(REPO)
     slack.errors["C9"] = "not_in_channel"
-    slack.delivery.pulls_channel = "C9"
     async with working(queue, settings):
         await slack.said("C9")
     await asyncio.sleep(0.5)
@@ -209,14 +220,6 @@ async def test_a_summary_waits_until_slack_accepts_it(queue, settings, github, w
         return await rows(queue, "select 1 from pull_requests where posted_at is not null")
 
     await until(posted, 5)
-
-
-ALICE = "alice@acme.test"
-WATCH = {
-    "name": "reviews",
-    "instructions": "Mention the tests.",
-    "watch_repositories": ["Acme/Shop"],
-}
 
 
 @pytest.fixture
@@ -247,7 +250,7 @@ async def test_a_person_sets_up_summaries_with_their_own_access(
         await agents.save(asked, WATCH)
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     made = await agents.save(asked, WATCH)
-    assert "Summarises new pull requests in acme/shop" in made.describe()
+    assert "Starts with new pull requests in acme/shop" in made.describe()
     await sql(
         queue, "update runs set status = 'stopped', finished_at = now(), delivered_at = now()"
     )
@@ -281,12 +284,11 @@ async def test_the_same_repository_can_be_watched_twice(queue, github, sign_ins,
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     await agents.save(await ask(queue, channel="C5"), WATCH)
     await agents.save(await ask(queue, channel="C6"), {**WATCH, "name": "other"})
-    watching.fixed = PullRequestWatcher(queue, github.client, [REPO])
     await watching.check()
     github.change(1)
     await watching.check()
     await watching.check()
-    assert await numbers(queue) == [1, 1, 1]
+    assert await numbers(queue) == [1, 1]
     # Left out and added again: what came in between is not summarised late.
     asked = await ask(queue, channel="C5")
     await agents.save(asked, {**WATCH, "watch_repositories": ["acme/none"]})
@@ -294,7 +296,7 @@ async def test_the_same_repository_can_be_watched_twice(queue, github, sign_ins,
     await agents.save(asked, WATCH)
     await agents.remove(asked, "other")
     await watching.check()
-    assert await numbers(queue) == [1, 1, 1, 2]  # Only for the one in the settings.
+    assert await numbers(queue) == [1, 1]
 
 
 async def test_lost_access_is_told_once(queue, github, sign_ins, watching, slack):  # noqa: F811
@@ -372,38 +374,12 @@ def test_ordinary_text_is_left_alone():
     assert "<@U1>" not in without_links("ask <@U1>")
 
 
-def test_repositories_setting(monkeypatch, database_url):
-    monkeypatch.setenv("LOOP_DATABASE_URL", database_url)
-    monkeypatch.setenv("LOOP_GITHUB_TOKEN", "token")
-    monkeypatch.setenv("LOOP_GITHUB_SLACK_CHANNEL", "C9")
-    monkeypatch.setenv("LOOP_GITHUB_REPOS", "Acme/Shop, acme/other,")
-    assert GitHubSettings().github_repos == ["acme/shop", "acme/other"]
-    for wrong in ("", "shop", "https://github.com/acme/shop", "acme/../x"):
-        monkeypatch.setenv("LOOP_GITHUB_REPOS", wrong)
-        with pytest.raises(ValidationError):
-            GitHubSettings()
-
-
-def test_the_settings_can_leave_everything_to_people(monkeypatch, database_url):
+async def test_people_need_a_way_to_sign_in(monkeypatch, database_url):
     monkeypatch.setenv("LOOP_DATABASE_URL", database_url)
     with pytest.raises(ValidationError, match="LOOP_GITHUB_CLIENT_ID"):
         GitHubSettings(_env_file=None)
     monkeypatch.setenv("LOOP_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("LOOP_GITHUB_CLIENT_ID", "app")
-    assert GitHubSettings(_env_file=None).github_repos == []
-
-
-async def test_a_wrong_token_is_found(monkeypatch, database_url, github):
-    monkeypatch.setenv("LOOP_DATABASE_URL", database_url)
-    monkeypatch.setenv("LOOP_GITHUB_TOKEN", "token")
-    monkeypatch.setenv("LOOP_GITHUB_REPOS", REPO)
-    monkeypatch.setattr(check, "GitHub", lambda session, token: github.client)
-    assert "LOOP_GITHUB_SLACK_CHANNEL" in await check.problem_with("github")
-    monkeypatch.setenv("LOOP_GITHUB_SLACK_CHANNEL", "C9")
-    assert await check.problem_with("github") is None
-    github.status = 404
-    assert REPO in await check.problem_with("github")
-    github.status = 502
     assert await check.problem_with("github") is None
 
 

@@ -58,8 +58,8 @@ cannot connect it for them, and never ask anyone for a password, code or token."
 
 GMAIL_INSTRUCTIONS = """
 
-Someone who sends you "connect gmail" gets an agent that drafts replies to their new email. You
-cannot connect it for them."""
+Someone who sends you "connect gmail" connects their inbox. You cannot connect it for them. After
+that, new email can start an agent of theirs, such as one that drafts replies."""
 
 
 def build_agents(
@@ -76,7 +76,6 @@ def build_agents(
     models: Models | None = None,
 ) -> dict[str, CompiledStateGraph]:
     saver = AsyncPostgresSaver(queue.pool)
-    email_tools = email.email_tools(queue)
     # Without sign-in or the sandbox set up, the assistant would only waste words on their tools.
     ready = sign_ins and sign_ins.github
     github = services.github_tools(queue.pool, sign_ins) if ready else []
@@ -126,10 +125,6 @@ def build_agents(
             refusal=rules.refusal,
             preview=rules.preview,
         ),
-        email.AGENT: build_agent(
-            model, saver, queue, email_tools, email.ACCESS, email.INSTRUCTIONS
-        ),
-        pulls.AGENT: build_agent(model, saver, queue, [], {}, pulls.INSTRUCTIONS),
     }
     for name, access, instructions in (
         (memory.LEARNER, memory.LEARN_ACCESS, memory.LEARN_INSTRUCTIONS),
@@ -163,14 +158,12 @@ class Built:
 
 
 def _instructions(agent: CustomAgent) -> str:
-    if not agent.reads_strangers:
-        return custom.INSTRUCTIONS.format(name=agent.name, job=agent.instructions)
-    job, wishes = (
-        (email.INSTRUCTIONS, email.WISHES)
-        if agent.built_in == custom.EMAIL
-        else (pulls.INSTRUCTIONS, custom.WISHES)
-    )
-    return job + (wishes.format(job=agent.instructions) if agent.instructions else "")
+    """What always holds for an agent that is started in this way, and then its job."""
+    if agent.watches_inbox:
+        text = email.INSTRUCTIONS
+    else:
+        text = pulls.INSTRUCTIONS if agent.watches else custom.INSTRUCTIONS
+    return text.format(name=agent.name, job=agent.instructions)
 
 
 class CustomBuilder:
@@ -221,9 +214,6 @@ class CustomBuilder:
         agent = await self.agents.of_run(key)
         # Only from the list for custom agents, whatever the database says.
         chosen = agent.tools
-        if agent.is_from_settings and await self.agents.roles.of(agent.saved_by) != "admin":
-            # It works on when they leave the team, but not with their access.
-            chosen = []
         names = [name for name in chosen if name in custom.TOOLS]
         tools = [tool for name in names for tool in self.tools[name]]
         instructions = _instructions(agent)
@@ -270,7 +260,7 @@ class CustomBuilder:
         if tools or not agent.reads_strangers:
             # Long answers of tools, and what comes with a skill, are kept as files.
             allowed |= FILE_ACCESS
-        if agent.built_in == custom.EMAIL:
+        if agent.watches_inbox:
             tools += email.email_tools(self.queue)
             allowed |= email.ACCESS
             # Its drafts are for them alone, so they can go by their notes in any case.

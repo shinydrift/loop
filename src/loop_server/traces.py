@@ -195,8 +195,10 @@ class Traces:
         """The names to choose from. An agent for somebody's email is that person's own."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select name from custom_agents where removed_at is null "
-                "and (built_in is distinct from 'email' or owner = %s or %s) order by name",
+                "select a.name from custom_agents a "
+                "join custom_agent_versions v on v.agent_id = a.id where a.removed_at is null "
+                "and v.seq = (select max(seq) from custom_agent_versions where agent_id = a.id) "
+                "and (not v.watches_inbox or a.owner = %s or %s) order by a.name",
                 (visitor.person, visitor.is_admin),
             )
             return [ITSELF, *(row["name"] for row in await cur.fetchall())]

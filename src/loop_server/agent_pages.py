@@ -27,13 +27,11 @@ def add(
         return page("note", status, visitor, title="That did not work", text=str(error))
 
     async def list_page(visitor: Visitor, status: int = 200, **filled_in: str) -> Response:
-        rows = await desk.rows(visitor)
         return page(
             "agents",
             status,
             visitor,
-            team=[row for row in rows if row.agent and not row.agent.built_in],
-            built_in=[row for row in rows if not row.agent or row.agent.built_in],
+            agents=await desk.rows(visitor),
             can_add=await desk.can_add(visitor),
             tools=await desk.tools([], None) if visitor.is_admin else [],
             skills=await desk.skills_to_pick([]) if visitor.is_admin else [],

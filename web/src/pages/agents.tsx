@@ -3,7 +3,7 @@ import { BotIcon, MailIcon, PlusIcon } from "lucide-react"
 
 import { Field, Form } from "@/components/form"
 import { Picks } from "@/components/picks"
-import { ListCard, Nothing, PageHead, Problem } from "@/components/parts"
+import { ListCard, PageHead, Problem } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -46,24 +46,14 @@ export function AgentsPage({ data, isAdmin }: { data: Agents; isAdmin: boolean }
         {!isAdmin && " The runs are those that were for you."}
         {!data.can_add && " To add or change agents, ask an admin for the builder role."}
       </PageHead>
-      <ListCard title="Made by your team">
-        <Rows rows={data.team} />
-      </ListCard>
-      <ListCard title="Come with loop">
-        <Rows rows={data.built_in} />
+      <ListCard title="All agents">
+        <Rows rows={data.agents} />
       </ListCard>
     </>
   )
 }
 
 function Rows({ rows }: { rows: AgentRow[] }) {
-  if (!rows.length) {
-    return (
-      <Nothing icon={BotIcon} title="None yet">
-        An agent has one job, with its own instructions and tools.
-      </Nothing>
-    )
-  }
   return (
     <Table>
       <TableHeader className="max-md:hidden">

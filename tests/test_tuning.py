@@ -8,7 +8,7 @@ import pytest_asyncio
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from scripted import PRICE, ScriptedModel
 from test_asking import Teller
-from test_custom import JOB, ask, sql
+from test_custom import JOB, ask, for_email, sql
 from test_guard import put_off
 from test_slack import slack  # noqa: F401
 from test_worker import finish, serving
@@ -231,7 +231,7 @@ async def test_loop_itself_gets_another_model_and_goes_back(
 
 
 async def test_only_admins_who_see_an_email_agent_choose_its_model(queue, agents, do):
-    await agents.for_inbox(BOB)
+    await for_email(queue, BOB)
     _, refused = await do(ADA, "choose_model", agent="email", model=CHEAP)
     assert "no agent with that name" in refused
 

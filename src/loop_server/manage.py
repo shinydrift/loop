@@ -15,7 +15,6 @@ from psycopg import AsyncConnection
 from psycopg.errors import UniqueViolation
 
 from loop_server.custom import (
-    EMAIL,
     MAX_PER_PERSON,
     NAME,
     RESERVED,
@@ -32,6 +31,8 @@ from loop_server.schedules import next_time
 from loop_server.wording import changed_lines, label, value
 
 ACCESS = {"change_agent": Access.ASK}
+# What counts for a value of an agent that is not given. For the others, it is an empty list.
+OTHERWISE = {"timezone": "UTC", "cron": None, "runs_as": None, "watch_inbox": False}
 CHANGES = ("pause", "new_name", "new_owner", "version")
 
 
@@ -57,7 +58,7 @@ class Manage:
         if agent is None or not agent.is_shown_to(person):
             raise Refused("There is no agent with that name.")
         # Whoever has an inbox connected needs no role for its agent.
-        if agent.built_in != EMAIL:
+        if not agent.watches_inbox:
             await agents.check_role(person, await agents.roles.of(person), agent)
         chosen = [name for name in CHANGES if args.get(name) is not None]
         if len(chosen) != 1:
@@ -78,8 +79,8 @@ class Manage:
         return person, agent, change
 
     async def _check_owner(self, agent: CustomAgent, new: Any) -> None:
-        if agent.built_in:
-            raise Refused(f"{agent.name} comes with loop, so it cannot be handed over.")
+        if agent.watches_inbox:
+            raise Refused(f"New email to {agent.owner} starts {agent.name}, so it stays theirs.")
         owner = as_person(str(new))
         if not owner:
             raise Refused("Give the new owner's email address.")
@@ -173,10 +174,7 @@ class Manage:
             (next_at, agent.id),
         )
         # It starts with the pull requests that are new from now on.
-        await conn.execute(
-            "delete from repositories where agent_id is not distinct from %s",
-            (None if agent.is_from_settings else agent.id,),
-        )
+        await conn.execute("delete from repositories where agent_id = %s", (agent.id,))
 
 
 def to_save(agent: CustomAgent, person: str) -> dict[str, Any]:
@@ -189,10 +187,10 @@ def to_save(agent: CustomAgent, person: str) -> dict[str, Any]:
         "cron": agent.cron,
         "timezone": agent.timezone,
         "watch_repositories": agent.watches,
-        "watch_inbox": agent.built_in == EMAIL,
+        "watch_inbox": agent.watches_inbox,
     }
     # Whoever it ran as has to agree again, unless they are the one who saves it.
-    if (agent.cron or agent.watches) and not agent.built_in and agent.runner != person:
+    if (agent.cron or agent.watches) and agent.runner != person:
         args["runs_as"] = agent.runner
     return args
 
@@ -211,26 +209,24 @@ def _about_pausing(agent: CustomAgent, pause: bool) -> str:
 def what_changes(existing: CustomAgent, tool: str, args: dict[str, Any], saver: str) -> str:
     """How the agent that is there now differs from what would take its place."""
     if tool == "remove_agent":
-        if existing.built_in:
-            return f"{existing.describe()}.\nNew email then gets no more drafts."
+        if existing.watches_inbox:
+            return f"{existing.describe()}.\nNew email then starts nothing any more."
         return f"{existing.name}, made by {existing.owner}. It will be gone for everyone."
-    # Whom it runs as can only change where it is a person's choice.
-    by_itself = bool(existing.cron or existing.watches) and not existing.built_in
+    by_itself = bool(existing.cron or existing.watches)
     now = {
         "tools": sorted(existing.tools),
         "skills": sorted(existing.skills),
         "cron": existing.cron,
         "timezone": existing.timezone,
         "watch_repositories": existing.watches,
+        "watch_inbox": existing.watches_inbox,
         "runs_as": existing.runner if by_itself else None,
     }
-    if args.get("cron") or (args.get("watch_repositories") and not existing.built_in):
+    if args.get("cron") or args.get("watch_repositories"):
         args = {**args, "runs_as": as_person(args.get("runs_as") or saver)}
     changes = []
     for name, old in now.items():
-        new = args.get(name) or (
-            "UTC" if name == "timezone" else None if name in ("cron", "runs_as") else []
-        )
+        new = args.get(name) or OTHERWISE.get(name, [])
         new = sorted(new) if name in ("tools", "skills") else new
         if new != old:
             changes.append(f"{label(name)}: {value(old)} → {value(new)}")

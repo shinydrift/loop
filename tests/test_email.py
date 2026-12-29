@@ -5,9 +5,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
+import pytest_asyncio
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from scripted import ScriptedModel
 from test_crash import until
+from test_custom import for_email
 from test_worker import serving
 
 from loop_server.agent import ACCESS as ASSISTANT_ACCESS
@@ -68,8 +70,9 @@ def mailbox():
     return FakeMailbox()
 
 
-@pytest.fixture
-def watcher(queue, mailbox):
+@pytest_asyncio.fixture
+async def watcher(queue, mailbox):
+    await for_email(queue, mailbox.address)
     return EmailWatcher(queue, mailbox)
 
 

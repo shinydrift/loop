@@ -15,7 +15,7 @@ from test_agent_pages import (  # noqa: F401
     visiting,
 )
 from test_connections import tracker  # noqa: F401
-from test_custom import sql
+from test_custom import for_email, sql
 
 from loop_server.admin import Admin
 from loop_server.connections import Connections
@@ -225,10 +225,7 @@ async def test_connecting_a_system_and_choosing_its_tools(
 
 
 async def test_a_suggestion_for_the_agent_of_someones_email(queue, agents, office):  # noqa: F811
-    await sql(
-        queue, "insert into mailboxes (address, person, bookmark) values (%s, %s, 1)", BOB, BOB
-    )
-    mine = await agents.for_inbox(BOB)
+    mine = await for_email(queue, BOB)
     admin, bob = await office(ADMIN), await office(BOB)
     offer = {"person": BOB, "instructions": "Be brief in every draft."}
     await admin.get("/agents")
@@ -244,11 +241,11 @@ async def test_a_suggestion_for_the_agent_of_someones_email(queue, agents, offic
     await admin.send("/offers", **{**offer, "instructions": "Be long."})
     await bob.send("/waiting", do="offer", answer="approve", seen=seen)
     assert bob.page.status_code == 400
-    assert (await agents.for_inbox(BOB)).instructions == mine.instructions
+    assert (await agents.of_inbox(BOB)).instructions == mine.instructions
     await bob.get("/waiting")
     seen = bob.data["offer"]["seen"]
     await bob.send("/waiting", do="offer", answer="approve", seen=seen)
-    assert "Be long." in (await agents.for_inbox(BOB)).instructions
+    assert "Be long." in (await agents.of_inbox(BOB)).instructions
     await bob.get("/waiting")
     assert bob.data["offer"] is None
 
@@ -258,4 +255,4 @@ async def test_a_suggestion_for_the_agent_of_someones_email(queue, agents, offic
     await bob.send("/waiting", do="offer", answer="decline")
     await bob.get("/waiting")
     assert bob.data["offer"] is None
-    assert "Be long." in (await agents.for_inbox(BOB)).instructions
+    assert "Be long." in (await agents.of_inbox(BOB)).instructions

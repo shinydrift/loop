@@ -24,7 +24,6 @@ from pydantic import SecretStr
 from test_guard import put_off
 from test_worker import finish, serving
 
-from loop_server import pulls
 from loop_server.agent import build_agent, current_time
 from loop_server.check import problem_with
 from loop_server.config import Settings
@@ -208,7 +207,7 @@ async def finished(queue, settings, run):
     agent = build_agent(
         make_model(settings), AsyncPostgresSaver(queue.pool), queue, [], {}, "Draft."
     )
-    others = {name: agent for name in (run.agent, "email", pulls.AGENT)}
+    others = {name: agent for name in (run.agent, "email")}
     async with serving(Worker(queue, agent, settings, others)):
         [run] = await finish(queue, run)
     return run
@@ -230,29 +229,24 @@ async def test_drafts_are_only_for_the_owner_of_the_plan(
         ("ben@example.com", OWNER, True),
         ("ben@example.com", None, False),
         (OWNER, "ben@example.com", False),
-        (None, None, True),  # The repositories in the settings.
     ],
 )
 async def test_summaries_are_only_for_the_owner_of_the_plan(
     queue, claude, plan_settings, saved_by, runs_as, works
 ):
-    agent_id = version = None
+    agent_id, version = uuid4(), uuid4()
     async with queue.pool.connection() as conn:
-        if saved_by:
-            agent_id, version = uuid4(), uuid4()
-            await conn.execute(
-                "insert into custom_agents (id, name, owner) values (%s, 'prs', %s)",
-                (agent_id, saved_by),
-            )
-            await conn.execute(
-                "insert into custom_agent_versions "
-                "(id, agent_id, instructions, tools, timezone, saved_by, runs_as, runs_as_agreed) "
-                "values (%s, %s, '', '{}', 'UTC', %s, %s, true)",
-                (version, agent_id, saved_by, runs_as),
-            )
-        run = await insert_run(
-            conn, uuid4(), "A change", agent=f"{PREFIX}{version}" if version else pulls.AGENT
+        await conn.execute(
+            "insert into custom_agents (id, name, owner) values (%s, 'prs', %s)",
+            (agent_id, saved_by),
         )
+        await conn.execute(
+            "insert into custom_agent_versions "
+            "(id, agent_id, instructions, tools, timezone, saved_by, runs_as, runs_as_agreed) "
+            "values (%s, %s, '', '{}', 'UTC', %s, %s, true)",
+            (version, agent_id, saved_by, runs_as),
+        )
+        run = await insert_run(conn, uuid4(), "A change", agent=f"{PREFIX}{version}")
         await conn.execute(
             "insert into pull_requests (id, repository, number, title, author, run_id, agent_id) "
             "values (%s, 'acme/shop', 1, 'T', 'eve', %s, %s)",

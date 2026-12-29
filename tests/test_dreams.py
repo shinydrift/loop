@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 from scripted import ScriptedModel
 from test_crash import until
-from test_custom import DAILY, ask, sql
+from test_custom import DAILY, ask, for_email, sql
 from test_custom import JOB as HAIKU
 from test_knowledge import known  # noqa: F401
 from test_slack import slack  # noqa: F401
@@ -303,20 +303,7 @@ async def test_admins_get_suggestions_from_what_others_ran_into(
 
 
 async def test_what_admins_are_not_told(queue, suggestions, dreams, agents):
-    await sql(
-        queue,
-        "insert into custom_agents (id, name, owner, built_in) "
-        "values (gen_random_uuid(), 'email', %s, 'email')",
-        BOB,
-    )
-    [agent] = await (await sql(queue, "select id from custom_agents")).fetchall()
-    await sql(
-        queue,
-        "insert into custom_agent_versions (id, agent_id, instructions, tools, timezone, saved_by) "
-        "values (gen_random_uuid(), %s, 'Mine.', '{}', 'UTC', %s)",
-        agent["id"],
-        BOB,
-    )
+    await for_email(queue, BOB)
     source = await wrote(queue, "hi", person=BOB)
     run = await queue.enqueue("x", requested_by=BOB, agent="dreamer")
     change = await suggestions.agent_change(run.id, BOB, "email", "My private wish.")

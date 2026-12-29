@@ -11,6 +11,7 @@ import yaml
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from scripted import ScriptedModel
+from test_custom import for_email
 from test_email import EMAIL, FakeMailbox
 
 from loop_server import cli, evals, memory, pulls
@@ -188,6 +189,7 @@ async def saved(queue, tmp_path, search, learning=False, **expect):
 
 async def test_a_real_email_becomes_a_case(queue, tmp_path):
     mailbox, notes = FakeMailbox(), Memory(queue.pool)
+    await for_email(queue, mailbox.address)
     watcher = EmailWatcher(queue, mailbox)
     await notes.add(mailbox.address, "Be brief.")
     await notes.add("someone else", "Not mine.")

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from scripted import ScriptedModel
 from test_asking import Teller, make_worker
-from test_custom import ask, sql
+from test_custom import ask, for_email, sql
 from test_email import EMAIL, FakeMailbox, finish_with
 from test_worker import finish, serving
 
@@ -29,6 +29,7 @@ def activity(queue):
 async def inbox(queue):
     """Six emails that ended in different ways."""
     mailbox = FakeMailbox()
+    await for_email(queue, ME)
     watcher = EmailWatcher(queue, mailbox)
     await watcher.take_new()
     now = datetime.now(UTC)

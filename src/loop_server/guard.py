@@ -279,9 +279,8 @@ class SpendMeter(AsyncCallbackHandler):
 
     async def on_chat_model_start(self, serialized, messages, *, run_id: UUID, **kwargs) -> None:
         if self.settings.uses_plan:
-            person, from_settings = await self.queue.works_for(self.loop_run_id)
-            # Whoever set up the plan wrote the other settings too.
-            if person != self.settings.claude_person and not from_settings:
+            person = await self.queue.works_for(self.loop_run_id)
+            if person != self.settings.claude_person and not self.queue.is_all_theirs:
                 raise NotTheirPlan(
                     "loop runs on one person's own Claude plan, which may not do work for anyone "
                     "else."

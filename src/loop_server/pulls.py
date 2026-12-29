@@ -26,8 +26,12 @@ log = logging.getLogger(__name__)
 
 # The agent without anyone's wishes, for scoring, and for summaries from before the one in the
 # settings was an agent like the others. People can still ask about those in Slack.
+# What runs from before every agent had versions say, and the cases for scoring.
 AGENT = "pull_requests"
+# What holds for every agent that a new pull request starts. Its job comes after that.
 INSTRUCTIONS = (files("loop_server") / "pulls_instructions.md").read_text()
+# An example of a job, for scoring and to begin with.
+JOB = (files("loop_server") / "pulls_job.md").read_text()
 
 API = "https://api.github.com"
 PAGE = 100
@@ -158,19 +162,14 @@ def prompt(
 
 
 class Watching:
-    """Checks for every agent that watches repositories, those in the settings and people's own."""
+    """Checks for every agent that watches repositories."""
 
     def __init__(
-        self,
-        queue: RunQueue,
-        connect: Callable[[str], GitHub],
-        sign_ins: SignIns | None,
-        fixed: "PullRequestWatcher | None" = None,
+        self, queue: RunQueue, connect: Callable[[str], GitHub], sign_ins: SignIns
     ) -> None:
         self.queue = queue
         self.connect = connect
         self.sign_ins = sign_ins
-        self.fixed = fixed
         self.agents = CustomAgents(queue.pool)
 
     async def serve(self, stop: asyncio.Event, check_seconds: float) -> None:
@@ -186,17 +185,7 @@ class Watching:
                 pass
 
     async def check(self) -> None:
-        repositories = self.fixed.repositories if self.fixed else ()
-        if agent := await self.agents.from_settings(repositories):
-            self.fixed.agent_key, self.fixed.person = agent.key, _user_of_tools(agent)
-            if agent.paused:
-                repositories = ()
-        for repository in repositories:
-            try:
-                await self.fixed.take_new(repository)
-            except Exception:
-                log.exception("could not check %s; trying again", repository)
-        for agent in await self.agents.watching() if self.sign_ins else ():
+        for agent in await self.agents.watching():
             try:
                 await self.agents.set_trouble(agent, await self._check_for(agent))
             except Exception:
@@ -212,7 +201,7 @@ class Watching:
             github = self.connect(await self.sign_ins.token(person))
         except NotConnected:
             return f'{person} has no working GitHub sign-in. Sending me "connect github" fixes it.'
-        watcher = PullRequestWatcher(self.queue, github, agent.watches, agent)
+        watcher = PullRequestWatcher(self.queue, github, agent)
         problems = []
         for repository in agent.watches:
             try:
@@ -239,41 +228,27 @@ async def began_with_one(pool: AsyncConnectionPool, thread_id: UUID) -> bool:
         return await cur.fetchone() is not None
 
 
-def _user_of_tools(agent: CustomAgent | None) -> str | None:
-    """Whose access the agent uses, if it has tools. Without any, its runs are nobody's."""
-    return agent.runner if agent and agent.tools else None
-
-
 class PullRequestWatcher:
-    """Takes new pull requests for one agent: a custom one, or else the one in the settings."""
+    """Takes new pull requests for one agent."""
 
-    def __init__(
-        self,
-        queue: RunQueue,
-        github: GitHub,
-        repositories: Sequence[str],
-        agent: CustomAgent | None = None,
-    ) -> None:
+    def __init__(self, queue: RunQueue, github: GitHub, agent: CustomAgent) -> None:
         self.queue = queue
         self.github = github
-        self.repositories = repositories
-        self.agent_id = agent.id if agent else None
-        self.agent_key = agent.key if agent else AGENT
-        self.person = _user_of_tools(agent)
+        self.agent = agent
+        # Whose access it uses, if it has tools. Without any, its runs are nobody's.
+        self.person = agent.runner if agent.tools else None
 
     async def take_new(self, repository: str) -> int:
         """Queue a run for each new pull request, once it is no longer a draft. Says how many."""
         async with self.queue.pool.connection() as conn:
             cur = await conn.execute(
-                "select first_number, seen_at from repositories "
-                "where name = %s and agent_id is not distinct from %s",
-                (repository, self.agent_id),
+                "select first_number, seen_at from repositories where name = %s and agent_id = %s",
+                (repository, self.agent.id),
             )
             seen = await cur.fetchone()
             cur = await conn.execute(
-                "select number from pull_requests "
-                "where repository = %s and agent_id is not distinct from %s",
-                (repository, self.agent_id),
+                "select number from pull_requests where repository = %s and agent_id = %s",
+                (repository, self.agent.id),
             )
             taken = {row["number"] for row in await cur.fetchall()}
         if seen is None:
@@ -295,8 +270,8 @@ class PullRequestWatcher:
             async with self.queue.pool.connection() as conn:
                 await conn.execute(
                     "update repositories set seen_at = greatest(seen_at, %s) "
-                    "where name = %s and agent_id is not distinct from %s",
-                    (max(pull.updated_at for pull in pulls), repository, self.agent_id),
+                    "where name = %s and agent_id = %s",
+                    (max(pull.updated_at for pull in pulls), repository, self.agent.id),
                 )
         return len(new)
 
@@ -308,7 +283,7 @@ class PullRequestWatcher:
             await conn.execute(
                 "insert into repositories (name, first_number, seen_at, agent_id) "
                 "values (%s, %s, %s, %s) on conflict do nothing",
-                (repository, number, seen_at, self.agent_id),
+                (repository, number, seen_at, self.agent.id),
             )
         log.info("watching %s for pull requests after number %s", repository, number)
 
@@ -317,10 +292,8 @@ class PullRequestWatcher:
         message = prompt(repository, pull, changed, complete)
         async with self.queue.pool.connection() as conn, conn.transaction():
             thread_id = uuid4()
-            key = f"pull:{repository}#{pull.number}"
-            if self.agent_id:
-                key += f":{self.agent_id}"
-            run = await insert_run(conn, thread_id, message, key, self.person, agent=self.agent_key)
+            key = f"pull:{repository}#{pull.number}:{self.agent.id}"
+            run = await insert_run(conn, thread_id, message, key, self.person, agent=self.agent.key)
             if run is None:  # Another watcher was first.
                 await conn.execute("delete from threads where id = %s", (thread_id,))
                 return
@@ -336,7 +309,7 @@ class PullRequestWatcher:
                     clean(pull.title),
                     pull.author,
                     run.id,
-                    self.agent_id,
+                    self.agent.id,
                 ),
             )
 

@@ -101,7 +101,12 @@ class Personal:
         ins = self.sign_ins
         missing = "" if ins else "Sign-ins are not set up on this server yet"
         found = [
-            (GMAIL, "Gmail", "Drafts replies to new email, and never sends one", "link"),
+            (
+                GMAIL,
+                "Gmail",
+                "New email can start an agent of yours, to draft replies",
+                "link",
+            ),
             (GITHUB, "GitHub", "Reads code, issues and pull requests, only for you", "code"),
         ]
         problems = {

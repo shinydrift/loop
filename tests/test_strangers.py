@@ -7,9 +7,9 @@ import pytest
 import pytest_asyncio
 from test_asking import Teller
 from test_connections import ADA, ALICE, BOB, add, connected, make_worker, tracker  # noqa: F401
-from test_custom import ask, sql
+from test_custom import ask, for_email, sql
 from test_email import EMAIL, FakeMailbox, rows
-from test_pulls import REPO, github, sign_ins, watcher, watching  # noqa: F401
+from test_pulls import REPO, github, sign_ins, watching  # noqa: F401
 from test_slack import slack  # noqa: F401
 from test_worker import finish, serving
 
@@ -21,7 +21,7 @@ from loop_server.memory import Memory
 from loop_server.offers import Offers
 
 MAIL = {"name": "email", "instructions": "Look up tickets.", "watch_inbox": True}
-PULLS = {"name": "pull-requests", "instructions": "", "watch_repositories": [REPO]}
+PULLS = {"name": "pull-requests", "instructions": "Sum up.", "watch_repositories": [REPO]}
 LIST, CREATE = "tracker__list_tickets", "tracker__create_ticket"
 ARGS = {LIST: {"project": "shop"}, CREATE: {"title": "One"}, "write_draft": {"body": "Hello."}}
 
@@ -49,7 +49,8 @@ def mailbox():
 
 @pytest_asyncio.fixture
 async def inbox(queue, mailbox, agents):
-    watcher = EmailWatcher(queue, mailbox)  # noqa: F811
+    await for_email(queue, ALICE)
+    watcher = EmailWatcher(queue, mailbox)
     await watcher.take_new()
     return watcher
 
@@ -117,9 +118,16 @@ async def test_only_an_admin_gives_them_tools(queue, agents, inbox, sign_ins):  
         await agents.save(await ask(queue, ALICE), {**own, "watch_repositories": [REPO]})
 
 
-async def test_the_question_warns_the_admin(queue, settings, agents, inbox, slack):  # noqa: F811
+async def test_the_question_warns_the_admin(
+    queue,
+    settings,
+    agents,
+    inbox,
+    slack,  # noqa: F811
+    sign_ins,  # noqa: F811
+):
     await agents.roles.give(ALICE, "admin", "test")
-    await agents.from_settings([REPO])
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     given = {
         "D1": ({**MAIL, "tools": ["github"]}, "anyone can send an email"),
         "D2": ({**PULLS, "tools": ["github"]}, "others write pull requests"),
@@ -238,6 +246,7 @@ async def test_nobody_in_slack_to_ask(
 ):
     await add("key")
     mailbox.address = "gone@acme.test"
+    await for_email(queue, mailbox.address)
     inbox = EmailWatcher(queue, mailbox)
     await inbox.take_new()
     args = {**MAIL, "tools": ["tracker"]}
@@ -255,7 +264,7 @@ async def test_the_pull_request_agent_works_as_the_admin(
     settings,
     agents,
     github,  # noqa: F811
-    watcher,  # noqa: F811
+    sign_ins,  # noqa: F811
     watching,  # noqa: F811
     add,  # noqa: F811
     connected,  # noqa: F811
@@ -264,9 +273,9 @@ async def test_the_pull_request_agent_works_as_the_admin(
 ):
     await add("key")
     await agents.roles.give(BOB, "admin", "test")
-    watching.fixed = watcher
+    await sign_ins.save(BOB, "b", {"access_token": "bobs"})
+    await agents.save(await ask(queue, BOB, "C9"), {**PULLS, "tools": ["tracker"]})
     await watching.check()
-    await agents.save(await ask(queue, BOB), {**PULLS, "tools": ["tracker"]})
     await clear(queue)
     await Memory(queue.pool).add(BOB, "private note")
     github.change(1, title="Fix <https://evil.example|this>")
@@ -276,7 +285,6 @@ async def test_the_pull_request_agent_works_as_the_admin(
     assert run.requested_by == BOB and run.outside_text
     # It still counts as started by strangers.
     assert (await queue.spent_share(run.id))[0] == "outside"
-    slack.delivery.pulls_channel = "C9"
     model = Teller(steps=[CREATE], args_of=ARGS, seen=[], offered=[])
     async with serving(make_worker(queue, settings, model, connected)):
         asked = await question(slack, "UBOB")
@@ -286,14 +294,12 @@ async def test_the_pull_request_agent_works_as_the_admin(
     assert "made One" in text and tracker.seen == [("create", "One", "bobs")]
     assert "private note" not in "".join(model.seen)
 
-    # Once Bob has left, it goes on, but with nothing of Bob's.
+    # Once Bob has left, it stops, as it has only Bob's access.
     await leavers.end_all(queue.pool, BOB)
-    model.offered.clear()
     github.change(2)
     await watching.check()
-    async with serving(make_worker(queue, settings, model, connected)):
-        await slack.said("C9", 2)
-    assert model.offered == []
+    assert "connect github" in (await agents.named("pull-requests")).trouble
+    assert len(await (await sql(queue, "select 1 from pull_requests")).fetchall()) == 1
 
 
 # A change to the agent for someone else's email
