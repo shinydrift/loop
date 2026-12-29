@@ -9,6 +9,7 @@ from fastapi.responses import RedirectResponse, Response
 from loop_server.connect import HEADERS
 from loop_server.custom import CustomAgent, Refused
 from loop_server.desk import DAYS, Desk
+from loop_server.eval_pages import RUNS, Tests
 from loop_server.forms import Form, first, reader
 from loop_server.visits import Visitor
 
@@ -22,6 +23,7 @@ def add(
     page: Callable[..., Response],
     visitor_of: Callable[[Request], Awaitable[Visitor | None]],
     signed_out: Callable[[Request], Response],
+    tests: Tests,
 ) -> None:
     def refused(visitor: Visitor, error: Refused, status: int = 404) -> Response:
         return page("note", status, visitor, title="That did not work", text=str(error))
@@ -102,6 +104,12 @@ def add(
             found = await desk.find(visitor, name)
         except Refused as error:
             return refused(visitor, error)
+        if "try" in form:
+            try:
+                run = await tests.compare(visitor, found, form)
+            except Refused as error:
+                return await agent_page(visitor, found, "setup", str(error), form)
+            return RedirectResponse(f"{RUNS}/{run}", 303, HEADERS)
         change = CHANGES.get(first(form, "do"))
         if change is None:
             return refused(visitor, Refused("There is no such change."), 400)
