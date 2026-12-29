@@ -274,6 +274,7 @@ class Desk:
         if form is not None:
             args |= {name: form.get(name, []) for name in ("tools", "skills")}
             args["instructions"] = _one(form, "instructions")
+            args["without_notes"] = _one(form, "notes", _notes(args)) == "no"
             days, time = _one(form, "days", days), _one(form, "time", time)
             timezone = _one(form, "timezone", timezone)
             repositories = _one(form, "repositories", repositories)
@@ -438,6 +439,7 @@ class Desk:
                 raise Refused("Give the time as hours and minutes, such as 09:00.")
             args["cron"] = f"{int(time[2])} {int(time[1])} * * {days}"
             args["timezone"] = _one(form, "timezone").strip()
+        args["without_notes"] = _one(form, "notes", _notes(args)) == "no"
         if not days or args["watch_inbox"]:
             args.pop("runs_as", None)
         elif "runs_as" in form:
@@ -635,6 +637,11 @@ def differences(
             schedule(new["cron"], new["timezone"], new["watch_inbox"]),
         ),
         ("Repositories", ", ".join(old.watches), ", ".join(new["watch_repositories"])),
+        (
+            "Sees the notes about a person",
+            "No" if old.without_notes else "Yes",
+            "No" if new.get("without_notes") else "Yes",
+        ),
     ]
     # An agent that somebody else saves would else use their access without a word about it.
     if old.cron or old.watches or new["cron"]:
@@ -645,6 +652,10 @@ def differences(
         Change(what, now or "None", then or "None") for what, now, then in pairs if now != then
     ]
     return changes
+
+
+def _notes(args: Mapping[str, Any]) -> str:
+    return "no" if args.get("without_notes") else "yes"
 
 
 def _titles(tools: list[str]) -> str:

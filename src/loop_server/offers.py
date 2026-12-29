@@ -87,6 +87,7 @@ class Offers:
             "tools": sorted({*agent.tools, *offer.tools}),
             "skills": sorted({*agent.skills, *offer.skills}),
             "watch_inbox": True,
+            "without_notes": agent.without_notes,
         }
         return agent, offer, args
 

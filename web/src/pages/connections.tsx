@@ -119,7 +119,7 @@ function NewConnection() {
           </Field>
           <Field
             label="Site that its links lead to, if any"
-            hint="Links to other sites are taken out of answers."
+            hint="Links to other sites are taken out of answers. For a search service, * keeps those that it finds."
           >
             {(id) => <Input id={id} name="links_to" placeholder="linear.app" autoComplete="off" />}
           </Field>

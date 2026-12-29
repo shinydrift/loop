@@ -120,7 +120,11 @@ BECAME = {
 
 # Where links may lead in an answer by an agent that read what others wrote, besides GitHub.
 LINK_SITES = """array(select links_to from connections
-                   where links_to is not null and removed_at is null) as link_sites"""
+                   where links_to <> '*' and removed_at is null) as link_sites,
+             array(select distinct unnest(f.found_links) from runs f where f.id in (
+                       select o.id from runs o where o.thread_id = r.thread_id
+                       union all select o.id from runs p join runs o on o.asked_by = p.id
+                       where p.thread_id = r.thread_id)) as found_links"""
 
 # Slack errors worth another try. Any other means the message can never be posted.
 PASSING_ERRORS = {
@@ -1522,7 +1526,9 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
     if run["agent"] == pulls.AGENT or run.get("about_pull_request"):
         text = pulls.without_links(text)
     elif run.get("outside_text"):
-        text = pulls.only_safe_links(text, run.get("link_sites") or ())
+        text = pulls.only_safe_links(
+            text, run.get("link_sites") or (), run.get("found_links") or ()
+        )
     return [{"markdown_text": piece} for piece in pieces(text, MESSAGE_CHARACTERS)]
 
 

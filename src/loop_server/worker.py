@@ -279,7 +279,7 @@ class Worker:
         return chosen
 
     async def _execute(self, run: Run, meter: SpendMeter) -> str | None:
-        is_own, knows = True, ""
+        is_own, knows, without_notes = True, "", False
         chosen = await self._chosen_model(run)
         if run.agent in (DREAMER, TEAM_DREAMER):
             meter.most = self.settings.max_dream_usd
@@ -291,6 +291,7 @@ class Worker:
             others = {"model": self.models.get(chosen)} if chosen else {}
             built = await self.build_custom(run.agent, run.requested_by, **others)
             agent, is_own, knows = built.graph, built.is_own, built.knows
+            without_notes = built.without_notes
             if run.asked_by and not is_own:
                 # Its answer goes to the assistant, which can do more than this agent.
                 async with self.queue.pool.connection() as conn:
@@ -311,7 +312,7 @@ class Worker:
         # Notes are private to a person. A pull request could talk its agent into repeating them,
         # and so could the instructions that someone else wrote for one.
         strangers = await pulls.began_with_one(self.queue.pool, run.thread_id)
-        sees_notes = is_own and not strangers and run.agent != pulls.AGENT
+        sees_notes = is_own and not (strangers or without_notes) and run.agent != pulls.AGENT
         memory = self.memory if sees_notes else None
         return await execute(
             agent, run, self.settings.max_steps, meter, self.conversations, memory, knows

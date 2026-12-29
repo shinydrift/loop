@@ -17,6 +17,7 @@ from mcp.types import Tool
 from loop_server.connections import (
     MODES,
     NAME,
+    WHAT_IT_FINDS,
     Approved,
     Connection,
     Connections,
@@ -103,8 +104,8 @@ class ConnectionAdmin:
                 "this server can allow others with LOOP_INTERNAL_HOSTS."
             )
         site = args.get("links_to")
-        if site and not re.fullmatch(r"([a-z0-9-]+\.)+[a-z]{2,}", site):
-            raise Refused('links_to has to be the name of one site, such as "linear.app".')
+        if site and site != WHAT_IT_FINDS and not re.fullmatch(r"([a-z0-9-]+\.)+[a-z]{2,}", site):
+            raise Refused('links_to has to be the name of one site, such as "linear.app", or "*".')
         return person, None
 
     async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -236,7 +237,12 @@ def _about_adding(args: dict[str, Any]) -> str:
         "Agents that have it send it what their work needs, so only connect a service you trust. "
         "All its tools are off until you switch them on."
     )
-    if site := args.get("links_to"):
+    if args.get("links_to") == WHAT_IT_FINDS:
+        text += (
+            "\nLinks to the pages that it finds stay in answers, wherever they lead. Choose this "
+            "only for a search service."
+        )
+    elif site := args.get("links_to"):
         text += f"\nLinks to https://{site} stay in answers."
     return text
 
@@ -338,7 +344,8 @@ def connection_tools(admin: ConnectionAdmin) -> list[BaseTool]:
             name: Short, lower-case letters and digits, such as "linear".
             url: The address of its MCP server, such as "https://mcp.linear.app/mcp".
             links_to: The site its links lead to, such as "linear.app". Links to others are taken
-                out of answers, as they could carry data away.
+                out of answers, as they could carry data away. For a service that searches the web,
+                "*" keeps the links to the pages that it finds, and only those.
         """
         args = {"name": name, "url": url, "links_to": links_to}
         return await make(runtime, "add_connection", args)

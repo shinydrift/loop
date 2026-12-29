@@ -160,6 +160,7 @@ class Built:
     is_own: bool = False
     # What it knows and its skills, to be put after the message.
     knows: str = ""
+    without_notes: bool = False
 
 
 def _instructions(agent: CustomAgent) -> str:
@@ -286,4 +287,4 @@ class CustomBuilder:
             refusal=self.changes and self.changes.refusal,
             preview=self._preview,
         )
-        return Built(graph, is_own, knows)
+        return Built(graph, is_own, knows, agent.without_notes)

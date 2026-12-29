@@ -149,6 +149,7 @@ export type Agent = AgentRow & {
   skills: Pick[]
   repositories: string
   saved_runs_as: string
+  notes: string
   channel: string
   places: Option[]
   is_for_you: boolean

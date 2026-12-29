@@ -120,6 +120,7 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
                 data.timezone,
                 data.repositories,
                 data.saved_runs_as,
+                data.notes,
                 data.channel,
               ])}
               data={data}
@@ -203,6 +204,7 @@ function Setup({ data }: { data: Agent }) {
         </Card>
       )}
       {may && <Starts data={data} />}
+      {may && <Notes data={data} />}
     </>
   )
   if (!may) return <div className="grid min-w-0 gap-3 md:gap-4">{parts}</div>
@@ -319,6 +321,32 @@ function Starts({ data }: { data: Agent }) {
             </Field>
           </div>
         )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** Whether it is told what loop remembers about a person. */
+function Notes({ data }: { data: Agent }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle id="notes">Notes about a person</CardTitle>
+        <CardDescription>
+          What loop remembers about whoever it works for. Keep them from an agent that searches the
+          web.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Choose
+          name="notes"
+          aria-labelledby="notes"
+          value={data.notes}
+          options={[
+            { value: "yes", label: "It can see them" },
+            { value: "no", label: "It never sees them" },
+          ]}
+        />
       </CardContent>
     </Card>
   )

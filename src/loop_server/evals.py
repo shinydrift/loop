@@ -941,11 +941,13 @@ async def _copy_agents(pool: AsyncConnectionPool, agents: Iterable[CustomAgent])
             )
             await conn.execute(
                 "insert into custom_agent_versions (id, agent_id, instructions, tools, cron, "
-                "timezone, saved_by, watches, watches_inbox, skills) "
-                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) on conflict (id) do nothing",
+                "timezone, saved_by, watches, watches_inbox, skills, without_notes) "
+                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "on conflict (id) do nothing",
                 (
                     *(one.version, one.id, one.instructions, one.tools, one.cron, one.timezone),
                     *(one.saved_by, one.watches, one.watches_inbox, one.skills),
+                    one.without_notes,
                 ),
             )
 

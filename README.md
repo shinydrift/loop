@@ -468,6 +468,26 @@ No agent comes with loop. You make each one, and choose what starts it, besides 
 Behind the scenes, `learner` and `tidier` keep [notes](#memory), `dreamer` and `team-dreamer` make
 [suggestions](#dreaming), and `goal-checker` checks [goals](#goals). They are upkeep, which nobody changes.
 
+### Searching the web
+
+loop has no search of its own, but an agent can have one through a [connection](#connecting-other-systems).
+[Exa](https://exa.ai/docs/get-started/exa-mcp) searches and reads pages, and works without an account up to
+a daily limit. Send these to loop, as an admin, and approve each one:
+
+1. "Connect exa, https://mcp.exa.ai/mcp, and keep links to the pages that it finds (links_to `*`)"
+2. "Switch on web_search_exa and web_fetch_exa at once"
+3. "Make an agent called research that answers questions from the web and gives the address of each page
+   it relies on. Its only tools are exa:web_search_exa and exa:web_fetch_exa, and it gets no notes"
+
+- **Give it nothing private.** A web page can hold hidden instructions, and what the agent then searches
+  for leaves this server. So it should have no other tools, and never see [notes](#memory). It does see
+  the question, with the name of who asks.
+- **Links stay only if the service gave exactly that address**, and not if the agent sent it there itself.
+  All others are still taken out in Slack. A page could still list many links and have the agent pick
+  one, which tells its owner a little, so look where a link leads.
+- **After text from elsewhere, each search asks first**, also for a second question in the same Slack
+  thread, as that text could have led to the question. A new thread does not ask.
+
 ### Tools for the agents that strangers start
 
 An admin can give tools to an agent that starts with new email or pull requests: "Give the
@@ -685,7 +705,8 @@ Everyone else sends `connect linear` once too. `disconnect linear` deletes the s
   difference and switches it on again. Admins get a message. loop cannot see when a tool does something
   else but says the same, so connect only services you trust.
 - **Links** in answers are taken out, as they could carry data away. Name the service's site when you
-  connect it, such as linear.app, to keep links to that one.
+  connect it, such as linear.app, to keep links to that one. For a [search service](#searching-the-web),
+  `*` keeps links to the pages that it finds.
 - **Only public https addresses can be connected.** To allow a host in your own network, add it to
   `LOOP_INTERNAL_HOSTS`. These requests do not go through a proxy.
 - **Programs that run an MCP server on the same machine cannot be connected**, as that would let a Slack

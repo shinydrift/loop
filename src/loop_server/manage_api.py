@@ -44,6 +44,8 @@ class Setup(Sent):
     watch_inbox: bool = False
     # None for whoever saves it.
     runs_as: str | None = None
+    # True to keep the notes about the person from it.
+    without_notes: bool = False
     # Where answers go that nobody asked for just then. One of GET /channels.
     channel: str | None = None
 
@@ -113,6 +115,7 @@ class AgentSetup(BaseModel):
     # Whom it runs as by itself, and who still has to agree to that.
     runs_as: str | None
     waits_for: str | None
+    without_notes: bool
     channel: str | None
     next_at: datetime | None
     trouble: str
@@ -230,6 +233,7 @@ def manage_router(
             starts_by=agent.starts_by(),
             runs_as=agent.runner if by_itself else None,
             waits_for=agent.waits_for,
+            without_notes=agent.without_notes,
             channel=agent.channel,
             next_at=agent.next_at,
             trouble=page.row.trouble,

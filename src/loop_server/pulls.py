@@ -321,27 +321,49 @@ def heading(repository: str, number: int, title: str, author: str) -> str:
     return f"**New pull request: [{repository} #{number}]({link})**\n{title} (by {author})"
 
 
-def only_safe_links(text: str, sites: Collection[str] = ()) -> str:
+# Around an address that stays, while the rest is changed. No text has this character.
+KEPT = "\x00"
+# What can follow an address without being part of it.
+ENDS = ").,;:!?'\"*_`]}"
+
+
+def only_safe_links(
+    text: str, sites: Collection[str] = (), found_links: Collection[str] = ()
+) -> str:
     """Text by an agent that read what others wrote. They could have it put something private into
     an address, for a click to send. So only links to GitHub and to the sites that an admin named
-    stay, and show where they lead."""
+    stay, and show where they lead.
+
+    found_links: addresses that a search gave word for word. Nobody can have put anything into them
+    since, so they stay too.
+    """
+    whole = {link.rstrip("/") for link in found_links}
+    text = text.replace(KEPT, "")
     allowed = "|".join(re.escape(site) for site in ("github.com", *sites))
 
     def check(found: re.Match) -> str:
-        link = found[0].rstrip(").,;:!?'\"*_`]}")
+        # The longest one that was found, as an address can end like a sentence does.
+        end = len(found[0])
+        while whole and end:
+            if found[0][:end].rstrip("/") in whole:
+                return KEPT + found[0][:end] + KEPT + found[0][end:]
+            if found[0][end - 1] not in ENDS:
+                break
+            end -= 1
+        link = found[0].rstrip(ENDS)
         # Without a query, as that can fill in a form there.
         kept = re.fullmatch(rf"https://({allowed})(/[\w./%#@~+-]*)?", link, re.A)
-        return (link if kept else "(link removed)") + found[0][len(link) :]
+        return (KEPT + link + KEPT if kept else "(link removed)") + found[0][len(link) :]
 
     # Takes "[text](address)" and "[text]: address" apart, so that no address is behind a text.
     text = re.sub(r"\](?=[(:\[])", "] ", text)
     text = re.sub(r"(?i)(?:[a-z][a-z0-9+.-]*://|mailto:|www\.)[^\s<>|]+", check, text)
     # Slack may make links of bare names too. An invisible space stops that. Not in code, which it
     # leaves alone and people copy.
-    parts = re.split(r"(```.*?```|`[^`\n]+`)", text, flags=re.S)
+    parts = re.split(rf"(```.*?```|`[^`\n]+`|{KEPT}[^{KEPT}]*{KEPT})", text, flags=re.S)
     name = r"(?i)(?<![\w/.@-])((?:[\w-]+\.)+)(?=[a-z]{2,})"
     parts[::2] = [re.sub(name, lambda m: f"{m[1]}\u200b", part) for part in parts[::2]]
-    return "".join(parts)
+    return "".join(parts).replace(KEPT, "")
 
 
 def without_links(text: str) -> str:
