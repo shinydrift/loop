@@ -129,6 +129,7 @@ class Turn:
     # Whether links can be opened. An agent that read what others wrote can be made to put
     # something private into an address, as only_safe_links in pulls.py explains.
     has_links: bool
+    finished_at: datetime | None = None
     seconds: float = 0
     cost: float = 0
 
@@ -367,6 +368,7 @@ def _turn(row: dict[str, Any], seconds: float, cost: float) -> Turn:
         asked_in="text" if row["email"] else "slack" if row["is_slack"] else "markdown",
         answer_in="text" if row["status"] == "failed" else "markdown",
         has_links=not (row["outside_text"] or row["email"] or row["repository"]),
+        finished_at=row["finished_at"],
         seconds=seconds,
         cost=cost,
     )

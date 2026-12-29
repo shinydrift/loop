@@ -177,6 +177,10 @@ async def _rename(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) 
     form["to"] = [await desk.rename(visitor, agent, first(form, "name"))]
 
 
+async def _look(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
+    await desk.set_look(visitor, agent, first(form, "icon"), first(form, "color"))
+
+
 async def _owner(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
     owner = first(form, "owner")
     if "sure" not in form:
@@ -195,6 +199,7 @@ async def _agree(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -
 # to look at first, or nothing once it is done.
 CHANGES = {
     "rename": ("setup", _rename),
+    "look": ("setup", _look),
     "owner": ("setup", _owner),
     "agree": ("setup", _agree),
     "disagree": ("setup", _agree),

@@ -8,10 +8,11 @@ import {
   ThumbsUpIcon,
 } from "lucide-react"
 
+import { AgentIcon } from "@/components/agent"
 import { Form } from "@/components/form"
 import { Markdown } from "@/components/markdown"
 import { Nothing, PageHead, Problem, Stat } from "@/components/parts"
-import { StepKinds, Steps } from "@/components/steps"
+import { WhatHappened } from "@/components/steps"
 import { Turn } from "@/components/turns"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -62,6 +63,7 @@ export function EvalRunPage({ data }: { data: Data }) {
   return (
     <>
       <PageHead
+        icon={<AgentIcon name={data.agent} size="lg" />}
         title={run.compares ? `A change to ${data.agent}` : `Tests of ${data.agent}`}
         above={{ title: "Evals", path: `/evals?${new URLSearchParams({ agent: data.agent })}` }}
         actions={
@@ -255,25 +257,27 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
             <Tabs defaultValue="said" className="gap-5">
               <TabsList className="max-sm:w-full">
                 <TabsTrigger value="said">Conversation</TabsTrigger>
-                <TabsTrigger value="steps">What happened</TabsTrigger>
                 <TabsTrigger value="goals">Goals</TabsTrigger>
               </TabsList>
-              <TabsContent value="said" className="grid gap-8">
+              <TabsContent value="said" className="grid gap-10">
                 {one.turns.length ? (
                   one.turns.map((turn, index) => (
                     <Turn
                       key={index}
+                      who="Test"
                       agent={data.agent}
                       asked={{ text: turn.said, isText: turn.is_text }}
                       answer={{ text: turn.answer }}
-                    />
+                    >
+                      <WhatHappened
+                        steps={turn.steps}
+                        note={turn.steps.length ? undefined : "The steps were not kept."}
+                      />
+                    </Turn>
                   ))
                 ) : (
                   <None>Nothing was said.</None>
                 )}
-              </TabsContent>
-              <TabsContent value="steps" className="grid gap-5">
-                <WhatHappened turns={one.turns} />
               </TabsContent>
               <TabsContent value="goals" className="grid max-w-3xl gap-4">
                 {one.verdicts.length ? (
@@ -303,23 +307,6 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
 
 function None({ children }: { children: React.ReactNode }) {
   return <p className="text-muted-foreground">{children}</p>
-}
-
-/** The steps of each message, under what it said if there are several. */
-function WhatHappened({ turns }: { turns: EvalResult["turns"] }) {
-  const some = turns.filter((turn) => turn.steps.length > 0)
-  if (!some.length) return <None>The steps of this result were not kept.</None>
-  return (
-    <>
-      <StepKinds />
-      {some.map((turn, index) => (
-        <section key={index} className="min-w-0">
-          {turns.length > 1 && <h3 className="truncate pb-2 font-medium">{turn.said}</h3>}
-          <Steps steps={turn.steps} className="border-y" />
-        </section>
-      ))}
-    </>
-  )
 }
 
 function Verdict({

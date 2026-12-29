@@ -2,6 +2,7 @@
 
 import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -17,6 +18,7 @@ from test_knowledge import known  # noqa: F401
 from loop_server.config import UiSettings
 from loop_server.custom import CustomAgents
 from loop_server.forms import MAX_BYTES
+from loop_server.looks import COLORS, ICONS
 from loop_server.models import Models
 from loop_server.tuning import Tuning
 from loop_server.ui import create_ui
@@ -493,3 +495,49 @@ async def test_a_yes_counts_only_for_what_they_saw(queue, agents, enter):
     await bob.send("/agents/sales", do="agree", version=seen, sure="yes")
     assert bob.page.status_code == 400
     assert (await agents.named("sales")).waits_for == BOB
+
+
+async def test_an_agent_gets_an_icon_and_a_color(queue, agents, enter):
+    made = await make(queue, agents)
+    ann, bob, carol = await enter(ANN), await enter(BOB), await enter(CAROL)
+    await ann.get("/agents/sales")
+    assert payload(ann.page)["visitor"]["looks"] == {}
+    look = {"icon": "cart", "color": "green"}
+    for odd in ({"icon": "x"}, {"color": "red;"}, {"icon": ""}):
+        assert "from the list" in await ann.send("/agents/sales", do="look", **{**look, **odd})
+        assert ann.page.status_code == 400
+    await ann.send("/agents/sales", do="look", **look)
+    assert ann.page.headers["location"] == "/agents/sales"
+    # Every page that can name it shows it, to everyone. It is no new version.
+    for browser in (ann, bob, carol):
+        for path in ("/agents", "/conversations", "/health"):
+            await browser.get(path)
+            assert payload(browser.page)["visitor"]["looks"] == {"sales": look}
+    assert (await agents.named("sales")).version == made.version
+    # Only those who may change it choose. It keeps it with another name.
+    for browser in (bob, carol):
+        await browser.get("/agents/sales")
+        await browser.send("/agents/sales", do="look", icon="bug", color="red")
+        assert browser.page.status_code == 400
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", do="rename", name="orders")
+    await ann.get("/agents/orders")
+    assert payload(ann.page)["visitor"]["looks"] == {"orders": look}
+
+
+async def test_the_look_of_an_agent_for_email_does_not_tell_its_name(queue, agents, enter):
+    await sql(queue, "insert into mailboxes (address, bookmark) values (%s, 1)", ANN)
+    await make(queue, agents, tools=[], watch_inbox=True)
+    ann, bob, admin = await enter(ANN), await enter(BOB), await enter(ADMIN)
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", do="look", icon="mail", color="blue")
+    for browser, is_seen in ((ann, True), (bob, False), (admin, True)):
+        await browser.get("/conversations")
+        assert ("sales" in payload(browser.page)["visitor"]["looks"]) == is_seen
+
+
+def test_the_pages_can_show_every_icon_and_color():
+    shown = (Path(__file__).parents[1] / "web/src/components/agent.tsx").read_text()
+    for start, names in (("const ICONS", ICONS), ("const COLORS", COLORS)):
+        listed = shown.partition(start)[2].partition("\n}\n")[0]
+        assert re.findall(r'^  "?([a-z-]+)"?: ', listed, re.M) == list(names)

@@ -20,6 +20,7 @@ from loop_server.config import Settings
 from loop_server.connections import MODES
 from loop_server.custom import PREFIX, CustomAgent, CustomAgents, Person, Refused, warning
 from loop_server.knowledge import Changes, Entry, Knowledge, one_line
+from loop_server.looks import COLORS, ICONS, set_look
 from loop_server.loom import Unavailable
 from loop_server.manage import Manage, to_save
 from loop_server.models import Models
@@ -526,6 +527,18 @@ class Desk:
     async def pause(self, visitor: Visitor, agent: CustomAgent, pause: bool) -> None:
         args = {"name": agent.name, "pause": pause}
         await self.manage.change(Person(visitor.person), args, str(agent.version))
+
+    async def set_look(self, visitor: Visitor, agent: CustomAgent, icon: str, color: str) -> None:
+        """What it looks like changes nothing that it does, so there is nothing to look at first."""
+        if icon not in ICONS or color not in COLORS:
+            raise Refused("Choose an icon and a color from the list.")
+        # As in manage.py: whoever has an inbox connected needs no role for its agent, and nobody
+        # else finds that one.
+        if not agent.watches_inbox:
+            role = await self.agents.roles.of(visitor.person)
+            await self.agents.check_role(visitor.person, role, agent)
+        async with self.pool.connection() as conn:
+            await set_look(conn, agent.id, icon, color)
 
     async def review_restore(self, visitor: Visitor, agent: CustomAgent, number: int) -> Review:
         by, args = Person(visitor.person), {"name": agent.name, "version": number}

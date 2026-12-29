@@ -1,6 +1,15 @@
 /** What the server hands to each page. See src/loop_server/views.py. */
 
-export type Visitor = { person: string; is_admin: boolean; timezone: string; key: string }
+export type Look = { icon: string; color: string }
+
+export type Visitor = {
+  person: string
+  is_admin: boolean
+  timezone: string
+  key: string
+  /** By the name of the agent. Without those that nobody chose one for. */
+  looks: Record<string, Look>
+}
 
 export type Option = { value: string; label: string }
 
@@ -96,6 +105,7 @@ export type Conversation = {
   turns: (Turn & {
     asked: string
     answer: string
+    answered_at: string
     asked_is_text: boolean
     answer_is_text: boolean
     has_links: boolean

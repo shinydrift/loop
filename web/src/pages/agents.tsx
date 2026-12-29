@@ -1,6 +1,7 @@
 import * as React from "react"
-import { BotIcon, MailIcon, PlusIcon } from "lucide-react"
+import { MailIcon, PlusIcon } from "lucide-react"
 
+import { AgentIcon } from "@/components/agent"
 import { Field, Form } from "@/components/form"
 import { Picks } from "@/components/picks"
 import { ListCard, PageHead, Problem } from "@/components/parts"
@@ -71,9 +72,7 @@ function Rows({ rows }: { rows: AgentRow[] }) {
           <TableRow key={row.name}>
             <TableCell className="w-full max-w-0">
               <div className="flex items-start gap-3">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted max-sm:hidden">
-                  <BotIcon className="size-4" />
-                </div>
+                <AgentIcon name={row.name} size="lg" />
                 <div className="min-w-0">
                   {row.is_itself ? (
                     <span className="font-medium">{row.name}</span>
