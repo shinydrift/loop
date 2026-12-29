@@ -1,0 +1,73 @@
+import * as React from "react"
+import { createRoot } from "react-dom/client"
+
+import { Layout, Progress } from "@/components/layout"
+import { ReviewDialog } from "@/components/review"
+import { Toaster } from "@/components/ui/sonner"
+import { RouterProvider, useRouter } from "@/lib/router"
+import type { Payload } from "@/lib/types"
+import { AgentPage } from "@/pages/agent"
+import { AgentsPage } from "@/pages/agents"
+import { BetweenPage } from "@/pages/between"
+import { ConversationPage } from "@/pages/conversation"
+import { ConversationsPage } from "@/pages/conversations"
+import { EvalsPage } from "@/pages/evals"
+import { GoalsPage } from "@/pages/goals"
+import { HealthPage } from "@/pages/health"
+import { NotePage, SignInPage } from "@/pages/simple"
+import { SuggestionsPage } from "@/pages/suggestions"
+import "@/index.css"
+
+function Page({ payload }: { payload: Payload }) {
+  const isAdmin = payload.visitor?.is_admin ?? false
+  switch (payload.page) {
+    case "health":
+      return <HealthPage data={payload.data} isAdmin={isAdmin} />
+    case "conversations":
+      return <ConversationsPage data={payload.data} isAdmin={isAdmin} />
+    case "conversation":
+      return <ConversationPage key={payload.data.turn.id} data={payload.data} />
+    case "between":
+      return <BetweenPage data={payload.data} isAdmin={isAdmin} />
+    case "agents":
+      return <AgentsPage data={payload.data} isAdmin={isAdmin} />
+    case "agent":
+      return <AgentPage key={payload.data.name} data={payload.data} isAdmin={isAdmin} />
+    case "goals":
+      return <GoalsPage data={payload.data} isAdmin={isAdmin} />
+    case "evals":
+      return <EvalsPage data={payload.data} />
+    case "suggestions":
+      return <SuggestionsPage data={payload.data} isAdmin={isAdmin} />
+    case "note":
+      return <NotePage {...payload.data} />
+    case "sign_in":
+      return <SignInPage {...payload.data} />
+    case "review":
+      // Forms are only sent by the pages above, and those show it over themselves.
+      return null
+  }
+}
+
+function App() {
+  const { payload } = useRouter()
+  const page = <Page payload={payload} />
+  return (
+    <>
+      <Progress />
+      {payload.visitor ? <Layout visitor={payload.visitor}>{page}</Layout> : page}
+      <ReviewDialog />
+      <Toaster />
+    </>
+  )
+}
+
+const first = JSON.parse(document.getElementById("page")!.textContent!) as Payload
+
+createRoot(document.getElementById("app")!).render(
+  <React.StrictMode>
+    <RouterProvider first={first}>
+      <App />
+    </RouterProvider>
+  </React.StrictMode>
+)

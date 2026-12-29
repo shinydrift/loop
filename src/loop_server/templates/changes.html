@@ -1,7 +1,0 @@
-{% macro listed(changes) %}
-{% for change in changes %}
-<div class="change"><strong>{{ change.what }}</strong>
-{% if change.lines %}<div class="lines">{% for line in change.lines %}<div class="{{ "goes" if line.startswith("-") else "comes" }}">{{ line[0] }} {{ line[1:] }}</div>{% endfor %}</div>
-{% else %}<div><span class="soft">Before</span><br>{{ change.now }}</div><div><span class="soft">After</span><br>{{ change.then }}</div>{% endif %}</div>
-{% endfor %}
-{% endmacro %}

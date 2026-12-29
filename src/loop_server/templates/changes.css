@@ -1,3 +1,0 @@
-.change { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px }
-.change > strong { flex: 0 0 110px; font-weight: 500 } .change > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere }
-.lines div { white-space: pre-wrap; padding: 2px 8px; min-height: 1.6em } .goes { background: #fbeceb } .comes { background: #e8f3ea }

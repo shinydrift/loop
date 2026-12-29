@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+
+# The web application: packages, and what is built from web/.
+web/node_modules/
+src/loop_server/static/
