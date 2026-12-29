@@ -260,12 +260,11 @@ function NewGoal({ data }: { data: Goals }) {
                   />
                 )}
               </Field>
-              <Field label="Target">
+              <Field label="Target" hint="A number, or a time such as 09:15 for a time of day.">
                 {(id) => (
                   <Input
                     id={id}
                     name="target"
-                    inputMode="decimal"
                     className="max-w-32"
                     required
                     maxLength={12}

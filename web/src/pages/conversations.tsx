@@ -32,7 +32,11 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
         title="Conversations"
         below={
           <>
-            <Tabs value={data.show} onValueChange={(show) => filter(show, data.agent)}>
+            <Tabs
+              className="max-w-full overflow-x-auto"
+              value={data.show}
+              onValueChange={(show) => filter(show, data.agent)}
+            >
               <TabsList aria-label="Which conversations">
                 {data.shows.map((one) => (
                   <TabsTrigger key={one.value} value={one.value}>

@@ -125,14 +125,14 @@ class TuningAdmin:
         self.agents = agents
         self.known = models
 
-    async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
+    async def refusal(self, by: By, tool_name: str, args: dict[str, Any]) -> str | None:
         try:
-            await self._check(run_id, tool_name, args)
+            await self._check(by, tool_name, args)
         except Refused as error:
             return str(error)
         return None
 
-    async def _limits(self) -> dict[str, Decimal]:
+    async def limits(self) -> dict[str, Decimal]:
         settings = self.known.settings
         now = {name: getattr(settings, name) for name, _ in LIMITS.values()}
         return now | await self.tuning.queue.limits()
@@ -169,7 +169,7 @@ class TuningAdmin:
         except Refused as error:
             raise NotPossible(str(error)) from None
         if tool_name == "change_limits":
-            now = await self._limits()
+            now = await self.limits()
             return {"text": self._about_limits(now, found), "version": _version(now)}
         return {"text": self._about_model(found), "version": found.old}
 
@@ -221,7 +221,7 @@ class TuningAdmin:
         """seen: what was set when the person said yes, as preview() told it."""
         person, found = await self._check(by, tool_name, args)
         is_limits = tool_name == "change_limits"
-        now = _version(await self._limits()) if is_limits else found.old
+        now = _version(await self.limits()) if is_limits else found.old
         if seen != now:
             raise Refused("It was changed since they were asked. Look at it again.")
         if is_limits:
@@ -232,7 +232,7 @@ class TuningAdmin:
 
     async def show(self, run_id: UUID) -> str:
         person = await self.agents.person_of(run_id)
-        limits, chosen = await self._limits(), await self.tuning.models()
+        limits, chosen = await self.limits(), await self.tuning.models()
         lines = ["Spending limits in US dollars, where a day ends at midnight UTC:"]
         lines += [
             f"{word}: {dollars(limits[name])} for {what}" for word, (name, what) in LIMITS.items()

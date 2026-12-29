@@ -6,12 +6,16 @@ import {
   HourglassIcon,
   type LucideIcon,
   SparklesIcon,
+  SquareIcon,
   UserIcon,
   WrenchIcon,
 } from "lucide-react"
 
+import { Form } from "@/components/form"
 import { OutcomeBadge, PageHead, Said } from "@/components/parts"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { useRouter } from "@/lib/router"
 import type { Conversation, Step } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -25,9 +29,23 @@ const KINDS: Record<Step["kind"], { icon: LucideIcon; bar: string }> = {
 
 export function ConversationPage({ data }: { data: Conversation }) {
   const { turn } = data
+  const { busy } = useRouter()
   return (
     <>
-      <PageHead title={turn.title} above={{ title: "Conversations", path: "/conversations" }}>
+      <PageHead
+        title={turn.title}
+        above={{ title: "Conversations", path: "/conversations" }}
+        actions={
+          data.is_running && (
+            <Form action={`/conversations/${turn.thread}`} hidden={{ run: turn.id }} done="Stopped">
+              <Button variant="outline" size="sm" disabled={busy}>
+                <SquareIcon />
+                Stop
+              </Button>
+            </Form>
+          )
+        }
+      >
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <OutcomeBadge outcome={turn.outcome} />
           <span>

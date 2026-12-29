@@ -174,6 +174,8 @@ manifest, add what is missing under **Bot Token Scopes**, and install the app ag
 - `users:read.email`: without it, loop cannot tell who is asking.
 - `channels:history` and `groups:history`: without them, loop cannot read the thread it is mentioned
   in, in public and in private channels.
+- `channels:read` and `groups:read` are optional: with them, the [web application](#the-web-application)
+  shows channels by their names.
 
 It connects out to Slack, so it needs no public address. Then:
 
@@ -219,25 +221,36 @@ server was down run once. A crash at the wrong moment can post an answer twice, 
 
 ## The web application
 
-A part of its own shows in the browser what loop and its agents did. People sign in with Google, and
-need no Slack for it.
+A part of its own shows in the browser what loop and its agents did, and is where people set them up.
+Whatever can be changed by asking loop in Slack can be changed there too. People sign in with Google,
+and need no Slack for it.
 
+- **Waiting for you**: what agents may do only once you say yes. Answer there or in Slack; the first
+  answer counts.
+- **Accounts and notes**: connect and disconnect your own Gmail, GitHub and other systems, see and
+  change what loop remembers about you, and cancel work that you booked. Nobody else sees this page.
 - **Health**: what needs a look now, how many runs there were and how many failed, what was spent each
   day, how long each agent takes, and which tools fail or are slow. An agent needs a look when it has
   not succeeded since it last failed. So do runs that no worker takes, spending near the daily limit, and
   whatever waits for a yes.
 - **Conversations**: what was asked and answered, and each step in between, with how long it took and
-  what it cost. Pick a step to see what went into it and what came back.
+  what it cost. Pick a step to see what went into it and what came back. What still runs can be
+  stopped there. Under "In the background" is what loop does for itself, such as [dreaming](#dreaming).
 - **Between agents**: which agent loop asked, how often and with what success, and each question with
   its answer.
 - **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
   agent's page are its instructions, tools, skills and schedule, its earlier versions, and
-  [what it knows](#what-an-agent-knows). People can add and change agents there.
+  [what it knows](#what-an-agent-knows). People can add, change, rename and hand over agents there, and
+  choose when they run, in which Slack channel they answer, and as whom they run.
+- **[Skills](#skills)** and **[Connections](#connecting-other-systems)**: the guides that agents share, and
+  the other systems that they can use, with a switch for each tool.
 - **[Goals](#goals)**: what agents are meant to achieve, and whether they do.
 - **Evals**, for admins: the results of the [practice cases](#check-a-change), run by run, with what
   failed and why.
 - **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
   what became of it. Admins also see what people ran into, without names.
+- **People** and **Settings**: who has which [role](#your-own-agents), what loop itself should always do,
+  its model, and the [spending limits](#models-and-spending-limits).
 
 To set it up:
 
@@ -262,9 +275,8 @@ To set it up:
 - **Light or dark** follows the device, unless you choose one at the top of the page.
 - **Times are times of work.** Waiting for a person's yes is shown, but not counted.
 - A browser stays signed in for 7 days, or until you sign out.
-- What loop does for its own upkeep, such as [dreaming](#dreaming) and looking for notes, is not
-  among the conversations, not even for admins. They see its numbers as one line, as it counts towards
-  the daily limit.
+- **What loop does in the background** is not among the other conversations. Admins see all of it, and
+  others only what was done for them alone. On the health page it is one line, for admins.
 - **The days on the health page begin at midnight UTC**, as those of the daily limit do. All other
   times are in the person's own timezone.
 - What [`LOOP_KEEP_DAYS`](#guardrails) deletes is gone there too.
@@ -283,18 +295,24 @@ cd web && npm ci && npm run build      # npm run watch builds after each change
 uv run loop-server ui                  # from the folder above
 ```
 
-Changes to agents follow the same [roles](#your-own-agents) as in Slack, which are checked again when
-a change is saved. Before a change to what an agent does, the page shows once more exactly what will be
-different.
+All changes follow the same [roles](#your-own-agents) as in Slack, which are checked again when a change
+is saved. Before most changes, the page shows once more exactly what will be different. If somebody else
+changed the same thing meanwhile, nothing is saved and you look at it again.
 
 - **Everyone sees every agent**, except that the one for somebody's email is theirs alone, also for
   admins. Only its owner or an admin can change an agent, and only admins choose models.
 - **An agent that somebody else runs as** stops running by itself when you change it, until that person
   agrees again. loop asks them in Slack.
-- **A new agent has no place for its answers**, so it cannot run by itself until you ask loop for that
-  in the Slack channel where they should go.
-- Renaming an agent, handing it over, watching repositories, and changing loop itself, skills and
-  connections work only by asking loop.
+- **An agent that runs by itself answers in Slack**, in one of the places where you wrote to loop before.
+  To choose another channel, mention loop there once.
+- **Skills, connections, roles, limits and loop itself** can be seen by everyone who gets in, and changed
+  only by admins.
+- **New reminders are booked only in Slack**, by asking loop, as their answer comes in the same
+  conversation.
+- **Connecting an account** at Gmail or another system goes through the API (`LOOP_PUBLIC_URL`), as from
+  Slack, so that has to run too.
+- This part can use [`LOOP_ENCRYPTION_KEY`](#your-own-github-access), since people connect accounts here. It
+  never shows a key or a token.
 - This part has the key for Loom and the folder of skills, as the worker does. Without Loom, all but
   what agents know still works.
 
@@ -1067,8 +1085,8 @@ In the [web application](#the-web-application), whoever may change an agent can 
 achieve. Admins can set goals for loop itself too. There are two kinds:
 
 - **Counting** uses what loop records anyway, over the last 7 days: the share of runs that fail, how long a
-  run typically takes, what the agent costs, how often it runs, and for email how many drafts were sent
-  with little or no editing. It costs nothing.
+  run typically takes, what the agent costs, how often it runs, for one on a schedule by what time its
+  answer is there, and for email how many drafts were sent with little or no editing. It costs nothing.
 - **Reading answers** is for what cannot be counted, such as "Gives the order number". Once a week, a model
   reads up to 20 of the agent's answers from the last 7 days, picked at random, and says for each whether
   it does that. The first reading is within minutes, if the agent has answered something.
@@ -1204,7 +1222,7 @@ computer, all parts read the same `.env`.
 | The key of the model provider | worker |
 | `LOOP_CLAUDE_RELAY_KEY` | worker, relay |
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
-| `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, and api for connecting Gmail and other systems |
+| `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, ui, and api for connecting Gmail and other systems |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
 | `LOOP_GITHUB_TOKEN` | github |

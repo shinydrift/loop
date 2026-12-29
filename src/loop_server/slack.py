@@ -33,14 +33,12 @@ from loop_server.connections import (
 )
 from loop_server.conversations import Conversations
 from loop_server.custom import (
-    CHANGES_KNOWLEDGE,
     PREFIX,
     AgentRemoved,
     CustomAgent,
     CustomAgents,
     Refused,
     addressed,
-    warning,
 )
 from loop_server.db import (
     FROM_STRANGERS,
@@ -50,13 +48,10 @@ from loop_server.db import (
     RunQueue,
     log_event,
 )
-from loop_server.guard import connection_of
-from loop_server.manage import what_changes
 from loop_server.oauth import Failed
 from loop_server.people import as_person
 from loop_server.plan import PlanUsedUp
-from loop_server.schedules import IN_REACH
-from loop_server.services import CHANGE_PREFIX, service_of
+from loop_server.questions import about_what, details_of, question_for
 from loop_server.signin import (
     GITHUB,
     GMAIL,
@@ -69,7 +64,7 @@ from loop_server.signin import (
 from loop_server.slack_threads import SlackThreads, Unread, text_of
 from loop_server.suggestions import DAYS, SUGGESTED, Suggestion, decide, of_night
 from loop_server.tuning import LIMITS, Tuning, amount, dollars
-from loop_server.wording import lines, show_hidden, value
+from loop_server.wording import show_hidden
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +95,7 @@ TUNE = re.compile(
 )
 
 LEAVERS_SECONDS = 3600
+CHANNELS_SECONDS = 300
 MAX_NAMED = 10
 NO_EMAIL = (
     "I know people by their email address, and Slack does not show me yours. Whoever set me up can "
@@ -109,28 +105,6 @@ DISCONNECTED = (
     "Your GitHub is disconnected, and I deleted the sign-in. To withdraw it at GitHub too, go to "
     "https://github.com/settings/apps/authorizations."
 )
-
-# How a person is asked. The name of a tool means nothing to them.
-QUESTIONS = {
-    "save_agent": "shall I save this agent?",
-    "remove_agent": "shall I remove this agent?",
-    "change_agent": "shall I make this change?",
-    "offer_email_change": "shall I suggest this to them?",
-    "answer_email_offer": "is this right?",
-    "change_limits": "shall I change the limits?",
-    "choose_model": "shall I change the model?",
-    "save_skill": "shall I save this skill, for every agent that has it?",
-    "remove_skill": "shall I remove this skill?",
-    "change_loop": "shall I save this, for everyone who talks to me?",
-    "set_role": "shall I give this role?",
-    "run_agent_as_me": "is this right?",
-    "schedule_task": "shall I book this?",
-    "cancel_schedule": "shall I cancel this?",
-    "remember": "shall I remember this about you?",
-    "forget": "shall I forget this about you?",
-    "add_knowledge": "shall I save this for everyone who uses it?",
-    "remove_knowledge": "shall I remove this for everyone who uses it?",
-}
 
 # When suggestions from the night are sent, in the person's own timezone.
 MORNING = 8
@@ -175,13 +149,17 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
     )
     socket = AsyncSocketModeHandler(app, settings.slack_app_token.get_secret_value())
     await socket.connect_async()
-    watching = asyncio.create_task(forget_leavers(queue, Members(client, me["team_id"])))
+    watching = [
+        asyncio.create_task(forget_leavers(queue, Members(client, me["team_id"]))),
+        asyncio.create_task(name_channels(queue, client)),
+    ]
     try:
         await Delivery(queue, client, settings.github_slack_channel).serve(
             stop, settings.poll_seconds
         )
     finally:
-        watching.cancel()
+        for task in watching:
+            task.cancel()
         await socket.close_async()
 
 
@@ -269,6 +247,43 @@ async def forget_leavers(queue: RunQueue, members: Members) -> None:
         except Exception:
             log.exception("could not check who left; trying again")
         await asyncio.sleep(LEAVERS_SECONDS)
+
+
+async def name_channels(queue: RunQueue, client: AsyncWebClient) -> None:
+    """Keep the names of the channels in which people talk to loop, for the web application."""
+    while True:
+        try:
+            while await name_next_channel(queue, client):
+                pass
+        except Exception:
+            log.exception("could not look up the names of channels; trying again")
+        await asyncio.sleep(CHANNELS_SECONDS)
+
+
+async def name_next_channel(queue: RunQueue, client: AsyncWebClient) -> bool:
+    async with queue.pool.connection() as conn:
+        cur = await conn.execute(
+            "select distinct c.channel from slack_conversations c "
+            "left join slack_channels n on n.channel = c.channel where c.channel not like 'D%' "
+            "and (n.looked_at is null or n.looked_at < now() - interval '1 day') limit 1"
+        )
+        row = await cur.fetchone()
+    if row is None:
+        return False
+    try:
+        name = (await client.conversations_info(channel=row["channel"]))["channel"].get("name")
+    except SlackApiError as error:
+        if error.response["error"] in PASSING_ERRORS:
+            raise
+        # Most likely the app lacks channels:read. The channel can be chosen without its name.
+        name = None
+    async with queue.pool.connection() as conn:
+        await conn.execute(
+            "insert into slack_channels (channel, name) values (%s, %s) on conflict (channel) "
+            "do update set name = excluded.name, looked_at = now()",
+            (row["channel"], name),
+        )
+    return True
 
 
 class Connecting:
@@ -968,7 +983,7 @@ class Delivery:
             try:
                 user = await with_address(self.client, person) if person else None
                 if user:
-                    details = f"{about_what(row)}\n\n{await self._details(row)}"
+                    details = f"{about_what(row)}\n\n{await details_of(self.queue.pool, row)}"
                     details += f"\n\nAfter {STRANGERS_HOURS} hours without an answer, I go on "
                     details += "without this."
                     for message in approval_messages({**row, "details": details}):
@@ -996,53 +1011,8 @@ class Delivery:
             # The question matters more than mentioning the person in it.
             log.warning("could not look up who to ask", exc_info=True)
             user = None
-        details = await self._details(action)
+        details = await details_of(self.queue.pool, action)
         return approval_messages({**action, "user_id": user and user["id"], "details": details})
-
-    async def _details(self, action: dict[str, Any]) -> str:
-        """What exactly the person approves, as nobody should approve what they cannot see."""
-        if action.get("preview"):
-            return action["preview"]["text"]
-        tool, args = action["tool"], dict(action["args"])
-        if tool in ("save_agent", "schedule_task") and not (args.get("cron") or args.get("at")):
-            args.pop("timezone", None)  # It only says how to read cron.
-        shown = lines(args)
-        agents = CustomAgents(self.queue.pool)
-        if tool in ("save_agent", "remove_agent"):
-            existing = await agents.named(str(args.get("name", "")))
-            saver = action["requested_by"]
-            if existing:
-                shown = what_changes(existing, tool, action["args"], saver)
-            return shown + (warning(action["args"], saver) if tool == "save_agent" else "")
-        if service := service_of(tool):
-            try:
-                maker = (await agents.of_run(action["agent"])).saved_by
-            except AgentRemoved:
-                return f"{shown}\n\nThis agent was removed in the meantime."
-            return (
-                f"{shown}\n\n{maker} wrote the instructions for this. If you approve, it can read "
-                f"{service} with your access whenever you use it, until its instructions or its "
-                "knowledge change."
-            )
-        if tool in CHANGES_KNOWLEDGE:
-            return f"{shown}\n\nLoom's record of changes keeps the text, also after it is removed."
-        async with self.queue.pool.connection() as conn:
-            if tool == "cancel_schedule":
-                cur = await conn.execute(
-                    f"select task as text from schedules where {IN_REACH} and id::text = %(id)s",
-                    {"run": action["run_id"], "id": str(args.get("schedule_id")).lower()},
-                )
-            elif tool == "forget":
-                if not action["channel"].startswith("D"):
-                    return f"{shown}\nI do not show the note here, as others would see it."
-                cur = await conn.execute(
-                    "select text from notes where owner = %s and id::text = %s",
-                    (action["requested_by"], str(args.get("note_id"))),
-                )
-            else:
-                return shown
-            row = await cur.fetchone()
-        return row["text"] if row else f"{shown}\nThere is no such entry."
 
     async def deliver_run(self) -> bool:
         run = await self._post_next(
@@ -1557,15 +1527,6 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def about_what(row: dict[str, Any]) -> str:
-    """What a question is about that comes without a conversation. Strangers wrote parts of it."""
-    if row["repository"]:
-        what = f"the pull request {row['repository']} #{row['number']}, {value(row['title'][:200])}"
-    else:
-        what = f"the email from {value(row['sender'][:200])}, {value(row['subject'][:200])}"
-    return f"{row['name'] or 'An agent'} asks this for {what}."
-
-
 def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:
     text = show_hidden(action["details"])
     parts = [text[i : i + BLOCK_CHARACTERS] for i in range(0, len(text), BLOCK_CHARACTERS)]
@@ -1650,16 +1611,6 @@ def suggestion_message(suggestions: list[Suggestion]) -> dict[str, Any]:
             became = " ".join(filter(None, (BECAME[one.status], one.result)))
             blocks.append(plain(show_hidden(became)))
     return {"text": text, "blocks": blocks}
-
-
-def question_for(tool: str) -> str:
-    if tool.startswith(CHANGE_PREFIX):
-        return "shall I make this change?"
-    if connection := connection_of(tool):
-        return f"may I use `{tool.removeprefix(connection)[2:]}` of {connection} with this?"
-    if service := service_of(tool):
-        return f"may I look this up in {service} with your access?"
-    return QUESTIONS.get(tool) or f"may I use `{tool}` with this?"
 
 
 def mrkdwn(text: str) -> dict[str, Any]:

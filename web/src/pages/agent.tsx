@@ -10,6 +10,7 @@ import {
 } from "lucide-react"
 
 import { Choose, Field, Form } from "@/components/form"
+import { Picks } from "@/components/picks"
 import { Changes, Nothing, PageHead, Problem, Said } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -23,11 +24,10 @@ import {
 } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useRouter } from "@/lib/router"
-import type { Agent, Pick } from "@/lib/types"
+import type { Agent } from "@/lib/types"
 import { cn, count } from "@/lib/utils"
 
 const pathOf = (one: Agent) => `/agents/${one.name}`
@@ -101,6 +101,7 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
       </PageHead>
       {data.trouble && <Problem>{data.trouble}</Problem>}
       {data.problem && <Problem>{data.problem}</Problem>}
+      {data.is_for_you && <RunsAsYou data={data} />}
       <TabsContent value={data.tab}>
         {data.tab === "versions" ? (
           <Versions data={data} />
@@ -117,6 +118,9 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
                 data.days,
                 data.time,
                 data.timezone,
+                data.repositories,
+                data.saved_runs_as,
+                data.channel,
               ])}
               data={data}
             />
@@ -125,6 +129,31 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
         )}
       </TabsContent>
     </Tabs>
+  )
+}
+
+/** For the person whom somebody else set it to run as. */
+function RunsAsYou({ data }: { data: Agent }) {
+  const { busy } = useRouter()
+  const waits = data.waits_for_you
+  return (
+    <Card className="flex-row flex-wrap items-center gap-x-6 gap-y-3 px-6 py-4">
+      <p className="min-w-0 flex-1 basis-64 text-sm">
+        {waits
+          ? "Someone wants this agent to run by itself as you, with your access. It does not until you agree."
+          : "This agent runs by itself as you, with your access."}
+      </p>
+      <Form action={pathOf(data)} hidden={{ version: data.version }} className="flex gap-2">
+        {waits && (
+          <Button name="do" value="agree" size="sm" disabled={busy}>
+            See what it does
+          </Button>
+        )}
+        <Button name="do" value="disagree" variant="outline" size="sm" disabled={busy}>
+          {waits ? "No" : "Stop that"}
+        </Button>
+      </Form>
+    </Card>
   )
 }
 
@@ -177,39 +206,7 @@ function Setup({ data }: { data: Agent }) {
           <Picks name="skills" picks={data.skills} may={may} />
         </Card>
       )}
-      {data.can_schedule && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Runs by itself</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-3">
-            <Field label="Days">
-              {(id) => (
-                <Choose
-                  id={id}
-                  name="days"
-                  className="w-full"
-                  value={data.days}
-                  options={data.all_days}
-                />
-              )}
-            </Field>
-            <Field label="At">
-              {(id) => <Input id={id} name="time" type="time" defaultValue={data.time} />}
-            </Field>
-            <Field label="Timezone">
-              {(id) => (
-                <Input id={id} name="timezone" defaultValue={data.timezone} autoComplete="off" />
-              )}
-            </Field>
-          </CardContent>
-        </Card>
-      )}
-      {may && !data.can_schedule && !data.reads_strangers && (
-        <p className="text-sm text-muted-foreground">
-          To have it run by itself, ask loop in the Slack channel where its answers should go.
-        </p>
-      )}
+      {data.can_schedule && <Starts data={data} />}
     </>
   )
   if (!may) return <div className="grid min-w-0 gap-3 md:gap-4">{parts}</div>
@@ -228,39 +225,104 @@ function Setup({ data }: { data: Agent }) {
   )
 }
 
-function Picks({ name, picks, may }: { name: string; picks: Pick[]; may: boolean }) {
+/** What starts it, besides a question, and where its answers then go. */
+function Starts({ data }: { data: Agent }) {
+  const [days, setDays] = React.useState(data.days)
+  const isTimed = days !== "" && days !== "watch" && days !== "as-it-is"
   return (
-    <CardContent className="px-0">
-      <ul className="divide-y border-t">
-        {picks.map((one) => (
-          <PickRow key={one.name} name={name} one={one} may={may} />
-        ))}
-      </ul>
-    </CardContent>
-  )
-}
-
-function PickRow({ name, one, may }: { name: string; one: Pick; may: boolean }) {
-  const id = React.useId()
-  return (
-    <li className="relative flex items-center gap-4 px-6 py-3 text-sm">
-      <div className="min-w-0 flex-1 break-words">
-        <label
-          htmlFor={may ? id : undefined}
-          className={may ? "font-medium after:absolute after:inset-0" : "font-medium"}
-        >
-          {one.title}
-        </label>
-        {one.about && <div className="text-muted-foreground">{one.about}</div>}
-        {one.rule && <div className="text-xs text-muted-foreground sm:hidden">{one.rule}</div>}
-      </div>
-      {one.rule && (
-        <Badge variant="outline" className="font-normal text-muted-foreground max-sm:hidden">
-          {one.rule}
-        </Badge>
-      )}
-      {may && <Switch id={id} name={name} value={one.name} defaultChecked={one.is_on} />}
-    </li>
+    <Card>
+      <CardHeader>
+        <CardTitle>Runs by itself</CardTitle>
+        <CardDescription>
+          {days === "watch"
+            ? "It summarises each new pull request in these repositories."
+            : "Everyone can also ask it at any time."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4 sm:grid-cols-3">
+        <Field label="When">
+          {(id) => (
+            <Choose
+              id={id}
+              name="days"
+              className="w-full"
+              value={data.days}
+              onChange={setDays}
+              options={data.all_days}
+            />
+          )}
+        </Field>
+        {isTimed && (
+          <>
+            <Field label="At">
+              {(id) => <Input id={id} name="time" type="time" required defaultValue={data.time} />}
+            </Field>
+            <Field label="Timezone">
+              {(id) => (
+                <Input id={id} name="timezone" defaultValue={data.timezone} autoComplete="off" />
+              )}
+            </Field>
+          </>
+        )}
+        {days === "watch" && (
+          <Field
+            label="Repositories"
+            hint="One on each line, as owner/name. It reads them with the GitHub access of whoever it runs as."
+            className="sm:col-span-2"
+          >
+            {(id) => (
+              <Textarea
+                id={id}
+                name="repositories"
+                required
+                defaultValue={data.repositories}
+                placeholder="acme/shop"
+              />
+            )}
+          </Field>
+        )}
+        {days !== "" && (
+          <div className="grid gap-4 sm:col-span-3 sm:grid-cols-2">
+            <Field
+              label="Answers go to"
+              hint={
+                data.places.length
+                  ? "These are the places in Slack where you wrote to loop."
+                  : "Write to loop in Slack once, so that it knows where answers can go."
+              }
+            >
+              {(id) =>
+                data.places.length ? (
+                  <Choose
+                    id={id}
+                    name="channel"
+                    className="w-full"
+                    value={data.channel || data.places[0].value}
+                    options={data.places}
+                  />
+                ) : (
+                  <Input id={id} disabled placeholder="No place yet" />
+                )
+              }
+            </Field>
+            <Field
+              label="Runs as"
+              hint="It uses this person's access. Anyone but you has to agree first."
+            >
+              {(id) => (
+                <Input
+                  id={id}
+                  name="runs_as"
+                  type="email"
+                  defaultValue={data.saved_runs_as}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -319,6 +381,60 @@ function Aside({ data }: { data: Agent }) {
           )}
         </CardContent>
       </Card>
+      {data.can_change && (
+        <Card className="gap-4">
+          <CardHeader>
+            <CardTitle>{data.is_built_in ? "Name" : "Name and owner"}</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <Form
+              action={pathOf(data)}
+              hidden={change(data, "rename")}
+              done="Renamed"
+              className="flex items-end gap-2"
+            >
+              <Field label="Name" className="flex-1">
+                {(id) => (
+                  <Input
+                    id={id}
+                    name="name"
+                    required
+                    maxLength={30}
+                    defaultValue={data.name}
+                    autoComplete="off"
+                  />
+                )}
+              </Field>
+              <Button variant="outline" disabled={busy}>
+                Rename
+              </Button>
+            </Form>
+            {!data.is_built_in && (
+              <Form
+                action={pathOf(data)}
+                hidden={change(data, "owner")}
+                className="flex items-end gap-2"
+              >
+                <Field label="Owner" className="flex-1">
+                  {(id) => (
+                    <Input
+                      id={id}
+                      name="owner"
+                      type="email"
+                      required
+                      defaultValue={data.owner}
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+                <Button variant="outline" disabled={busy}>
+                  Hand over
+                </Button>
+              </Form>
+            )}
+          </CardContent>
+        </Card>
+      )}
       {data.can_change && !data.is_from_settings && (
         <Form action={pathOf(data)} hidden={change(data, "remove")}>
           <Button

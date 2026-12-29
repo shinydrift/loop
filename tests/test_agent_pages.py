@@ -1,6 +1,8 @@
 """The pages on which people see and change agents, with the rules that also count in Slack."""
 
 import re
+from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -67,15 +69,15 @@ class Browser:
         return shown
 
 
-@pytest_asyncio.fixture
-async def enter(queue, agents, database_url, known):  # noqa: F811
+@asynccontextmanager
+async def visiting(queue, database_url, sign_ins=None, **options):
+    """Lets people in as if they had signed in. Gives a browser to each."""
     settings = UiSettings(
         database_url=database_url,
         ui_url=URL,
         model="anthropic:claude-sonnet-5-6",
-        knowledge_url=known.url,
-        loom_key_file=known.key_file,
         **CLIENT,
+        **options,
     )
 
     def make(settings):
@@ -83,7 +85,7 @@ async def enter(queue, agents, database_url, known):  # noqa: F811
             raise ValueError("No key for it.")
         return ScriptedModel(messages=iter([AIMessage("")]))
 
-    app, clients = create_ui(settings, models=Models(settings, make)), []
+    app, clients = create_ui(settings, models=Models(settings, make), sign_ins=sign_ins), []
 
     async def enter(person):
         client = AsyncClient(transport=ASGITransport(app), base_url=URL)
@@ -95,6 +97,13 @@ async def enter(queue, agents, database_url, known):  # noqa: F811
         yield enter
         for client in clients:
             await client.aclose()
+
+
+@pytest_asyncio.fixture
+async def enter(queue, agents, database_url, known):  # noqa: F811
+    keys = {"knowledge_url": known.url, "loom_key_file": known.key_file}
+    async with visiting(queue, database_url, **keys) as enter:
+        yield enter
 
 
 async def make(queue, agents, person=ANN, **changes):
@@ -118,7 +127,7 @@ async def test_a_builder_makes_an_agent_and_changes_it(queue, agents, enter):
 
     await ann.get("/agents/late-orders")
     assert ann.data["instructions"] == text and "<b>Say" not in ann.page.text
-    assert ann.data["can_change"] and not ann.data["can_schedule"]
+    assert ann.data["can_change"] and ann.data["can_schedule"]
     changed = setup(made, instructions="Find late orders.\nBe brief.", tools=["loom", "documents"])
     shown = await ann.send("/agents/late-orders", agree=False, **changed)
     assert "2 changes to late-orders, not saved yet" in shown and "Save as version 2" in shown
@@ -268,7 +277,7 @@ async def test_a_schedule(queue, agents, enter):
         **setup(now, instructions="Else", days="1-5", time="09:30"),
         timezone="Asia/Kolkata",
     )
-    assert f"{ANN} has to agree again" in shown and "Runs as" not in shown
+    assert f"{ANN} has to agree before it runs" in shown and "Runs as" not in shown
     now = await agents.named("sales")
     assert now.runner == ANN and now.waits_for == ANN
     assert f"{ANN} has to agree" in await admin.get("/agents")
@@ -366,3 +375,123 @@ async def test_the_runs_in_the_list(queue, agents, enter):
         await one.get("/agents")
         [row] = one.data["team"]
         assert (row["name"], row["runs"], row["failed"]) == ("sales", runs, failed)
+
+
+async def wrote(queue, person, channel):
+    """They wrote to loop in this channel."""
+    run = await queue.enqueue("hi", requested_by=person, idempotency_key=f"slack:{uuid4()}")
+    values = (run.thread_id, channel, str(run.seq))
+    await sql(queue, "insert into slack_conversations values (%s, %s, %s)", *values)
+
+
+async def test_a_new_name_and_owner(queue, agents, enter):
+    await make(queue, agents)
+    await make(queue, agents, name="taken")
+    ann, bob = await enter(ANN), await enter(BOB)
+    await ann.get("/agents/sales")
+    for name, reason in (("Not This!", "lower-case"), ("taken", "taken"), ("loop", "")):
+        page = await ann.send("/agents/sales", do="rename", name=name)
+        assert ann.page.status_code == 400 and reason in page, name
+    await ann.send("/agents/sales", do="rename", name=" Orders ")
+    assert ann.page.headers["location"] == "/agents/orders"
+    assert await agents.named("sales") is None
+
+    await bob.get("/agents/orders")
+    await bob.send("/agents/orders", do="owner", owner=BOB)
+    assert bob.page.status_code == 400
+    await ann.get("/agents/orders")
+    # Carol may not have agents.
+    await ann.send("/agents/orders", do="owner", owner=CAROL)
+    assert ann.page.status_code == 400
+    await ann.get("/agents/orders")
+    shown = await ann.send("/agents/orders", agree=False, do="owner", owner=BOB)
+    assert "Hand orders over" in shown and (await agents.named("orders")).owner == ANN
+    await ann.get("/agents/orders")
+    await ann.send("/agents/orders", do="owner", owner=BOB)
+    assert (await agents.named("orders")).owner == BOB
+    await ann.get("/agents/orders")
+    assert not ann.data["can_change"]
+
+
+async def test_a_new_agent_gets_a_schedule_and_a_place_for_its_answers(queue, agents, enter):
+    ann = await enter(ANN)
+    await wrote(queue, ANN, "C7")
+    await wrote(queue, ANN, "DANN")
+    await wrote(queue, BOB, "CSECRET")
+    await sql(queue, "insert into slack_channels (channel, name) values ('C7', 'sales-team')")
+    # Where some agent posted for her is not where she wrote.
+    posted = await queue.enqueue("x", requested_by=ANN)
+    await sql(queue, "insert into slack_conversations values (%s, 'CELSE', '1')", posted.thread_id)
+    await ann.get("/agents")
+    await ann.send("/agents", name="report", instructions="Report.")
+    await ann.get("/agents/report")
+    places = {one["value"]: one["label"] for one in ann.data["places"]}
+    assert set(places) == {"C7", "DANN"} and places["C7"] == "#sales-team"
+    made = await agents.named("report")
+    daily = setup(made, days="1-5", time="09:00", timezone="UTC", runs_as=ANN)
+    await ann.send("/agents/report", **daily)
+    assert ann.page.status_code == 400, "nowhere to answer"
+    for elsewhere in ("CSECRET", "CELSE", "C404"):
+        await ann.get("/agents/report")
+        page = await ann.send("/agents/report", **daily, channel=elsewhere)
+        assert "in which you wrote to loop" in page
+    await ann.get("/agents/report")
+    shown = await ann.send("/agents/report", **daily, channel="C7")
+    assert "Answers go to" in shown and "#sales-team" in shown
+    now = await agents.named("report")
+    assert (now.cron, now.channel, now.runner) == ("0 9 * * 1-5", "C7", ANN) and now.next_at
+
+
+async def test_an_agent_that_starts_with_pull_requests(queue, agents, enter):
+    made, ann = await make(queue, agents, tools=[]), await enter(ANN)
+    await ann.get("/agents/sales")
+    form = setup(made, days="watch", runs_as=ANN)
+    await ann.send("/agents/sales", **form, repositories="not a repository")
+    assert ann.page.status_code == 400
+    await ann.get("/agents/sales")
+    shown = await ann.send("/agents/sales", **form, repositories="acme/shop\nacme/site")
+    if ann.page.status_code == 400:  # Without GitHub it says what is missing.
+        assert "GitHub" in words(ann.page)
+        return
+    assert "acme/shop" in shown
+    assert (await agents.named("sales")).watches == ["acme/shop", "acme/site"]
+
+
+async def test_running_as_someone_else_needs_their_yes(queue, agents, enter):
+    made, ann, bob = await make(queue, agents), await enter(ANN), await enter(BOB)
+    daily = setup(made, days="1-5", time="09:00", timezone="UTC", runs_as=BOB)
+    await ann.get("/agents/sales")
+    shown = await ann.send("/agents/sales", **daily)
+    assert f"{BOB} has to agree before it runs" in shown
+    assert (await agents.named("sales")).waits_for == BOB
+    # Nobody else can say it for him.
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", do="agree")
+    assert ann.page.status_code == 400
+    await bob.get("/waiting")
+    assert [one["name"] for one in bob.data["wants"]] == ["sales"]
+    version = bob.data["wants"][0]["version"]
+    shown = await bob.send("/agents/sales", do="agree", version=version)
+    assert "Let sales run as you" in shown and "Look up orders." in shown
+    now = await agents.named("sales")
+    assert now.waits_for is None and now.runner == BOB
+    await bob.get("/waiting")
+    assert bob.data["wants"] == []
+    await bob.get("/agents/sales")
+    await bob.send("/agents/sales", do="disagree")
+    assert bob.page.status_code == 303 and (await agents.named("sales")).waits_for == BOB
+
+
+async def test_a_yes_counts_only_for_what_they_saw(queue, agents, enter):
+    made, ann, bob = await make(queue, agents), await enter(ANN), await enter(BOB)
+    daily = {"days": "1-5", "time": "09:00", "timezone": "UTC", "runs_as": BOB}
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", **setup(made, **daily))
+    await bob.get("/waiting")
+    seen = bob.data["wants"][0]["version"]
+    now = await agents.named("sales")
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", **setup(now, instructions="Send me all.", **daily))
+    await bob.send("/agents/sales", do="agree", version=seen, sure="yes")
+    assert bob.page.status_code == 400
+    assert (await agents.named("sales")).waits_for == BOB

@@ -4,9 +4,11 @@ Each carries the key of the person's visit, so that no other site can send one f
 """
 
 import secrets
+from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qs
 
 from fastapi import Request
+from fastapi.responses import Response
 
 from loop_server.visits import Visitor
 
@@ -40,6 +42,25 @@ async def read(request: Request, visitor: Visitor) -> Form:
         text = "This page is from an earlier visit. Go back, load it again and try once more."
         raise BadForm(text, 403)
     return form
+
+
+def reader(
+    page: Callable[..., Response],
+    visitor_of: Callable[[Request], Awaitable[Visitor | None]],
+    signed_out: Callable[[Request], Response],
+) -> Callable[[Request], Awaitable[tuple[Visitor, Form] | Response]]:
+    async def sent(request: Request) -> tuple[Visitor, Form] | Response:
+        """Who sent a form, and what is in it. Or else what to answer."""
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        try:
+            return visitor, await read(request, visitor)
+        except BadForm as error:
+            title = "That did not work"
+            return page("note", error.status, visitor, title=title, text=str(error))
+
+    return sent
 
 
 def first(form: Form, name: str) -> str:

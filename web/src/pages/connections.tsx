@@ -1,0 +1,293 @@
+import * as React from "react"
+import { PlugIcon, PlusIcon, Trash2Icon } from "lucide-react"
+
+import { Choose, Field, Form } from "@/components/form"
+import { ListCard, Nothing, PageHead, Problem, Said } from "@/components/parts"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { useRouter } from "@/lib/router"
+import type { Connection, ConnectionRow } from "@/lib/types"
+import { count } from "@/lib/utils"
+
+export function ConnectionsPage({
+  data,
+  isAdmin,
+}: {
+  data: { connections: ConnectionRow[] }
+  isAdmin: boolean
+}) {
+  return (
+    <>
+      <PageHead title="Connections" actions={isAdmin && <NewConnection />}>
+        Other systems that agents can work with, such as Linear or Notion. Each person signs in with
+        their own account, under{" "}
+        <a href="/you" className="font-medium text-foreground underline underline-offset-4">
+          Accounts and notes
+        </a>
+        .
+      </PageHead>
+      <Card className="gap-0 overflow-hidden py-0">
+        {data.connections.length ? (
+          <ul className="divide-y">
+            {data.connections.map((one) => (
+              <li key={one.name} className="relative flex items-start gap-3 px-6 py-4">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted max-sm:hidden">
+                  <PlugIcon className="size-4" />
+                </div>
+                <div className="min-w-0 flex-1 text-sm">
+                  <a
+                    href={`/connections/${one.name}`}
+                    className="font-medium underline-offset-4 after:absolute after:inset-0 hover:underline"
+                  >
+                    {one.name}
+                  </a>
+                  <p className="break-all text-muted-foreground">{one.url}</p>
+                  <p className="mt-1 text-xs break-words text-muted-foreground">
+                    {one.agents.length ? `Used by ${one.agents.join(", ")}` : "No agent has it yet"}
+                  </p>
+                  {one.changed.length > 0 && (
+                    <p className="mt-1 text-xs text-destructive">
+                      The service changed {count(one.changed.length, "tool")}, so they are off
+                    </p>
+                  )}
+                </div>
+                <Badge variant={one.on ? "success" : "secondary"}>
+                  {one.on ? `${count(one.on, "tool")} on` : "All tools off"}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <Nothing icon={PlugIcon} title="Nothing is connected yet">
+            {isAdmin
+              ? "Any system with an MCP server can be connected."
+              : "Admins connect other systems."}
+          </Nothing>
+        )}
+      </Card>
+    </>
+  )
+}
+
+function NewConnection() {
+  const { busy } = useRouter()
+  const [open, setOpen] = React.useState(false)
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button className="max-md:w-full">
+          <PlusIcon />
+          New connection
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>New connection</DialogTitle>
+          <DialogDescription>
+            All its tools are off at first. You choose which ones agents may use.
+          </DialogDescription>
+        </DialogHeader>
+        <Form action="/connections" className="grid gap-5">
+          <Field label="Name" hint="Lower-case letters and digits.">
+            {(id) => (
+              <Input
+                id={id}
+                name="name"
+                required
+                maxLength={20}
+                placeholder="linear"
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <Field label="Address of its MCP server" hint="The service's documentation has it.">
+            {(id) => (
+              <Input
+                id={id}
+                name="url"
+                required
+                maxLength={500}
+                placeholder="https://mcp.linear.app/mcp"
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <Field
+            label="Site that its links lead to, if any"
+            hint="Links to other sites are taken out of answers."
+          >
+            {(id) => <Input id={id} name="links_to" placeholder="linear.app" autoComplete="off" />}
+          </Field>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button disabled={busy}>Go on</Button>
+          </DialogFooter>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function ConnectionPage({ data, isAdmin }: { data: Connection; isAdmin: boolean }) {
+  const { busy } = useRouter()
+  const path = `/connections/${data.name}`
+  const tools = (
+    <ListCard
+      title="Tools"
+      about={
+        isAdmin
+          ? "“Asks each time” is right for tools that change something. Before you save, you see what agents are told about each tool."
+          : "Those that an admin switched on."
+      }
+    >
+      {data.tools.length ? (
+        <ul className="divide-y">
+          {data.tools.map((one) => (
+            <li
+              key={one.name}
+              className="flex flex-wrap items-start gap-x-4 gap-y-2 px-6 py-3 text-sm"
+            >
+              <div className="min-w-0 flex-1 basis-64 break-words">
+                <span className="font-medium break-all">{one.name}</span>
+                <Said className="line-clamp-3 text-muted-foreground">{one.about}</Said>
+                <p className="text-xs text-muted-foreground">
+                  {[
+                    one.only_reads && "The service says that it only reads",
+                    one.set_by && `Set by ${one.set_by}`,
+                  ]
+                    .filter(Boolean)
+                    .join(". ")}
+                </p>
+                {one.has_changed && (
+                  <p className="text-xs text-destructive">
+                    The service changed this tool, so it is off until an admin looks at it again.
+                  </p>
+                )}
+                {!one.is_there && (
+                  <p className="text-xs text-destructive">The service no longer has this tool.</p>
+                )}
+              </div>
+              {isAdmin ? (
+                <Choose
+                  name={`mode:${one.name}`}
+                  aria-label={`How agents may use ${one.name}`}
+                  className="w-60 max-sm:w-full"
+                  value={one.mode}
+                  options={data.modes}
+                />
+              ) : (
+                <Badge variant="outline" className="font-normal">
+                  {data.modes.find((mode) => mode.value === one.mode)?.label}
+                </Badge>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Nothing icon={PlugIcon} title="No tools are on" />
+      )}
+    </ListCard>
+  )
+  return (
+    <>
+      <PageHead
+        title={data.name}
+        above={{ title: "Connections", path: "/connections" }}
+        actions={
+          isAdmin && (
+            <Form action={path} hidden={{ do: "remove" }}>
+              <Button variant="outline" size="sm" disabled={busy}>
+                <Trash2Icon />
+                Remove
+              </Button>
+            </Form>
+          )
+        }
+      >
+        <span className="break-all">{data.url}</span>. Added by {data.added_by}.{" "}
+        {data.agents.length ? `Used by ${data.agents.join(", ")}.` : "No agent has it yet."}
+      </PageHead>
+      {data.problem && <Problem>The tools that are off cannot be shown. {data.problem}</Problem>}
+      <div className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        {isAdmin && data.tools.length > 0 ? (
+          <Form
+            key={JSON.stringify(data.tools.map((one) => one.mode))}
+            action={path}
+            hidden={{ do: "tools" }}
+            className="grid min-w-0 gap-3 md:gap-4"
+          >
+            {tools}
+            <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
+              <span className="text-sm text-muted-foreground">Nothing is saved yet.</span>
+              <Button disabled={busy}>Look at the changes</Button>
+            </div>
+          </Form>
+        ) : (
+          tools
+        )}
+        <div className="grid min-w-0 gap-3 md:gap-4">
+          <Card className="gap-4">
+            <CardHeader>
+              <CardTitle>Your account there</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-3 text-sm">
+              {data.mine ? (
+                <>
+                  <p>
+                    {data.mine.connected_at
+                      ? `Connected: ${data.mine.connected_at}`
+                      : "Not connected yet."}
+                  </p>
+                  <Button asChild variant="outline">
+                    <a href="/you">
+                      {data.mine.connected_at ? "Change it" : "Connect your account"}
+                    </a>
+                  </Button>
+                </>
+              ) : (
+                <p className="text-muted-foreground">This system needs no sign-in.</p>
+              )}
+            </CardContent>
+          </Card>
+          {isAdmin && data.how === "account" && (
+            <Card className="gap-4">
+              <CardHeader>
+                <CardTitle>App set up by hand</CardTitle>
+                <CardDescription>
+                  Only if the service does not let loop introduce itself. Give the app there this
+                  return address: <span className="font-mono break-all">{data.redirect}</span>
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Form action={path} hidden={{ do: "app" }} done="Saved" className="grid gap-4">
+                  <Field label="Client ID">
+                    {(id) => <Input id={id} name="id" required autoComplete="off" />}
+                  </Field>
+                  <Field label="Client secret, if there is one">
+                    {(id) => <Input id={id} name="secret" type="password" autoComplete="off" />}
+                  </Field>
+                  <Button variant="outline" disabled={busy}>
+                    Save it
+                  </Button>
+                </Form>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </div>
+    </>
+  )
+}

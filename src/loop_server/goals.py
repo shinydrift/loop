@@ -10,6 +10,7 @@ admins, as it can tell what other people asked. A missed goal shows on the healt
 what loop goes by when it looks for changes to suggest. See dreams.py.
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -56,8 +57,14 @@ MEASURES = {
         "Percent of drafts sent with little or no editing, at least (only for email)",
         "At least {}% of drafts are sent with little or no editing",
     ),
+    "by": (
+        "Time of day by which its answer is there, such as 09:15 (only on a schedule)",
+        "Its answer is there by {}",
+    ),
 }
-AT_MOST = ("failed", "time", "cost")
+AT_MOST = ("failed", "time", "cost", "by")
+# In place of the minutes, for a day on which there was no answer.
+NEVER = 100_000
 SHOWN = {"time": "{} s", "cost": "${}", "runs": "{}"}
 
 
@@ -99,7 +106,8 @@ class Standing:
     def title(self) -> str:
         if self.goal.measure == READ:
             return self.goal.text
-        return MEASURES[self.goal.measure][1].format(plain(self.goal.target))
+        target = self.target if self.goal.measure == "by" else plain(self.goal.target)
+        return MEASURES[self.goal.measure][1].format(target)
 
     @property
     def target(self) -> str:
@@ -125,6 +133,7 @@ class Subject:
     id: UUID | None
     name: str
     is_email: bool = False
+    has_schedule: bool = False
 
 
 class Goals:
@@ -141,7 +150,9 @@ class Goals:
             is_theirs = agent.owner == person and not agent.is_from_settings
             is_theirs = is_theirs and (agent.built_in == EMAIL or role != "member")
             if agent.is_shown_to(person) and (role == "admin" or is_theirs):
-                found.append(Subject(agent.id, agent.name, agent.built_in == EMAIL))
+                found.append(
+                    Subject(agent.id, agent.name, agent.built_in == EMAIL, bool(agent.cron))
+                )
         return found
 
     async def add(self, person: str, name: str, measure: str, target: str, text: str = "") -> None:
@@ -153,10 +164,13 @@ class Goals:
             raise Refused("Choose what to count.")
         if measure == "drafts" and not subject.is_email:
             raise Refused("Only agents for email write drafts.")
+        if measure == "by" and not subject.has_schedule:
+            raise Refused("Only an agent that runs on a schedule has a time to answer by.")
         text = one_line(text) if measure == READ else ""
         if measure == READ and not 1 <= len(text) <= MAX_TEXT:
             raise Refused(f"Say in 1 to {MAX_TEXT} characters what should be true of each answer.")
-        number = _number(target, is_share=measure in ("failed", "drafts", READ))
+        is_share = measure in ("failed", "drafts", READ)
+        number = _minutes(target) if measure == "by" else _number(target, is_share)
         async with self.pool.connection() as conn, conn.transaction():
             # One at a time, for the count.
             await conn.execute("select pg_advisory_xact_lock(hashtextextended('goals', 0))")
@@ -219,7 +233,12 @@ class Goals:
         cur = await conn.execute(
             f"""
             with shown as materialized (
-                select r.id, r.status, v.agent_id
+                select r.id, r.status, v.agent_id, r.post_to, r.finished_at,
+                       -- Counted from the day it began, for one that ends after midnight.
+                       extract(epoch from
+                           coalesce(r.delivered_at, r.finished_at) at time zone v.timezone
+                           - date_trunc('day', r.created_at at time zone v.timezone)) / 60
+                           as minutes
                 from runs r left join custom_agent_versions v on r.agent = '{PREFIX}' || v.id
                 where r.created_at > now() - make_interval(days => {DAYS}) and r.purpose is null
                   and (r.agent = 'assistant' and %(itself)s or v.agent_id = any(%(agents)s))
@@ -232,6 +251,12 @@ class Goals:
                    count(*) filter (where s.status = 'failed') as failed,
                    percentile_cont(0.5) within group (order by w.seconds)::float as time,
                    coalesce(sum(p.cost), 0)::float as cost,
+                   count(*) filter (where s.post_to is not null
+                                      and s.finished_at is not null) as booked,
+                   count(*) filter (where s.post_to is not null and s.finished_at is not null
+                                      and s.status <> 'succeeded') as missing,
+                   max(s.minutes) filter (where s.post_to is not null
+                                            and s.status = 'succeeded')::float as latest,
                    count(m.sent_match) as sent,
                    count(*) filter (where m.sent_match >= %(little)s) as kept
             from shown s left join worked w on w.run_id = s.id left join spent p on p.run_id = s.id
@@ -419,6 +444,14 @@ def _count(measure: str, row: dict) -> tuple[float | None, str]:
         over = row["done"] + row["failed"]
         note = f"{row['failed']} of {over} run{'s' * (over != 1)} failed in {DAYS} days"
         return (row["failed"] / over * 100 if over else None), note
+    if measure == "by":
+        booked, missing = row["booked"], row["missing"]
+        if not booked:
+            return None, "No answer was due in the last 7 days"
+        note = f"{booked} answer{'s' * (booked != 1)} in {DAYS} days, and this was the latest"
+        if missing:
+            return NEVER, f"{missing} of {booked} answers never came"
+        return row["latest"], note
     if measure == "drafts":
         if not row["sent"]:
             return None, "No draft was sent in the last 7 days"
@@ -453,6 +486,13 @@ def _number(text: str, is_share: bool) -> Decimal:
     return round(number, 2)
 
 
+def _minutes(text: str) -> Decimal:
+    found = re.fullmatch(r"([01]?\d|2[0-3])[:.]([0-5]\d)", text.strip())
+    if not found:
+        raise Refused("Give the target as a time of day, such as 09:15.")
+    return Decimal(int(found[1]) * 60 + int(found[2]))
+
+
 def plain(number: Decimal | float) -> str:
     """Without zeros at the end."""
     text = f"{number:,.2f}"
@@ -462,6 +502,12 @@ def plain(number: Decimal | float) -> str:
 def _shown(measure: str, number: Decimal | float) -> str:
     if measure == "cost":
         return f"${number:,.2f}"
+    if measure == "by":
+        days, minutes = divmod(int(number), 1_440)
+        if number == NEVER:
+            return "No answer"
+        later = {0: "", 1: " the next day"}.get(days, f", {days} days later")
+        return f"{minutes // 60:02}:{minutes % 60:02}{later}"
     return SHOWN.get(measure, "{}%").format(plain(round(number, 1)))
 
 

@@ -11,8 +11,8 @@ from test_worker import finish, serving
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.config import Settings
 from loop_server.custom import CustomAgents, Refused
+from loop_server.manage import what_changes
 from loop_server.skills import BadSkill, Skills
-from loop_server.slack import what_changes
 from loop_server.worker import Worker
 
 ALICE = "alice@acme.test"

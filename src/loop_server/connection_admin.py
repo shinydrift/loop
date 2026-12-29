@@ -25,7 +25,7 @@ from loop_server.connections import (
     kept,
     of_connection,
 )
-from loop_server.custom import TOOLS, CustomAgents, Refused
+from loop_server.custom import TOOLS, By, CustomAgents, Refused
 from loop_server.db import RunQueue, clean, note_outside_text
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.oauth import Failed
@@ -71,18 +71,18 @@ class ConnectionAdmin:
         self.connections = connections
         self.agents = agents
 
-    async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
+    async def refusal(self, by: By, tool_name: str, args: dict[str, Any]) -> str | None:
         try:
-            await self._check(run_id, tool_name, args)
+            await self._check(by, tool_name, args)
         except Refused as error:
             return str(error)
         return None
 
     async def _check(
-        self, run_id: UUID, tool_name: str, args: dict[str, Any]
+        self, by: By, tool_name: str, args: dict[str, Any]
     ) -> tuple[str, Connection | None]:
         """Who asks, if they may, and for which connection."""
-        person = await self.agents.person_of(run_id)
+        person = await self.agents.person_of(by)
         if await self.agents.roles.of(person) != "admin":
             raise Refused(await self.agents.who_can("Only an admin can change connections."))
         name = str(args.get("name", ""))
@@ -107,9 +107,9 @@ class ConnectionAdmin:
             raise Refused('links_to has to be the name of one site, such as "linear.app".')
         return person, None
 
-    async def preview(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
-            person, connection = await self._check(run_id, tool_name, args)
+            person, connection = await self._check(by, tool_name, args)
             if tool_name == "add_connection":
                 return {"text": _about_adding(args)}
             if tool_name == "remove_connection":
@@ -136,7 +136,7 @@ class ConnectionAdmin:
         before = {one.name: one for one in await self.connections.approved(connection)}
         offered = {}
         if any(wanted.values()):
-            offered = await self._offered(connection, person)
+            offered = await self.offered(connection, person)
         shown, tools = [f"{connection.name}, {connection.url}"], {}
         for name, mode in wanted.items():
             if mode is None:
@@ -152,7 +152,7 @@ class ConnectionAdmin:
             tools[name] = {"tool": kept(offered[name]), "mode": mode}
         return "\n\n".join(shown), tools
 
-    async def _offered(self, connection: Connection, person: str) -> dict[str, Tool]:
+    async def offered(self, connection: Connection, person: str) -> dict[str, Tool]:
         try:
             return await self.connections.offered(connection, person)
         except (NotConnected, Unreachable) as error:
@@ -168,7 +168,12 @@ class ConnectionAdmin:
 
     async def make(self, run_id: UUID, call_id: str, tool_name: str, args: dict[str, Any]) -> str:
         """Make a change that was approved. The guard calls this once at most."""
-        person, connection = await self._check(run_id, tool_name, args)
+        shown = await RunQueue(self.connections.pool).preview_of(run_id, call_id)
+        return await self.change(run_id, tool_name, args, shown)
+
+    async def change(self, by: By, tool_name: str, args: dict[str, Any], shown: Any) -> str:
+        """shown: what preview() told when the person said yes."""
+        person, connection = await self._check(by, tool_name, args)
         if tool_name == "add_connection":
             try:
                 made = await self.connections.add(
@@ -177,7 +182,6 @@ class ConnectionAdmin:
             except Failed as error:
                 raise Refused(str(error)) from None
             return _what_next(made)
-        shown = await RunQueue(self.connections.pool).preview_of(run_id, call_id)
         if shown["id"] != str(connection.id):
             raise Refused("It was changed since they were asked. Look at it again.")
         if tool_name == "remove_connection":
@@ -204,7 +208,7 @@ class ConnectionAdmin:
             await note_outside_text(conn, run_id)
         if person and await self.agents.roles.of(person) == "admin":
             try:
-                offered = await self._offered(connection, person)
+                offered = await self.offered(connection, person)
             except Refused as error:
                 return "\n".join([*shown, f"The tools that are off are not known: {error}"])
             off = [one for name, one in offered.items() if name not in {t.name for t in on}]

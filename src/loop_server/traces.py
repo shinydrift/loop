@@ -2,8 +2,7 @@
 
 Everything comes from the record that the server keeps anyway: runs, their events and the actions
 that waited for a yes. An admin can see all of it, and everyone else what was done for them. Work
-that loop does for itself, such as on notes, is left out for both, as it goes through what is
-written there already.
+that loop does for itself, such as on notes, has a list of its own.
 """
 
 import ast
@@ -18,7 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.asking import SENDER
 from loop_server.guard import connection_of
-from loop_server.memory import UPKEEP
+from loop_server.memory import DREAMER, GOAL_CHECKER, LEARNER, TEAM_DREAMER, TIDIER, UPKEEP
 from loop_server.services import service_of
 from loop_server.slack_threads import HEADING
 from loop_server.visits import Visitor
@@ -28,7 +27,7 @@ PAGE = 50
 # Of one conversation. The newest count.
 MAX_TURNS = 30
 SECONDS = 20
-SHOWS = ("all", "failed", "waiting", "mine")
+SHOWS = ("all", "failed", "waiting", "mine", "background")
 ITSELF = "loop"
 SCHEDULED = "Scheduled task, booked earlier in this conversation:\n"
 
@@ -40,16 +39,22 @@ LET_GO = {
 
 _SEEN = """{0}.asked_by is null and {0}.purpose is null and {0}.agent <> all(%(upkeep)s)
            and (%(is_admin)s or {0}.requested_by = %(person)s)"""
-
+# What loop does for itself. Some of that goes through what several people wrote.
+_BACKGROUND = f"""({{0}}.purpose is not null or {{0}}.agent = any(%(upkeep)s))
+           and (%(is_admin)s or {{0}}.requested_by = %(person)s
+                and {{0}}.agent not in ('{TEAM_DREAMER}', '{GOAL_CHECKER}'))"""
 NAME = "coalesce(a.name, case {0}.agent when 'assistant' then 'loop' else {0}.agent end)"
 AGENT = """left join custom_agent_versions {1} on {0}.agent = 'custom:' || {1}.id
             left join custom_agents {2} on {2}.id = {1}.agent_id"""
 
 _TURN = f"""
-    select r.id, r.seq, r.thread_id, r.status, r.message, r.output, r.error, r.requested_by,
-           r.created_at, r.finished_at, {NAME.format("r")} as agent, e.id as email, e.sender,
-           e.subject, e.draft, e.skip_reason, p.repository, p.number, p.title as pull_title,
-           case when e.id is not null then 'Email' when p.id is not null then 'Pull request'
+    select r.id, r.seq, r.thread_id, r.purpose, r.status, r.message, r.output, r.error,
+           r.requested_by, r.created_at, r.finished_at, {NAME.format("r")} as agent,
+           e.id as email, e.sender, e.subject, e.draft, e.skip_reason, p.repository,
+           p.number, p.title as pull_title,
+           (r.purpose is not null or r.agent = any(%(upkeep)s)) as is_background,
+           case when r.purpose is not null or r.agent = any(%(upkeep)s) then 'Background work'
+                when e.id is not null then 'Email' when p.id is not null then 'Pull request'
                 when r.schedule_id is not null or r.post_to is not null then 'Booked work'
                 when r.idempotency_key like 'slack:%%' then 'Slack message' else 'API' end as began,
            r.finished_at is null and exists (
@@ -77,6 +82,15 @@ WORKED = """
     ) steps group by run_id
 """
 
+# What each kind of work in the background is, by its purpose or its agent.
+BACKGROUND = {
+    "handover": "Hand a long conversation over to a new part",
+    LEARNER: "Learn from how a draft was changed",
+    TIDIER: "Tidy up notes",
+    DREAMER: "Reread the day's conversations",
+    TEAM_DREAMER: "Look for improvements for the team",
+    "goals": "Read answers for a goal",
+}
 TOOLS = {
     "ask_agent": "Ask an agent",
     "run_python": "Run Python",
@@ -195,10 +209,12 @@ class Traces:
         before: int | None = None,
     ) -> tuple[list[Turn], int | None]:
         """The newest turn of each conversation, and where the next page begins if there is one."""
+        seen = _BACKGROUND if show == "background" else _SEEN
+        # Of a conversation, only the newest turn. Of the background, each piece of work.
+        is_newest = f"""not exists (select 1 from runs n where n.thread_id = r.thread_id
+                              and n.seq > r.seq and {_SEEN.format("n")})"""
         query = f"""{_TURN}
-            where {_SEEN.format("r")}
-              and not exists (select 1 from runs n where n.thread_id = r.thread_id
-                              and n.seq > r.seq and {_SEEN.format("n")})
+            where {seen.format("r")} and ({"true" if show == "background" else is_newest})
               and (%(before)s::bigint is null or r.seq < %(before)s)
               and (%(show)s <> 'failed' or r.status = 'failed')
               and (%(show)s <> 'mine' or r.requested_by = %(person)s)
@@ -220,12 +236,15 @@ class Traces:
         """None if there is no such conversation, or nothing in it that they may see."""
         async with self.pool.connection() as conn, conn.transaction():
             await conn.execute(f"set local statement_timeout = '{SECONDS}s'")
-            cur = await conn.execute(
-                f"{_TURN} where r.thread_id = %(thread)s and {_SEEN.format('r')} "
-                f"order by r.seq desc limit {MAX_TURNS + 1}",
-                {"thread": thread, **_who(visitor)},
-            )
-            rows = await cur.fetchall()
+            # Work in the background stands alone, and is not among what was said.
+            for only in (f"r.id = %(run)s and {_BACKGROUND}", _SEEN):
+                cur = await conn.execute(
+                    f"{_TURN} where r.thread_id = %(thread)s and {only.format('r')} "
+                    f"order by r.seq desc limit {MAX_TURNS + 1}",
+                    {"thread": thread, "run": chosen, **_who(visitor)},
+                )
+                if rows := await cur.fetchall():
+                    break
             if not rows:
                 return None
             turns = await _turns(conn, rows[:MAX_TURNS])
@@ -254,7 +273,8 @@ def _who(visitor: Visitor) -> dict[str, Any]:
 
 async def texts(conn, runs: Sequence[UUID]) -> list[tuple[UUID, str, str]]:
     """What came in and what was answered, as the conversations show it."""
-    cur = await conn.execute(f"{_TURN} where r.id = any(%(ids)s)", {"ids": list(runs)})
+    values = {"ids": list(runs), "upkeep": list(UPKEEP)}
+    cur = await conn.execute(f"{_TURN} where r.id = any(%(ids)s)", values)
     return [(row["id"], _asked(row), _answer(row)) for row in await cur.fetchall()]
 
 
@@ -323,7 +343,9 @@ def _outcome(row: dict[str, Any]) -> str:
 
 
 def _title(row: dict[str, Any], asked: str) -> str:
-    if row["email"]:
+    if row["is_background"]:
+        text = BACKGROUND.get(row["purpose"] or row["agent"], "Work for loop itself")
+    elif row["email"]:
         text = f"Email: {row['subject']}" if row["subject"] else ""
     elif row["repository"]:
         text = f"{row['repository']}#{row['number']}: {row['pull_title']}"

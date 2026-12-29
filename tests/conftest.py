@@ -30,7 +30,7 @@ async def queue(database_url):
                 "truncate runs, threads, actions, suggestions, findings, "
                 "eval_runs, eval_results, goals, goal_checks, "
                 "run_events, schedules, notes, emails, mailboxes, "
-                "slack_conversations, pull_requests, repositories, roles, "
+                "slack_conversations, slack_channels, pull_requests, repositories, roles, "
                 "visits, leavers, custom_agents, custom_agent_versions, "
                 "agent_offers, skill_versions, "
                 "assistant_versions, limit_versions, model_versions, sign_ins, "

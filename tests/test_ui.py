@@ -15,7 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from httpx import ASGITransport, AsyncClient
 from langchain_core.tools import tool
-from pages import data, payload, words
+from pages import data, key, payload, words
 from scripted import ScriptedModel
 from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
 from test_asking import make_worker as with_agents
@@ -34,7 +34,7 @@ from loop_server.db import log_event
 from loop_server.email import EmailWatcher
 from loop_server.google import GoogleIdentity
 from loop_server.guard import Access
-from loop_server.memory import DREAMER
+from loop_server.memory import DREAMER, TEAM_DREAMER
 from loop_server.retention import delete_old
 from loop_server.roles import Roles
 from loop_server.traces import Clock, worked
@@ -210,6 +210,8 @@ async def test_signing_in_leads_back_to_the_page_but_never_to_another_site(queue
     page = await browser.get(path)
     assert data(page)["link"] == f"/sign-in?then={quote_plus(path)}"
     assert (await enter(browser, queue, BOB, path)).headers["location"] == path
+    for path in ("/skills", "/people", "/settings", "/connections/tracker", "/you", "/waiting"):
+        assert (await enter(browser, queue, BOB, path)).headers["location"] == path
     for odd in (
         "https://evil.test",
         "//evil.test",
@@ -482,6 +484,52 @@ async def test_a_list_holds_the_agents_a_person_may_know(queue, browser):
     assert "haiku" in known and "email" not in known
     await as_admin(browser, queue)
     assert "email" in data(await browser.get(LIST))["agents"]
+
+
+async def test_what_loop_does_in_the_background(queue, browser):
+    mine = await queue.enqueue("the day", requested_by=BOB, agent=DREAMER)
+    await queue.enqueue("the day", requested_by=ALICE, agent=DREAMER)
+    team = await queue.enqueue("findings", requested_by=BOB, agent=TEAM_DREAMER)
+    talk = await queue.enqueue("hi", requested_by=BOB)
+    handover = await queue.enqueue("sum up", talk.thread_id, requested_by=BOB)
+    await sql(queue, "update runs set purpose = 'handover' where id = %s", handover.id)
+    await enter(browser, queue, BOB)
+    shown = data(await browser.get(LIST))["turns"]
+    assert [row["thread"] for row in shown] == [str(talk.thread_id)]
+    page = await browser.get(LIST, params={"show": "background"})
+    assert len(data(page)["turns"]) == 2 and "Reread the day" in words(page)
+    assert "Hand a long conversation over" in words(page)
+    # It is not part of the conversation, unless somebody asks for it.
+    assert "Hand a long" not in words(await show(browser, talk))
+    assert "Hand a long" in words(await show(browser, talk, run=handover.id))
+    assert (await show(browser, mine, run=mine.id)).status_code == 200
+    # This one goes through what the whole team wrote.
+    assert (await show(browser, team, run=team.id)).status_code == 404
+    await as_admin(browser, queue)
+    page = await browser.get(LIST, params={"show": "background"})
+    assert len(data(page)["turns"]) == 4
+    assert (await show(browser, team, run=team.id)).status_code == 200
+
+
+async def test_stopping_what_runs(queue, browser):
+    run = await queue.enqueue("long work", requested_by=ALICE)
+    path = f"{LIST}/{run.thread_id}"
+    await enter(browser, queue, BOB)
+    form = {"key": key(await browser.get(LIST)), "run": str(run.id)}
+    assert (await browser.post(path, data=form)).status_code == 404
+    assert not (await queue.get(run.id)).stop_requested
+    await enter(browser, queue, ALICE)
+    assert (await browser.post(path, data=form)).status_code == 403
+    page = await show(browser, run)
+    assert data(page)["is_running"]
+    form["key"] = key(page)
+    assert (await browser.post(path, data=form)).status_code == 303
+    now = await queue.get(run.id)
+    assert now.stop_requested or now.status == "stopped"
+    await sql(queue, "update runs set status = 'stopped', finished_at = now()")
+    page = await browser.post(path, data=form)
+    assert page.status_code == 400 and "Nothing is running" in words(page)
+    assert not data(await show(browser, run))["is_running"]
 
 
 def test_the_clock_stands_still_while_nothing_works():

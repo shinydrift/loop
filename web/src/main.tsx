@@ -15,7 +15,13 @@ import { EvalsPage } from "@/pages/evals"
 import { GoalsPage } from "@/pages/goals"
 import { HealthPage } from "@/pages/health"
 import { NotePage, SignInPage } from "@/pages/simple"
+import { ConnectionPage, ConnectionsPage } from "@/pages/connections"
+import { PeoplePage } from "@/pages/people"
+import { SettingsPage } from "@/pages/settings"
+import { SkillPage, SkillsPage } from "@/pages/skills"
 import { SuggestionsPage } from "@/pages/suggestions"
+import { WaitingPage } from "@/pages/waiting"
+import { YouPage } from "@/pages/you"
 import "@/index.css"
 
 function Page({ payload }: { payload: Payload }) {
@@ -39,10 +45,27 @@ function Page({ payload }: { payload: Payload }) {
       return <EvalsPage data={payload.data} />
     case "suggestions":
       return <SuggestionsPage data={payload.data} isAdmin={isAdmin} />
+    case "skills":
+      return <SkillsPage data={payload.data} isAdmin={isAdmin} />
+    case "skill":
+      return <SkillPage key={payload.data.name} data={payload.data} isAdmin={isAdmin} />
+    case "people":
+      return <PeoplePage data={payload.data} isAdmin={isAdmin} />
+    case "settings":
+      return <SettingsPage data={payload.data} isAdmin={isAdmin} />
+    case "connections":
+      return <ConnectionsPage data={payload.data} isAdmin={isAdmin} />
+    case "connection":
+      return <ConnectionPage key={payload.data.name} data={payload.data} isAdmin={isAdmin} />
+    case "you":
+      return <YouPage data={payload.data} />
+    case "waiting":
+      return <WaitingPage data={payload.data} />
     case "note":
       return <NotePage {...payload.data} />
     case "sign_in":
       return <SignInPage {...payload.data} />
+    case "leave":
     case "review":
       // Forms are only sent by the pages above, and those show it over themselves.
       return null

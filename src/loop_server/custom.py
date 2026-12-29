@@ -125,6 +125,8 @@ class Person:
     """Someone who changes agents in the web application, where their sign-in says who it is."""
 
     email: str
+    # The Slack channel that they chose for answers, once it is clear that it is one of theirs.
+    channel: str | None = None
 
 
 # Who asks for a change: whoever this run works for, or this person.
@@ -568,7 +570,7 @@ class CustomAgents:
 
     async def _asked_by(self, by: By) -> tuple[str, str | None]:
         if isinstance(by, Person):
-            return by.email, None
+            return by.email, by.channel
         # From the run itself, so that nothing in a message can claim to be someone else.
         async with self.pool.connection() as conn:
             cur = await conn.execute(
@@ -756,9 +758,7 @@ class CustomAgents:
                 "update custom_agents set removed_at = now() where id = %s", (existing.id,)
             )
 
-    async def preview(
-        self, run_id: UUID, tool_name: str, args: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any] | None:
         """All that someone lets an agent do as them, as another person wrote it."""
         if tool_name != "run_agent_as_me":
             return None
@@ -781,10 +781,14 @@ class CustomAgents:
         return {"text": text, "version": str(agent.version)}
 
     async def let_run(self, run_id: UUID, call_id: str, name: str, agree: bool) -> None:
-        """Record what the person whom an agent runs as decided about it."""
-        _, agent = await self._check(run_id, "run_agent_as_me", {"name": name})
         shown = await RunQueue(self.pool).preview_of(run_id, call_id)
-        if shown["version"] != str(agent.version):
+        await self.agree(run_id, name, agree, shown["version"])
+
+    async def agree(self, by: By, name: str, agree: bool, seen: str) -> None:
+        """Record what the person whom an agent runs as decided about it. seen: the version of the
+        agent that they were shown."""
+        _, agent = await self._check(by, "run_agent_as_me", {"name": name})
+        if seen != str(agent.version):
             raise Refused("The agent was changed since they were asked. Ask them again.")
         async with self.pool.connection() as conn:
             await conn.execute(
@@ -792,8 +796,8 @@ class CustomAgents:
                 (agree, agent.version),
             )
 
-    async def give_role(self, run_id: UUID, args: dict[str, Any]) -> None:
-        person, change = await self._check(run_id, "set_role", args)
+    async def give_role(self, by: By, args: dict[str, Any]) -> None:
+        person, change = await self._check(by, "set_role", args)
         await self.roles.give(change.person, change.role, person)
 
     async def fire_due(self) -> bool:

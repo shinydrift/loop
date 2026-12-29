@@ -20,6 +20,7 @@ from loop_server.agent import ACCESS, build_agent
 from loop_server.config import SlackSettings
 from loop_server.guard import Access
 from loop_server.memory import Memory
+from loop_server.questions import details_of
 from loop_server.schedules import Schedules, schedule_tools
 from loop_server.services import make_private
 from loop_server.slack import (
@@ -27,6 +28,7 @@ from loop_server.slack import (
     approval_messages,
     make_app,
     make_client,
+    name_next_channel,
     result_messages,
     run_slack,
     use_emails,
@@ -81,6 +83,9 @@ class FakeSlack:
         if method == "users.info":
             user = {"id": data["user"], "team_id": "T1", **USERS[data["user"]]}
             return web.json_response({"ok": True, "user": user})
+        if method == "conversations.info":
+            channel = {"id": data["channel"], "name": f"name-of-{data['channel']}"}
+            return web.json_response({"ok": True, "channel": channel})
         answer = {"ok": True, "team_id": "T1", "ts": "1.1", "url": self.socket_url}
         if method == "chat.getPermalink":
             answer["permalink"] = f"https://slack.test/{data['channel']}/{data['message_ts']}"
@@ -349,7 +354,7 @@ async def test_a_dm_shows_and_cancels_what_was_booked_in_its_other_threads(queue
     assert await schedules.active(other_dm) == await schedules.active(other_thread) == []
     assert await schedules.active(dm_later) == [in_dm]
     about = {"tool": "cancel_schedule", "run_id": dm_later, "args": {"schedule_id": str(in_dm.id)}}
-    assert await slack.delivery._details(about) == "x"
+    assert await details_of(queue.pool, about) == "x"
     assert await schedules.cancel(dm_later, in_dm.id)
 
 
@@ -645,3 +650,31 @@ async def test_time_spent_waiting_for_a_person_is_not_slow(queue, slack):
     await queue.decide(run.id, action.id, True)
     await asyncio.sleep(0.3)
     assert len(slack.texts("D1")) == 1
+
+
+async def test_the_names_of_channels_are_looked_up(queue, slack):
+    client = make_client("xoxb-1", f"{slack.url}/")
+    for channel in ("C1", "C1", "CHIDDEN", "D1"):
+        run = await queue.enqueue("hi", requested_by="alice@acme.test")
+        async with queue.pool.connection() as conn:
+            await conn.execute(
+                "insert into slack_conversations values (%s, %s, %s)",
+                (run.thread_id, channel, str(run.seq)),
+            )
+    # Without the permission it goes on without a name, and does not ask again and again.
+    slack.errors["CHIDDEN"] = "missing_scope"
+    assert await name_next_channel(queue, client) and await name_next_channel(queue, client)
+    assert not await name_next_channel(queue, client)
+    async with queue.pool.connection() as conn:
+        rows = await (await conn.execute("select channel, name from slack_channels")).fetchall()
+        assert {row["channel"]: row["name"] for row in rows} == {
+            "C1": "name-of-C1",
+            "CHIDDEN": None,
+        }
+        await conn.execute("update slack_channels set looked_at = now() - interval '2 days'")
+    slack.errors.clear()
+    while await name_next_channel(queue, client):
+        pass
+    async with queue.pool.connection() as conn:
+        cur = await conn.execute("select name from slack_channels where channel = 'CHIDDEN'")
+        assert (await cur.fetchone())["name"] == "name-of-CHIDDEN"

@@ -16,6 +16,8 @@ type Router = {
   review: Review | null
   closeReview: () => void
   visit: (url: string, options?: { stay?: boolean }) => void
+  /** Ask again for what is shown now. */
+  refresh: () => void
   send: (url: string, form: URLSearchParams, done?: string) => Promise<boolean>
 }
 
@@ -93,6 +95,16 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
     [load]
   )
 
+  const refresh = React.useCallback(async () => {
+    const mine = ++latest.current
+    try {
+      const got = await ask(location.pathname + location.search)
+      if (got && mine === latest.current) show(got.payload, null)
+    } catch {
+      // There is another try soon.
+    }
+  }, [show])
+
   const send = React.useCallback(
     async (url: string, form: URLSearchParams, done?: string) => {
       const mine = ++latest.current
@@ -107,6 +119,11 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
         const { payload: next, ok } = got
         if (next.page === "review") {
           setReview(next.data)
+          return false
+        }
+        if (next.page === "leave") {
+          // To sign in at another service, which then leads back to loop.
+          if (/^https?:/.test(next.data.link)) location.assign(next.data.link)
           return false
         }
         if (next.page === "note") {
@@ -155,8 +172,8 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
 
   const closeReview = React.useCallback(() => setReview(null), [])
   const value = React.useMemo(
-    () => ({ payload, path, busy, review, closeReview, visit, send }),
-    [payload, path, busy, review, closeReview, visit, send]
+    () => ({ payload, path, busy, review, closeReview, visit, refresh, send }),
+    [payload, path, busy, review, closeReview, visit, refresh, send]
   )
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>
 }
