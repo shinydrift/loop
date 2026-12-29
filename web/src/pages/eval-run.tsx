@@ -10,6 +10,7 @@ import {
 import { Form } from "@/components/form"
 import { Markdown } from "@/components/markdown"
 import { Nothing, PageHead, Problem, Stat } from "@/components/parts"
+import { Turn } from "@/components/turns"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -206,29 +207,40 @@ function TestResults({ test, data }: { test: Test; data: Data }) {
       </div>
       <div className={cn("grid min-w-0 gap-x-8 gap-y-5", compares && "lg:grid-cols-2")}>
         {test.results.map((one) => (
-          <Result key={one.place} one={one} data={data} />
+          <Result
+            key={one.place}
+            one={one}
+            data={data}
+            isOpen={one.outcome === "failed" || data.tests.length === 1}
+          />
         ))}
       </div>
     </li>
   )
 }
 
-function Result({ one, data }: { one: EvalResult; data: Data }) {
+function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: boolean }) {
   const { text, variant } = OUTCOMES[one.outcome]
-  const hasMore = one.verdicts.length > 0 || one.answer
+  const { compares } = data.run
+  // What the judge says stands with its goal below.
+  const missed = one.verdicts.filter((verdict) => verdict.met === false)
+  const problems = one.problems.filter(
+    (problem) => !missed.some((verdict) => problem.startsWith(`${verdict.goal} (`))
+  )
+  const hasMore = one.verdicts.length > 0 || one.turns.length > 0
   return (
     <div className="grid min-w-0 content-start gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={variant}>{text}</Badge>
         <span className="text-xs text-muted-foreground">
-          {data.run.compares && (one.side === "now" ? "As it is" : "With the change")}
-          {data.run.compares && one.verdicts.length > 0 && ", "}
+          {compares && (one.side === "now" ? "As it is" : "With the change")}
+          {compares && one.verdicts.length > 0 && ", "}
           {one.verdicts.length > 0 && `${one.met} of ${one.verdicts.length} goals met`}
         </span>
       </div>
-      {one.problems.length > 0 && (
+      {problems.length > 0 && (
         <ul className="list-disc space-y-1 pl-5 break-words">
-          {one.problems.map((problem, index) => (
+          {problems.map((problem, index) => (
             <li key={index}>
               <Markdown text={problem} />
             </li>
@@ -236,24 +248,46 @@ function Result({ one, data }: { one: EvalResult; data: Data }) {
         </ul>
       )}
       {hasMore && (
-        <Collapsible>
+        <Collapsible defaultOpen={isOpen}>
           <CollapsibleTrigger className="group flex items-center gap-1 text-xs font-medium underline-offset-4 hover:underline max-md:py-2">
             <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-            Answer and verdicts
+            Conversation and verdicts
           </CollapsibleTrigger>
-          <CollapsibleContent className="grid gap-4 pt-3">
-            {one.answer && (
-              <Markdown className="max-h-96 overflow-auto border-l-2 pl-4" text={one.answer} />
+          <CollapsibleContent
+            className={cn(
+              "grid items-start gap-x-10 gap-y-6 pt-3",
+              !compares && one.verdicts.length > 0 && "xl:grid-cols-2"
             )}
-            {one.verdicts.map((verdict, goal) => (
-              <Verdict
-                key={goal}
-                verdict={verdict}
-                goal={goal}
-                place={one.place}
-                run={data.run.id}
-              />
-            ))}
+          >
+            <div className="grid min-w-0 gap-8">
+              {one.turns.map((turn, index) => (
+                <Turn
+                  key={index}
+                  agent={data.agent}
+                  asked={{ text: turn.said, isText: turn.is_text }}
+                  answer={{ text: turn.answer }}
+                >
+                  {turn.tools.length > 0 && (
+                    <p className="text-xs break-words text-muted-foreground">
+                      Tools: {turn.tools.join(", ")}
+                    </p>
+                  )}
+                </Turn>
+              ))}
+            </div>
+            {one.verdicts.length > 0 && (
+              <div className="grid min-w-0 gap-4">
+                {one.verdicts.map((verdict, goal) => (
+                  <Verdict
+                    key={goal}
+                    verdict={verdict}
+                    goal={goal}
+                    place={one.place}
+                    run={data.run.id}
+                  />
+                ))}
+              </div>
+            )}
           </CollapsibleContent>
         </Collapsible>
       )}

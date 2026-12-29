@@ -71,6 +71,8 @@ async def test_a_person_talks_to_the_agent_until_they_are_done(queue, settings):
     assert "Agent: answer 4: From Sam Lee (person@eval.invalid, timezone America/New_York)" in (
         result.text
     )
+    assert [turn.said for turn in result.turns] == ["Hello.", "How much?", "Bye.", "end"]
+    assert result.turns[3].answer.startswith("answer 4")
     assert result.problems == ["is brief (long)"] and not result.void
     assert [verdict.met for _, verdict in result.verdicts] == [True, False]
     assert (costs.agents, costs.simulation, costs.total) == (4, 3, 7)

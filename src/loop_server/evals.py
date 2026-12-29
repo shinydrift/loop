@@ -239,6 +239,9 @@ class Reach:
     team: Mapping[str, CustomAgent] = field(default_factory=dict)
 
 
+WAITS = "(It waits for the person to allow what it wants to do.)"
+
+
 @dataclass(frozen=True)
 class Outcome:
     kind: str | None
@@ -248,6 +251,18 @@ class Outcome:
     asked: Sequence[str] = ()
     # One by one, if there are several.
     answers: Sequence[str] = ()
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A message of a case and the answer to it, as people read them."""
+
+    said: str
+    answer: str = ""
+    # The tools that it used, or wanted to.
+    tools: Sequence[str] = ()
+    # Whether the message is plain text and not Markdown.
+    is_text: bool = False
 
 
 @dataclass
@@ -263,6 +278,8 @@ class Result:
     verdicts: list[tuple[str, Verdict]] = field(default_factory=list)
     # Whether it is about the agent as it is or with the change.
     side: str = NOW
+    # What was said, for the web application.
+    turns: list[Shown] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -288,6 +305,17 @@ def load(folder: Path, only: Sequence[str] = ()) -> dict[str, Case]:
         except (yaml.YAMLError, ValidationError) as error:
             raise BadCase(f"{path}: {error}") from error
     return cases
+
+
+def said_in(case: Case) -> str:
+    """What came in, for a reader. As traces.py shows it for real work."""
+    if given := case.email:
+        return f"From {given.sender}\n{given.subject}\n\n{given.body}"
+    if given := case.pull_request:
+        return f"**{given.title}**\nBy {given.author}\n\n{given.description}"
+    if given := case.edit:
+        return f"Draft:\n{given.draft}\n\nSent:\n{given.sent}"
+    return case.message or ""
 
 
 def message_for(case: Case) -> str:
@@ -382,6 +410,8 @@ class Evaluation:
             if case.conversation:
                 await self._hold(case, case.conversation, result, owner, books)
                 return result
+            said = Shown(said_in(case), is_text=not (case.message or case.pull_request))
+            result.turns = [said]
             run, before = await self._start(case, side, owner)
             run = await self._finish(run, case)
             if run.status not in ("succeeded", "waiting"):
@@ -389,6 +419,10 @@ class Evaluation:
                 return result
             outcome = await self._outcome(case, run, before)
             result.text = outcome.text
+            answer = outcome.text
+            if run.status == "waiting":
+                answer = f"{WAITS}\n\n```json\n{outcome.text}\n```"
+            result.turns = [replace(said, answer=answer, tools=outcome.tools)]
             result.problems = fixed_problems(case.expect, outcome)
             if case.expect.must and not result.problems:
                 result.verdicts = await self._judge(case, side, run, outcome, books)
@@ -486,10 +520,12 @@ class Evaluation:
             run = await self._finish(run, case)
             answer = run.output or ""
             if run.status == "waiting":
-                answer = "(It waits for the person to allow what it wants to do.)"
+                answer = WAITS
             turns.append(Turn(text, answer, await self._did(run), fixed, now))
             asked.extend(name for name in (await self._runs(run)).values() if name)
             result.text = simulated.as_text(turns)
+            tools = [call["tool"] for call in turns[-1].did]
+            result.turns.append(Shown(text, answer, tools))
             if run.status not in ("succeeded", "waiting"):
                 result.problems = [f"A run ended as {run.status}. {run.error or ''}".strip()]
             return run.status == "succeeded"

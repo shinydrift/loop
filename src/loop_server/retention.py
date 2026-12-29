@@ -29,10 +29,12 @@ async def delete_old(pool: AsyncConnectionPool, days: int) -> int:
             "delete from suggestions where status not in ('waiting', 'approved', 'saving') "
             "and created_at < now() - make_interval(days => %s)",
             # Cases made from real work quote it. That they passed or not stays.
-            "update eval_results e set answer = '', problems = '[]', verdicts = '[]' "
+            "update eval_results e set answer = '', problems = '[]', verdicts = '[]', "
+            "turns = '[]' "
             "from eval_runs r where r.id = e.run_id "
             "and (e.name like 'private/%%' or r.asked_by is not null) "
-            "and e.answer || e.problems::text || e.verdicts::text <> '[][]' "
+            "and e.answer || e.problems::text || e.verdicts::text || e.turns::text "
+            "<> '[][][]' "
             "and r.finished_at < now() - make_interval(days => %s)",
             "update eval_runs set cases = '{}', candidate = null "
             "where (cases <> '{}' or candidate is not null) "

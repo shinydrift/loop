@@ -31,7 +31,7 @@ from loop_server.questions import Asked as Question
 from loop_server.schedules import Schedule
 from loop_server.scores import EvalResult, EvalRun, Last
 from loop_server.suggestions import SUGGESTED, Finding, Made
-from loop_server.traces import ITSELF, Trace, Turn
+from loop_server.traces import ITSELF, Trace, Turn, tool_name
 from loop_server.visits import Visitor
 from loop_server.wording import show_hidden
 
@@ -574,7 +574,17 @@ def _eval_run(
                 }
                 for number, (goal, met, reason) in enumerate(result.verdicts)
             ],
-            "answer": result.answer,
+            "turns": [
+                {
+                    "said": turn["said"],
+                    "is_text": turn["is_text"],
+                    "answer": turn["answer"],
+                    "tools": list(dict.fromkeys(tool_name(tool) for tool in turn["tools"])),
+                }
+                for turn in result.turns
+            ]
+            or [{"said": "", "is_text": True, "answer": result.answer, "tools": []}]
+            * bool(result.answer),
             "side": result.side,
             "was": old.passed if old and result.side == NOW else None,
         }

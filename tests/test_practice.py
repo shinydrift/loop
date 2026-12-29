@@ -188,6 +188,7 @@ async def test_what_the_person_says_when_asked(queue, settings, answer):
     result, told = results["a", "now"], "\n".join(model.seen)
     if answer is None:
         assert not result.problems and '"instructions": "Write one."' in result.text
+        assert "```json" in result.turns[0].answer
     elif answer == "yes":
         # Both times, as the second one does not find the agent of the first.
         assert not result.problems and result.text.startswith("answer 1")

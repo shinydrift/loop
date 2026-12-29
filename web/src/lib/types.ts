@@ -281,7 +281,7 @@ export type EvalResult = {
   problems: string[]
   met: number
   verdicts: { goal: string; met: boolean | null; reason: string; agrees: boolean | null }[]
-  answer: string
+  turns: { said: string; is_text: boolean; answer: string; tools: string[] }[]
   /** Whether it passed the last time before this run. */
   was: boolean | null
 }
