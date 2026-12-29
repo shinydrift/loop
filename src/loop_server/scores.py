@@ -6,7 +6,7 @@ quotes that. Those of an agent are for whoever may change it.
 
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -72,6 +72,8 @@ class EvalResult:
     # Each requirement, whether it was met, or None if it never came up, and why.
     verdicts: list[tuple[str, bool | None, str]]
     answer: str
+    # What was said, with the fields of Shown. Empty for results from before this was kept.
+    turns: list[dict[str, Any]]
 
     @property
     def met(self) -> int:
@@ -164,7 +166,7 @@ class Scores:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=class_row(EvalResult))
             await cur.execute(
-                "select place, name, agent, side, outcome, problems, verdicts, answer "
+                "select place, name, agent, side, outcome, problems, verdicts, answer, turns "
                 "from eval_results where run_id = %s "
                 "order by array_position(array['failed', 'void', 'passed'], outcome), name, place",
                 (run,),
@@ -235,22 +237,20 @@ async def add(conn: AsyncConnection, run: UUID, place: int, one: Result, agent: 
     verdicts = [[goal, answer.met, answer.reason] for goal, answer in one.verdicts]
     await conn.execute(
         "insert into eval_results (run_id, place, name, agent, side, outcome, problems, "
-        "verdicts, answer) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "verdicts, answer, turns) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             *(run, place, one.name, agent, one.side, outcome),
             *(Jsonb(_plain(one.problems)), Jsonb(_plain(verdicts))),
             one.text.replace("\0", ""),
+            Jsonb(_plain([asdict(turn) for turn in one.turns])),
         ),
     )
 
 
-def _plain(of: list) -> list:
+def _plain(of: Any) -> Any:
     """Postgres takes no zero bytes, and a model can write one."""
-    return [
-        _plain(one)
-        if isinstance(one, list)
-        else one.replace("\0", "")
-        if isinstance(one, str)
-        else one
-        for one in of
-    ]
+    if isinstance(of, str):
+        return of.replace("\0", "")
+    if isinstance(of, dict):
+        return {key: _plain(one) for key, one in of.items()}
+    return [_plain(one) for one in of] if isinstance(of, list | tuple) else of

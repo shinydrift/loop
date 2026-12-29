@@ -76,6 +76,8 @@ async def test_cases_are_scored_apart_from_the_live_data(queue, settings, databa
     )
     assert results["good"].problems == []
     assert results["good"].text == "It costs 5 euros."
+    [turn] = results["good"].turns
+    assert turn.said.startswith("From ") and turn.is_text and turn.answer == "It costs 5 euros."
     assert results["judged"].problems == ["a bad one (it is bad)"]
     assert results["fixed"].problems == ["Says '5 EUROS'."]
     assert results["kind"].problems == ["Expected skip, got draft."]

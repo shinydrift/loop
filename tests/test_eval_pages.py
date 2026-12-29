@@ -23,7 +23,7 @@ from test_agent_pages import (  # noqa: F401
 )
 from test_custom import sql
 
-from loop_server.evals import Case, Costs, Result, Verdict, load
+from loop_server.evals import Case, Costs, Result, Shown, Verdict, load
 from loop_server.retention import delete_old
 from loop_server.scores import Scores, folder
 
@@ -207,7 +207,8 @@ async def test_results_and_whether_people_agree(queue, agents, enter):  # noqa: 
         Result("email/missing-price"),
         Result("email/thanks-only", ["The plan"], void=True),
     )
-    second = await keep(queue, Result("email/missing-price", ["One"], verdicts=[goal]))
+    turns = [Shown("Hi\0", "Hello", ["ask_agent", "ask_agent"])]
+    second = await keep(queue, Result("email/missing-price", ["One"], verdicts=[goal], turns=turns))
     runs = await Scores(queue.pool).runs()
     assert [(run.passed, run.cases, run.void) for run in runs] == [(0, 1, 0), (1, 2, 1)]
 
@@ -223,6 +224,9 @@ async def test_results_and_whether_people_agree(queue, agents, enter):  # noqa: 
     assert "<b>no" not in admin.page.text and "Names <b>no" in words(admin.page)
     [shown] = admin.data["tests"]
     [result] = shown["results"]
+    assert result["turns"] == [
+        {"said": "Hi", "is_text": False, "answer": "Hello", "tools": ["Ask an agent"]}
+    ]
     # It passed in the run before.
     assert (result["was"], result["verdicts"][0]["agrees"]) == (True, None)
     path = f"/evals/runs/{second}"
@@ -313,11 +317,16 @@ async def test_old_results_from_real_work_lose_their_text(queue):
     names = "private/real", "email/receipt"
     cases = load(folder())
     cases[names[0]] = cases[names[1]]
-    run = await keep(queue, *(Result(name, ["Bad"], "Dear Ann") for name in names), cases=cases)
+    run = await keep(
+        queue,
+        *(Result(name, ["Bad"], "Dear Ann", turns=[Shown("Hi")]) for name in names),
+        cases=cases,
+    )
     await sql(queue, "update eval_runs set finished_at = now() - interval '40 days'")
     await delete_old(queue.pool, 30)
-    texts = {one.name: (one.outcome, one.answer) for one in await Scores(queue.pool).results(run)}
-    assert texts == {names[0]: ("failed", ""), names[1]: ("failed", "Dear Ann")}
+    results = await Scores(queue.pool).results(run)
+    texts = {one.name: (one.outcome, one.answer, len(one.turns)) for one in results}
+    assert texts == {names[0]: ("failed", "", 0), names[1]: ("failed", "Dear Ann", 1)}
 
 
 @pytest.mark.parametrize("path", ["/evals", "/evals/test?agent=loop", "/evals/runs/x"])

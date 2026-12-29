@@ -135,7 +135,7 @@ async def test_notes_and_booked_work_are_ones_own(queue, enter):
         await other.get("/settings?tab=you")
     assert len(await Memory(queue.pool).notes(ANN)) == 1
     for do in ("forget", "cancel"):
-        for wrong in ("x", "", "9" * 30, "\u0663"):
+        for wrong in ("x", "", "9" * 30, "\u0660"):
             await ann.get("/settings?tab=you")
             await ann.send("/notes", do=do, id=wrong)
             assert ann.page.status_code == 400

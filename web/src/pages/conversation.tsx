@@ -8,13 +8,12 @@ import {
   SparklesIcon,
   SquareIcon,
   ThumbsDownIcon,
-  UserIcon,
   WrenchIcon,
 } from "lucide-react"
 
 import { Form } from "@/components/form"
-import { Markdown } from "@/components/markdown"
-import { OutcomeBadge, PageHead, Said } from "@/components/parts"
+import { OutcomeBadge, PageHead } from "@/components/parts"
+import { Turn } from "@/components/turns"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import {
@@ -77,54 +76,44 @@ export function ConversationPage({ data }: { data: Conversation }) {
 
 function Messages({ data }: { data: Conversation }) {
   return (
-    <section aria-label="What was said" className="grid min-w-0 gap-3 md:gap-4">
+    <Card aria-label="What was said" className="gap-8 px-6">
       {data.has_more && (
-        <p className="px-2 text-sm text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Only the newest {data.turns.length} messages are shown.
         </p>
       )}
-      {data.turns.map((one) => {
-        const isChosen = one.id === data.turn.id
-        return (
-          <Card
-            key={one.id}
-            aria-current={isChosen || undefined}
-            className={cn("gap-5 py-5", isChosen && data.turns.length > 1 && "ring-2 ring-ring/60")}
-          >
-            <Message icon={UserIcon} who={one.person ?? "The team"} at={one.at}>
-              {one.asked ? (
-                <Words isText={one.asked_is_text} hasLinks={one.has_links} text={one.asked} />
+      {data.turns.map((one) => (
+        <Turn
+          key={one.id}
+          who={one.person ?? "The team"}
+          at={one.at}
+          agent={one.agent}
+          asked={{ text: one.asked, isText: one.asked_is_text, hasLinks: one.has_links }}
+          missing="Deleted, as it is old"
+          answer={{ text: one.answer, isText: one.answer_is_text, hasLinks: one.has_links }}
+        >
+          <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <OutcomeBadge outcome={one.outcome} />
+            <span className="tabular-nums">
+              {one.time && `${one.time}, `}
+              {one.cost}
+            </span>
+            {data.turns.length > 1 &&
+              (one.id === data.turn.id ? (
+                <span aria-current="true">Its steps are shown</span>
               ) : (
-                <Faint>Deleted, as it is old</Faint>
-              )}
-            </Message>
-            <Message icon={BotIcon} who={one.agent} isAgent>
-              {one.answer ? (
-                <Words isText={one.answer_is_text} hasLinks={one.has_links} text={one.answer} />
-              ) : (
-                <Faint>No answer</Faint>
-              )}
-            </Message>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-5 pt-4 text-xs text-muted-foreground">
-              <OutcomeBadge outcome={one.outcome} />
-              <span className="tabular-nums">
-                {one.time && `${one.time}, `}
-                {one.cost}
-              </span>
-              <BadAnswer key={one.bad} turn={one} />
-              {!isChosen && (
                 <a
                   href={`/conversations/${one.thread}?run=${one.id}`}
                   className="font-medium text-foreground underline-offset-4 hover:underline max-md:py-2"
                 >
                   Show its steps
                 </a>
-              )}
-            </div>
-          </Card>
-        )
-      })}
-    </section>
+              ))}
+            <BadAnswer key={one.bad} turn={one} />
+          </div>
+        </Turn>
+      ))}
+    </Card>
   )
 }
 
@@ -133,7 +122,7 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
   const { busy } = useRouter()
   const [isOpen, setOpen] = React.useState(false)
   if (!turn.answer || turn.outcome === "In progress" || turn.outcome.startsWith("Waiting")) {
-    return <span className="ml-auto" />
+    return null
   }
   return (
     <>
@@ -141,7 +130,7 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
         type="button"
         variant="ghost"
         size="sm"
-        className="ml-auto text-xs"
+        className="-ml-3 text-xs"
         onClick={() => setOpen(true)}
       >
         <ThumbsDownIcon />
@@ -191,48 +180,6 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
         </DialogContent>
       </Dialog>
     </>
-  )
-}
-
-function Faint({ children }: { children: React.ReactNode }) {
-  return <Said className="text-muted-foreground italic">{children}</Said>
-}
-
-function Words({ text, isText, hasLinks }: { text: string; isText: boolean; hasLinks: boolean }) {
-  return isText ? <Said>{text}</Said> : <Markdown text={text} hasLinks={hasLinks} />
-}
-
-function Message({
-  icon: Icon,
-  who,
-  at,
-  isAgent = false,
-  children,
-}: {
-  icon: LucideIcon
-  who: string
-  at?: string
-  isAgent?: boolean
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex min-w-0 gap-3 px-5">
-      <div
-        className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-full",
-          isAgent ? "bg-primary text-primary-foreground" : "bg-muted"
-        )}
-      >
-        <Icon className="size-4" />
-      </div>
-      <div className="min-w-0 flex-1 space-y-1 pt-0.5">
-        <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
-          <span className="font-medium break-all">{who}</span>
-          {at && <span className="text-xs text-muted-foreground">{at}</span>}
-        </div>
-        {children}
-      </div>
-    </div>
   )
 }
 

@@ -314,7 +314,7 @@ and need no Slack for it.
 - **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
   what became of it. Admins also see what people ran into, without names.
 - **[Evals](#check-a-change)**: tests that show whether an agent still does its job. People add, change, run
-  and remove them there, and see what failed and why.
+  and remove them there, and see what was said, what failed and why.
 - **People**: who has which [role](#your-own-agents).
 - **Settings**: for everyone, what loop itself should always do, its model, and the
   [spending limits](#models-and-spending-limits). For you, what loop remembers about you and the work that
