@@ -13,6 +13,7 @@ import {
 } from "lucide-react"
 
 import { Form } from "@/components/form"
+import { Markdown } from "@/components/markdown"
 import { OutcomeBadge, PageHead, Said } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -91,10 +92,18 @@ function Messages({ data }: { data: Conversation }) {
             className={cn("gap-5 py-5", isChosen && data.turns.length > 1 && "ring-2 ring-ring/60")}
           >
             <Message icon={UserIcon} who={one.person ?? "The team"} at={one.at}>
-              {one.asked || <Faint>Deleted, as it is old</Faint>}
+              {one.asked ? (
+                <Words isText={one.asked_is_text} hasLinks={one.has_links} text={one.asked} />
+              ) : (
+                <Faint>Deleted, as it is old</Faint>
+              )}
             </Message>
             <Message icon={BotIcon} who={one.agent} isAgent>
-              {one.answer || <Faint>No answer</Faint>}
+              {one.answer ? (
+                <Words isText={one.answer_is_text} hasLinks={one.has_links} text={one.answer} />
+              ) : (
+                <Faint>No answer</Faint>
+              )}
             </Message>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-5 pt-4 text-xs text-muted-foreground">
               <OutcomeBadge outcome={one.outcome} />
@@ -186,7 +195,11 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
 }
 
 function Faint({ children }: { children: React.ReactNode }) {
-  return <span className="text-muted-foreground italic">{children}</span>
+  return <Said className="text-muted-foreground italic">{children}</Said>
+}
+
+function Words({ text, isText, hasLinks }: { text: string; isText: boolean; hasLinks: boolean }) {
+  return isText ? <Said>{text}</Said> : <Markdown text={text} hasLinks={hasLinks} />
 }
 
 function Message({
@@ -217,7 +230,7 @@ function Message({
           <span className="font-medium break-all">{who}</span>
           {at && <span className="text-xs text-muted-foreground">{at}</span>}
         </div>
-        <Said>{children}</Said>
+        {children}
       </div>
     </div>
   )

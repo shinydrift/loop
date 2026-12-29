@@ -8,7 +8,8 @@ import {
 } from "lucide-react"
 
 import { Form } from "@/components/form"
-import { Nothing, PageHead, Problem, Said, Stat } from "@/components/parts"
+import { Markdown } from "@/components/markdown"
+import { Nothing, PageHead, Problem, Stat } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -228,7 +229,9 @@ function Result({ one, data }: { one: EvalResult; data: Data }) {
       {one.problems.length > 0 && (
         <ul className="list-disc space-y-1 pl-5 break-words">
           {one.problems.map((problem, index) => (
-            <li key={index}>{problem}</li>
+            <li key={index}>
+              <Markdown text={problem} />
+            </li>
           ))}
         </ul>
       )}
@@ -240,7 +243,7 @@ function Result({ one, data }: { one: EvalResult; data: Data }) {
           </CollapsibleTrigger>
           <CollapsibleContent className="grid gap-4 pt-3">
             {one.answer && (
-              <Said className="max-h-96 overflow-auto border-l-2 pl-4">{one.answer}</Said>
+              <Markdown className="max-h-96 overflow-auto border-l-2 pl-4" text={one.answer} />
             )}
             {one.verdicts.map((verdict, goal) => (
               <Verdict
@@ -279,8 +282,10 @@ function Verdict({
         {verdict.met ? "Met" : verdict.met === null ? "Never came up" : "Not met"}
       </Badge>
       <div className="min-w-0 flex-1 break-words">
-        {verdict.goal}
-        {verdict.reason && <div className="text-xs text-muted-foreground">{verdict.reason}</div>}
+        <Markdown text={verdict.goal} />
+        {verdict.reason && (
+          <Markdown className="text-xs text-muted-foreground" text={verdict.reason} />
+        )}
       </div>
       <Form
         action={`/evals/runs/${run}`}

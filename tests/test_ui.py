@@ -554,3 +554,23 @@ def test_the_clock_stands_still_while_nothing_works():
     clock = Clock([(at(0), at(4)), (at(2), at(6)), (at(100), at(103))])
     assert (clock.total, clock.at(at(5)), clock.at(at(50)), clock.at(at(101))) == (9, 5, 6, 7)
     assert Clock([]).total == 0
+
+
+async def test_the_format_of_what_was_said(queue, settings, browser):
+    in_slack = await queue.enqueue(
+        "Is <https://a.example|this> *done*?", None, "slack:1:C1:1", ALICE
+    )
+    others = await queue.enqueue("From *a program*", requested_by=ALICE)
+    async with serving(make_worker(queue, settings, [], [], {})):
+        await finish(queue, in_slack, others)
+    await sql(queue, "update runs set outside_text = true where id = %s", others.id)
+    await as_admin(browser, queue)
+    [turn] = data(await show(browser, in_slack))["turns"]
+    assert turn["asked"] == "Is [this](https://a.example) **done**?" and turn["has_links"]
+    assert not turn["asked_is_text"] and not turn["answer_is_text"]
+    # Its answer could have been made to lead somewhere.
+    [turn] = data(await show(browser, others))["turns"]
+    assert turn["asked"] == "From *a program*" and not turn["has_links"]
+    await sql(queue, "update runs set status = 'failed', error = '*x*' where id = %s", others.id)
+    [turn] = data(await show(browser, others))["turns"]
+    assert turn["answer_is_text"]

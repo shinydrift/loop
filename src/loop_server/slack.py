@@ -48,6 +48,7 @@ from loop_server.db import (
     RunQueue,
     log_event,
 )
+from loop_server.formats import pieces
 from loop_server.oauth import Failed
 from loop_server.people import as_person
 from loop_server.plan import PlanUsedUp
@@ -1522,10 +1523,7 @@ def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:
         text = pulls.without_links(text)
     elif run.get("outside_text"):
         text = pulls.only_safe_links(text, run.get("link_sites") or ())
-    return [
-        {"markdown_text": text[start : start + MESSAGE_CHARACTERS]}
-        for start in range(0, len(text), MESSAGE_CHARACTERS)
-    ]
+    return [{"markdown_text": piece} for piece in pieces(text, MESSAGE_CHARACTERS)]
 
 
 def approval_messages(action: dict[str, Any]) -> list[dict[str, Any]]:

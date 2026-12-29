@@ -341,6 +341,9 @@ To set it up:
   Workspace, as Google cannot tell who has any other address now. Whoever leaves Slack is out within
   an hour.
 - **Light or dark** follows the device, unless you choose one in the menu under your name.
+- **Answers are shown formatted.** Agents write Markdown, and what people wrote in Slack is turned into it.
+  Emails that came in are shown as plain text. Pictures are never loaded. If an agent read what others wrote,
+  its links cannot be opened and show where they lead.
 - **Times are times of work.** Waiting for a person's yes is shown, but not counted.
 - A browser stays signed in for 7 days, or until you sign out.
 - **What loop does in the background** is not among the other conversations. Admins see all of it, and
@@ -843,6 +846,8 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
   at worst cause a bad draft, unless [an admin gave it more
   tools](#tools-for-the-agents-that-strangers-start). Google has no permission for drafts alone, though: the
   sign-in could be used to send, so guard `.env` like a password.
+- **A draft with a list, bold or a link looks like that in Gmail**, and a link also shows its address.
+  Any other draft stays plain text.
 - **It replies to the sender only**, and leaves the email alone if you began a reply first. If the
   sender wants replies at another domain, the draft begins with a warning.
 - **Changing your Google password ends the sign-in.** Then connect again. The log of the email part

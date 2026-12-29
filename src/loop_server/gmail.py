@@ -24,6 +24,7 @@ from aiohttp import web
 from loop_server.config import GmailClientSettings
 from loop_server.db import RunQueue
 from loop_server.email import Email, EmailWatcher, OwnerIsAnswering
+from loop_server.formats import for_email
 from loop_server.google import TOKEN_URL, GoogleSignIn
 from loop_server.signin import SignIns
 
@@ -151,7 +152,7 @@ class Gmail:
         body = with_warning(original, body)
         for later in after(thread, original):
             labels = later.get("labelIds", [])
-            if "DRAFT" in labels and same_text(body_text(later["payload"]), body):
+            if "DRAFT" in labels and same_text(body_text(later["payload"]), for_email(body)[0]):
                 return  # Saved by an attempt that was cut off.
             if "DRAFT" in labels or "SENT" in labels:
                 raise OwnerIsAnswering
@@ -332,7 +333,10 @@ def make_reply(original: dict[str, Any], address: str, body: str) -> EmailMessag
     if message_id:
         reply["In-Reply-To"] = message_id
         reply["References"] = f"{header(original, 'References')} {message_id}".strip()
-    reply.set_content(body)
+    text, formatted = for_email(body)
+    reply.set_content(text)
+    if formatted:
+        reply.add_alternative(formatted, subtype="html")
     return reply
 
 

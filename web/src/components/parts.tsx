@@ -202,7 +202,7 @@ export function Stat({
   )
 }
 
-/** Text as somebody wrote it, never as markup. */
+/** Text as somebody wrote it, never as markup. For what is Markdown, there is Markdown. */
 export function Said({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div

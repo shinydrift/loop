@@ -93,7 +93,15 @@ export type Step = {
 
 export type Conversation = {
   turn: Turn
-  turns: (Turn & { asked: string; answer: string; bad: string; can_test: boolean })[]
+  turns: (Turn & {
+    asked: string
+    answer: string
+    asked_is_text: boolean
+    answer_is_text: boolean
+    has_links: boolean
+    bad: string
+    can_test: boolean
+  })[]
   has_more: boolean
   waited: string
   chosen: number
