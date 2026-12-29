@@ -161,6 +161,13 @@ class Scores:
             await cur.execute(_RUNS + query, values)
             return await cur.fetchall()
 
+    async def cases(self, run: UUID) -> dict[str, Case]:
+        """The tests as they were when the run was asked for. None for one from the command line."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("select cases from eval_runs where id = %s", (run,))
+            row = await cur.fetchone()
+        return {name: Case.model_validate(body) for name, body in row["cases"].items()}
+
     async def results(self, run: UUID) -> list[EvalResult]:
         """What failed comes first."""
         async with self.pool.connection() as conn:

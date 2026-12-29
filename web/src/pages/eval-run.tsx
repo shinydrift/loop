@@ -1,3 +1,4 @@
+import type * as React from "react"
 import {
   ChevronRightIcon,
   FlaskConicalIcon,
@@ -10,11 +11,13 @@ import {
 import { Form } from "@/components/form"
 import { Markdown } from "@/components/markdown"
 import { Nothing, PageHead, Problem, Stat } from "@/components/parts"
+import { StepKinds, Steps } from "@/components/steps"
 import { Turn } from "@/components/turns"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useRouter } from "@/lib/router"
 import type { EvalResult, EvalRunPage as Data } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -222,11 +225,6 @@ function TestResults({ test, data }: { test: Test; data: Data }) {
 function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: boolean }) {
   const { text, variant } = OUTCOMES[one.outcome]
   const { compares } = data.run
-  // What the judge says stands with its goal below.
-  const missed = one.verdicts.filter((verdict) => verdict.met === false)
-  const problems = one.problems.filter(
-    (problem) => !missed.some((verdict) => problem.startsWith(`${verdict.goal} (`))
-  )
   const hasMore = one.verdicts.length > 0 || one.turns.length > 0
   return (
     <div className="grid min-w-0 content-start gap-2">
@@ -238,9 +236,9 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
           {one.verdicts.length > 0 && `${one.met} of ${one.verdicts.length} goals met`}
         </span>
       </div>
-      {problems.length > 0 && (
+      {one.problems.length > 0 && (
         <ul className="list-disc space-y-1 pl-5 break-words">
-          {problems.map((problem, index) => (
+          {one.problems.map((problem, index) => (
             <li key={index}>
               <Markdown text={problem} />
             </li>
@@ -251,47 +249,76 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
         <Collapsible defaultOpen={isOpen}>
           <CollapsibleTrigger className="group flex items-center gap-1 text-xs font-medium underline-offset-4 hover:underline max-md:py-2">
             <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-            Conversation and verdicts
+            Details
           </CollapsibleTrigger>
-          <CollapsibleContent
-            className={cn(
-              "grid items-start gap-x-10 gap-y-6 pt-3",
-              !compares && one.verdicts.length > 0 && "xl:grid-cols-2"
-            )}
-          >
-            <div className="grid min-w-0 gap-8">
-              {one.turns.map((turn, index) => (
-                <Turn
-                  key={index}
-                  agent={data.agent}
-                  asked={{ text: turn.said, isText: turn.is_text }}
-                  answer={{ text: turn.answer }}
-                >
-                  {turn.tools.length > 0 && (
-                    <p className="text-xs break-words text-muted-foreground">
-                      Tools: {turn.tools.join(", ")}
-                    </p>
-                  )}
-                </Turn>
-              ))}
-            </div>
-            {one.verdicts.length > 0 && (
-              <div className="grid min-w-0 gap-4">
-                {one.verdicts.map((verdict, goal) => (
-                  <Verdict
-                    key={goal}
-                    verdict={verdict}
-                    goal={goal}
-                    place={one.place}
-                    run={data.run.id}
-                  />
-                ))}
-              </div>
-            )}
+          <CollapsibleContent className="pt-3">
+            <Tabs defaultValue="said" className="gap-5">
+              <TabsList className="max-sm:w-full">
+                <TabsTrigger value="said">Conversation</TabsTrigger>
+                <TabsTrigger value="steps">What happened</TabsTrigger>
+                <TabsTrigger value="goals">Goals</TabsTrigger>
+              </TabsList>
+              <TabsContent value="said" className="grid gap-8">
+                {one.turns.length ? (
+                  one.turns.map((turn, index) => (
+                    <Turn
+                      key={index}
+                      agent={data.agent}
+                      asked={{ text: turn.said, isText: turn.is_text }}
+                      answer={{ text: turn.answer }}
+                    />
+                  ))
+                ) : (
+                  <None>Nothing was said.</None>
+                )}
+              </TabsContent>
+              <TabsContent value="steps" className="grid gap-5">
+                <WhatHappened turns={one.turns} />
+              </TabsContent>
+              <TabsContent value="goals" className="grid max-w-3xl gap-4">
+                {one.verdicts.length ? (
+                  one.verdicts.map((verdict, goal) => (
+                    <Verdict
+                      key={goal}
+                      verdict={verdict}
+                      goal={goal}
+                      place={one.place}
+                      run={data.run.id}
+                    />
+                  ))
+                ) : (
+                  <None>
+                    The judge was not asked. Either this test has no goals for it, or something else
+                    was wrong before.
+                  </None>
+                )}
+              </TabsContent>
+            </Tabs>
           </CollapsibleContent>
         </Collapsible>
       )}
     </div>
+  )
+}
+
+function None({ children }: { children: React.ReactNode }) {
+  return <p className="text-muted-foreground">{children}</p>
+}
+
+/** The steps of each message, under what it said if there are several. */
+function WhatHappened({ turns }: { turns: EvalResult["turns"] }) {
+  const some = turns.filter((turn) => turn.steps.length > 0)
+  if (!some.length) return <None>The steps of this result were not kept.</None>
+  return (
+    <>
+      <StepKinds />
+      {some.map((turn, index) => (
+        <section key={index} className="min-w-0">
+          {turns.length > 1 && <h3 className="truncate pb-2 font-medium">{turn.said}</h3>}
+          <Steps steps={turn.steps} className="border-y" />
+        </section>
+      ))}
+    </>
   )
 }
 

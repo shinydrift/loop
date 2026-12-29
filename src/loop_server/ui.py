@@ -260,15 +260,10 @@ def create_ui(
             # The same for both, so that it does not tell which ones exist.
             text = "There is no such conversation, or it is not yours to see."
             return say("Not found", text, 404, visitor)
-        # What needs a look comes first.
-        chosen = next(
-            (i for i, one in enumerate(trace.steps) if one.failed or one.kind == "wait"), 0
-        )
         return page(
             "conversation",
             visitor=visitor,
             trace=trace,
-            chosen=chosen,
             marked=await tests.bad.marked(visitor.person, found),
             testable=[one.name for one in await tests.tested(visitor)],
         )

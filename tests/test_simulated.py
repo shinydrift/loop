@@ -2,6 +2,7 @@
 
 import argparse
 import re
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from scripted import ScriptedModel
 
 from loop_server import cli
-from loop_server.evals import BadCase, Case, evaluate
+from loop_server.evals import BadCase, Case, Shown, evaluate, turns_from
 
 ROOT = Path(__file__).parent.parent
 KEPT = "person: yes, in role"
@@ -73,6 +74,11 @@ async def test_a_person_talks_to_the_agent_until_they_are_done(queue, settings):
     )
     assert [turn.said for turn in result.turns] == ["Hello.", "How much?", "Bye.", "end"]
     assert result.turns[3].answer.startswith("answer 4")
+    assert [step["name"] for step in result.turns[3].steps] == ["Model wrote the answer"]
+    # Older results only have the text.
+    assert turns_from(result.text, None) == [replace(turn, steps=()) for turn in result.turns]
+    used = "Person: a\n\nb\n   (x)\n   (y, failed)\nAgent: (nothing)"
+    assert turns_from(used, None) == [Shown("a\n\nb", "(nothing)")]
     assert result.problems == ["is brief (long)"] and not result.void
     assert [verdict.met for _, verdict in result.verdicts] == [True, False]
     assert (costs.agents, costs.simulation, costs.total) == (4, 3, 7)

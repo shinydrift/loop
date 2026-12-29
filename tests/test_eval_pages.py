@@ -26,6 +26,7 @@ from test_custom import sql
 from loop_server.evals import Case, Costs, Result, Shown, Verdict, load
 from loop_server.retention import delete_old
 from loop_server.scores import Scores, folder
+from loop_server.traces import Step
 
 MODEL = "anthropic:claude-sonnet-5-6"
 
@@ -207,7 +208,8 @@ async def test_results_and_whether_people_agree(queue, agents, enter):  # noqa: 
         Result("email/missing-price"),
         Result("email/thanks-only", ["The plan"], void=True),
     )
-    turns = [Shown("Hi\0", "Hello", ["ask_agent", "ask_agent"])]
+    step = Step("tool", "Ask an agent", now := datetime.now(UTC), now, facts=[("Got back", "x\0")])
+    turns = [Shown("Hi\0", "Hello", steps=[step.plain()])]
     second = await keep(queue, Result("email/missing-price", ["One"], verdicts=[goal], turns=turns))
     runs = await Scores(queue.pool).runs()
     assert [(run.passed, run.cases, run.void) for run in runs] == [(0, 1, 0), (1, 2, 1)]
@@ -224,9 +226,16 @@ async def test_results_and_whether_people_agree(queue, agents, enter):  # noqa: 
     assert "<b>no" not in admin.page.text and "Names <b>no" in words(admin.page)
     [shown] = admin.data["tests"]
     [result] = shown["results"]
-    assert result["turns"] == [
-        {"said": "Hi", "is_text": False, "answer": "Hello", "tools": ["Ask an agent"]}
-    ]
+    [turn] = result["turns"]
+    assert (turn["said"], turn["is_text"], turn["answer"]) == ("Hi", False, "Hello")
+    [step] = turn["steps"]
+    assert (step["name"], step["time"]) == ("Ask an agent", "0.0 s")
+    assert step["facts"] == [{"what": "Got back", "text": "x"}]
+    # A result from before this was kept shows what its test asks.
+    await admin.get(f"/evals/runs/{first}")
+    old = {one["name"]: one["results"] for one in admin.data["tests"]}["email/receipt"]
+    [turn] = next(one["turns"] for one in old if one["turns"])
+    assert turn["said"].startswith("From ") and turn["is_text"] and turn["answer"] == "Hello there"
     # It passed in the run before.
     assert (result["was"], result["verdicts"][0]["agrees"]) == (True, None)
     path = f"/evals/runs/{second}"

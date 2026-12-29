@@ -367,9 +367,8 @@ async def test_the_steps_with_a_yes_in_between(queue, settings, browser):
         "Send",
         "Model wrote the answer",
     ]
-    # The wait is chosen by itself, as it needs a look. It does not count as work.
+    # The wait does not count as work.
     shown = data(page)
-    assert shown["chosen"] == 1
     assert "Yes, by bob@acme.test" in facts(page, 1) and "go on" in facts(page, 1)
     assert re.fullmatch(r"\d\.\d s", shown["turn"]["time"]) and shown["turn"]["cost"] == "$2.00"
     assert shown["waited"] == "1 h 0 min"

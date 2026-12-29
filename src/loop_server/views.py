@@ -6,6 +6,7 @@ these functions give away. Times, durations and amounts come as words, in the pe
 """
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -17,7 +18,7 @@ from loop_server.connections import MODES
 from loop_server.custom import CustomAgent
 from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
 from loop_server.eval_pages import Tested
-from loop_server.evals import NOW, Case
+from loop_server.evals import NOW, Case, turns_from
 from loop_server.formats import from_slack
 from loop_server.goals import READ, Standing
 from loop_server.health import Health
@@ -31,7 +32,7 @@ from loop_server.questions import Asked as Question
 from loop_server.schedules import Schedule
 from loop_server.scores import EvalResult, EvalRun, Last
 from loop_server.suggestions import SUGGESTED, Finding, Made
-from loop_server.traces import ITSELF, Trace, Turn, tool_name
+from loop_server.traces import ITSELF, Trace, Turn
 from loop_server.visits import Visitor
 from loop_server.wording import show_hidden
 
@@ -177,7 +178,6 @@ RUNNING = ("In progress", "Waiting for a yes")
 def _conversation(
     visitor: Visitor,
     trace: Trace,
-    chosen: int,
     marked: Mapping[UUID, str],
     testable: list[str],
 ) -> Data:
@@ -198,22 +198,15 @@ def _conversation(
         ],
         "has_more": trace.has_more,
         "waited": took(trace.waited) if trace.waited else "",
-        "chosen": chosen,
         "is_running": any(one.outcome in RUNNING for one in trace.turns),
-        "steps": [
-            {
-                "kind": step.kind,
-                "name": step.name,
-                "depth": step.depth,
-                "failed": step.failed,
-                "is_open": step.is_open,
-                "left": round(min(step.left, 99), 2),
-                "width": round(step.width, 2),
-                "time": took(step.seconds),
-                "facts": [{"what": what, "text": text} for what, text in step.facts],
-            }
-            for step in trace.steps
-        ],
+        "steps": [_step(step.plain()) for step in trace.steps],
+    }
+
+
+def _step(kept: Mapping[str, Any]) -> Data:
+    return {
+        **{key: one for key, one in kept.items() if key != "seconds"},
+        "time": took(kept["seconds"]),
     }
 
 
@@ -557,7 +550,12 @@ def _eval_run(
     ratings: Mapping[tuple[int, int], bool],
     agreement: tuple[int, int] | None,
     there: set[str],
+    cases: Mapping[str, Case],
 ) -> Data:
+    def older(result: EvalResult, cases: Mapping[str, Case]) -> list[Data]:
+        """From before what was said was kept."""
+        return [asdict(turn) for turn in turns_from(result.answer, cases.get(result.name))]
+
     def shown(result: EvalResult) -> Data:
         old = before.get(result.name)
         return {
@@ -579,12 +577,10 @@ def _eval_run(
                     "said": turn["said"],
                     "is_text": turn["is_text"],
                     "answer": turn["answer"],
-                    "tools": list(dict.fromkeys(tool_name(tool) for tool in turn["tools"])),
+                    "steps": [_step(step) for step in turn.get("steps", ())],
                 }
-                for turn in result.turns
-            ]
-            or [{"said": "", "is_text": True, "answer": result.answer, "tools": []}]
-            * bool(result.answer),
+                for turn in result.turns or older(result, cases)
+            ],
             "side": result.side,
             "was": old.passed if old and result.side == NOW else None,
         }

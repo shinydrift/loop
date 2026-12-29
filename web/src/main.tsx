@@ -32,7 +32,7 @@ function Page({ payload }: { payload: Payload }) {
     case "conversations":
       return <ConversationsPage data={payload.data} isAdmin={isAdmin} />
     case "conversation":
-      return <ConversationPage key={payload.data.turn.id} data={payload.data} />
+      return <ConversationPage key={payload.data.turn.thread} data={payload.data} />
     case "agents":
       return <AgentsPage data={payload.data} isAdmin={isAdmin} />
     case "agent":
