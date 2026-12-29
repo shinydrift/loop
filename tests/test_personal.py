@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from typing import Annotated
 
 import pytest
 import pytest_asyncio
@@ -11,7 +12,7 @@ from aiohttp.test_utils import TestServer
 from cryptography.fernet import Fernet
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_request
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from scripted import ScriptedModel
 from test_crash import until
 from test_custom import ask, sql
@@ -32,6 +33,9 @@ from loop_server.worker import Worker
 ALICE, BOB = "alice@acme.test", "bob@acme.test"
 KEY = Fernet.generate_key().decode()
 ISSUES = {"owner": "acme", "repo": "shop"}
+# GitHub refuses calls that do not have these in the headers too.
+InOwner = Annotated[str, Field(json_schema_extra={"x-mcp-header": "owner"})]
+InRepo = Annotated[str, Field(json_schema_extra={"x-mcp-header": "repo"})]
 
 
 class FakeGitHub:
@@ -101,7 +105,7 @@ async def mcp(monkeypatch):
     seen = []
 
     @server.tool
-    def list_issues(owner: str, repo: str) -> str:
+    def list_issues(owner: InOwner, repo: InRepo) -> str:
         token = get_http_request().headers["authorization"]
         seen.append(token)
         if repo == "broken":
@@ -236,6 +240,34 @@ async def test_each_person_gets_their_own_access(queue, settings, github, sign_i
     alice, bob, carol, nobody = await tool_results(queue)
     assert "secret plan of acme/shop for Bearer alices" in alice and "bobs" in bob
     assert "have not connected GitHub" in carol and "only works in Slack" in nobody
+
+
+async def test_what_github_wants_in_the_headers_is_sent(queue, settings, sign_ins, mcp):
+    # loop's own copy of the tool says nothing about headers. Only GitHub's list does.
+    [ours] = [tool for tool in services.GITHUB_TOOLS if tool.name == "list_issues"]
+    assert "x-mcp-header" not in str(ours.input_schema)
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    async with serving(make_worker(queue, settings, sign_ins)):
+        await finish(queue, await queue.enqueue("issues?", requested_by=ALICE))
+    assert "secret plan of acme/shop" in (await tool_results(queue))[0]
+
+
+@pytest.mark.parametrize("status", [401, 500])
+async def test_when_github_does_not_answer(queue, settings, sign_ins, monkeypatch, status):
+    async def refuse(_):
+        return web.Response(status=status, text="alices")
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", refuse)
+    real = services.github_tools
+    await sign_ins.save(ALICE, "a", {"access_token": "alices"})
+    async with TestServer(app) as server:
+        url = str(server.make_url("/mcp"))
+        monkeypatch.setattr(services, "github_tools", lambda pool, signs: real(pool, signs, url))
+        async with serving(make_worker(queue, settings, sign_ins)):
+            [run] = await finish(queue, await queue.enqueue("issues?", requested_by=ALICE))
+    [result] = await tool_results(queue)
+    assert run.status == "succeeded" and "did not answer" in result and "alices" not in result
 
 
 async def test_each_message_in_a_conversation_uses_the_senders_access(

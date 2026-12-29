@@ -3,6 +3,7 @@
 import asyncio
 import re
 from types import SimpleNamespace
+from typing import Annotated
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -12,6 +13,7 @@ import uvicorn
 from cryptography.fernet import Fernet
 from fastmcp import FastMCP
 from httpx import ASGITransport, AsyncClient
+from pydantic import Field
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse, RedirectResponse
@@ -35,6 +37,8 @@ from loop_server.worker import Worker
 ADA, ALICE, BOB = "ada@acme.test", "alice@acme.test", "bob@acme.test"
 BASE = "http://127.0.0.1:8000"
 JOB = {"name": "tickets", "instructions": "Look after tickets.", "tools": ["tracker"]}
+# The tracker refuses calls that do not have the project in the headers too.
+Project = Annotated[str, Field(json_schema_extra={"x-mcp-header": "project"})]
 
 
 class Tracker:
@@ -59,7 +63,7 @@ class Tracker:
             return f"made {title}"
 
     def describe(self, text):
-        def list_tickets(project: str) -> str:
+        def list_tickets(project: Project) -> str:
             self.seen.append(("list", project, self.token))
             return f"tickets of {project} for {self.token}"
 
