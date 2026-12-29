@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest_asyncio
 from aiohttp import WSMsgType, web
@@ -623,15 +624,21 @@ async def test_the_owner_of_an_inbox_hears_once_that_drafts_wait(queue, slack):
     assert len(slack.calls["chat.postMessage"]) == 1
 
 
-async def test_who_asked_hears_that_an_asked_agent_waits(queue, slack):
+async def test_who_asked_hears_that_an_asked_agent_waits(queue, slack, monkeypatch):
     await slack.event("UALICE", "one", ts="5.0")
     asker = await queue.claim(30, 5)
     asked = await queue.ask(asker.id, "c1", "helper", "q", "q", "custom:x")
     await queue.wait(asker)
+    # The limit can be reached just after loop looked for that, and before it looks for slow ones.
+    tell_limit = slack.delivery.tell_limit
+    monkeypatch.setattr(slack.delivery, "tell_limit", AsyncMock(return_value=False))
     run, _ = await limit(queue)
     assert run.id == asked.id
     async with queue.pool.connection() as conn:
         await conn.execute("update runs set created_at = now() - interval '2 minutes'")
+    await asyncio.sleep(0.3)
+    assert slack.texts("D1") == []
+    monkeypatch.setattr(slack.delivery, "tell_limit", tell_limit)
     [text] = await slack.said("D1", 1)
     assert "spending limit is reached" in text
     await asyncio.sleep(0.3)
