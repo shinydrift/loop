@@ -7,7 +7,6 @@ from web/ is in the folder static, and nothing is loaded from anywhere else.
 
 import html
 import json
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +64,6 @@ def whole(data: dict[str, Any]) -> str:
     )
 
 
-@cache
 def _loaded() -> str:
     """The files that the build made for the first page."""
     try:

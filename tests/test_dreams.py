@@ -1,6 +1,7 @@
 """Dreaming: what is reread at night, what is suggested in the morning, and that a yes decides."""
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -83,12 +84,16 @@ def tomorrow(hour=0):
     return day.replace(hour=hour, minute=0, second=0, microsecond=0)
 
 
-def make_worker(queue, settings, model, shared, known=None):  # noqa: F811
+def make_worker(queue, settings, model, shared, known=None, looks_at_clock=False):  # noqa: F811
     built = build_agents(model, queue, shared=shared, known=known)
     worker = Worker(
         queue, built["assistant"], settings, built, CustomBuilder(model, queue, known=known).build
     )
     worker.suggestions = Suggestions(queue.pool, Admin(queue.pool, shared), known)
+    # Most tests say when it is night. Without this, those that run between midnight and 18:30 UTC
+    # get a second dream, of the night that has just been in Kolkata.
+    if not looks_at_clock:
+        worker._tidied_at = time.monotonic()
     return worker
 
 
@@ -519,7 +524,7 @@ async def test_a_night_has_a_limit_of_its_own_and_can_be_off(
     hour = datetime.now(UTC) + timedelta(hours=14)
     for limit, expected in ((0, 0), (1, 1 if hour.hour >= 3 else 0)):
         off = settings.model_copy(update={"max_dream_usd": Decimal(limit)})
-        async with serving(make_worker(queue, off, ScriptedModel(), shared)):
+        async with serving(make_worker(queue, off, ScriptedModel(), shared, looks_at_clock=True)):
             await asyncio.sleep(0.3)
         assert len(await dreaming(queue)) == expected
 

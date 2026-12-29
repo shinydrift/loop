@@ -111,7 +111,9 @@ function Rows({ rows }: { rows: AgentRow[] }) {
             <TableCell className="text-right whitespace-nowrap tabular-nums max-md:hidden">
               {count(row.runs, "run")}
               <div
-                className={row.failed ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
+                className={
+                  row.failed ? "text-xs text-destructive" : "text-xs text-muted-foreground"
+                }
               >
                 {row.failed || "None"} failed
               </div>
@@ -175,12 +177,10 @@ function NewAgent({ data }: { data: Agents }) {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New agent</DialogTitle>
-          <DialogDescription>
-            It starts with no tools. You add them on its page.
-          </DialogDescription>
+          <DialogDescription>It starts with no tools. You add them on its page.</DialogDescription>
         </DialogHeader>
         <Form action="/agents" done="Agent created" className="grid gap-5">
-          {data.problem && <Problem>{data.problem}</Problem>}
+          {data.problem && <Problem isInCard>{data.problem}</Problem>}
           <Field label="Name">
             {(id) => (
               <Input

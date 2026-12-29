@@ -233,7 +233,7 @@ function NewGoal({ data }: { data: Goals }) {
             Count something that loop records, or have a model read the answers.
           </DialogDescription>
         </DialogHeader>
-        {data.problem && <Problem>{data.problem}</Problem>}
+        {data.problem && <Problem isInCard>{data.problem}</Problem>}
         <Tabs defaultValue={wasRead ? "read" : "count"}>
           {data.most_usd && (
             <TabsList className="w-full">

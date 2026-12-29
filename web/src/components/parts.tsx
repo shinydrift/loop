@@ -105,9 +105,19 @@ export function Nothing({
   )
 }
 
-export function Problem({ children }: { children: React.ReactNode }) {
+/** What went wrong. It is a card, but not where it is in one already. */
+export function Problem({
+  children,
+  isInCard = false,
+}: {
+  children: React.ReactNode
+  isInCard?: boolean
+}) {
   return (
-    <Alert variant="destructive">
+    <Alert
+      variant="destructive"
+      className={cn(isInCard && "rounded-none border-0 bg-transparent p-0")}
+    >
       <CircleAlertIcon />
       <AlertDescription>{children}</AlertDescription>
     </Alert>

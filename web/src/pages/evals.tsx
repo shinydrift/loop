@@ -192,9 +192,7 @@ function Result({ one }: { one: Evals["results"][number] }) {
               </div>
             ))}
             {one.answer && (
-              <Said className="max-h-80 overflow-auto border-l-2 pl-4">
-                {one.answer}
-              </Said>
+              <Said className="max-h-80 overflow-auto border-l-2 pl-4">{one.answer}</Said>
             )}
           </CollapsibleContent>
         </Collapsible>

@@ -32,25 +32,25 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
         title="Conversations"
         below={
           <>
-        <Tabs value={data.show} onValueChange={(show) => filter(show, data.agent)}>
-          <TabsList aria-label="Which conversations">
-            {data.shows.map((one) => (
-              <TabsTrigger key={one.value} value={one.value}>
-                {one.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-        <Choose
-          aria-label="Agent"
-          className="max-md:w-full md:ml-auto"
-          value={data.agent}
-          onChange={(agent) => filter(data.show, agent)}
-          options={[
-            { value: "", label: "All agents" },
-            ...data.agents.map((name) => ({ value: name, label: name })),
-          ]}
-        />
+            <Tabs value={data.show} onValueChange={(show) => filter(show, data.agent)}>
+              <TabsList aria-label="Which conversations">
+                {data.shows.map((one) => (
+                  <TabsTrigger key={one.value} value={one.value}>
+                    {one.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            <Choose
+              aria-label="Agent"
+              className="max-md:w-full md:ml-auto"
+              value={data.agent}
+              onChange={(agent) => filter(data.show, agent)}
+              options={[
+                { value: "", label: "All agents" },
+                ...data.agents.map((name) => ({ value: name, label: name })),
+              ]}
+            />
           </>
         }
       >

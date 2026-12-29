@@ -1,10 +1,10 @@
 """The numbers on the health page, against runs whose times and costs are known."""
 
-import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from pages import data, payload, words
 from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
 from test_asking import make_worker as with_agents
 from test_custom import sql
@@ -206,15 +206,17 @@ async def test_the_page(queue, browser):  # noqa: F811
     await ran(queue, *took(2, "failed"), status="failed", error="<b>no</b>", requested_by=ALICE)
     await enter(browser, queue, BOB)
     page = await browser.get("/health")
-    assert page.status_code == 200 and "what was done for you" in page.text
-    assert "&lt;b&gt;no" not in page.text and ITS_UPKEEP not in page.text
+    assert page.status_code == 200 and not payload(page)["visitor"]["is_admin"]
+    assert "<b>no" not in words(page) and ITS_UPKEEP not in words(page)
     await as_admin(browser, queue)
-    page = (await browser.get("/health")).text
-    assert "&lt;b&gt;no" in page and "<b>no" not in page and "limit $10.00" in page
-    assert len(re.findall(r'class="day"', page)) == 14
+    page = await browser.get("/health")
+    assert "<b>no" in words(page) and "<b>no" not in page.text
+    shown = data(page)
+    assert (shown["runs"], shown["failed"], shown["day_limit"]) == (2, 1, "$10.00")
+    assert len(shown["chart"]) == 7 and shown["chart"][-1]["done"] == 1
     for query in ("?days=30", "?days=1", "?days=x", "?agent=nobody", "?agent=loop&days=30"):
         assert (await browser.get(f"/health{query}")).status_code == 200
-    assert 'class="day"' not in (await browser.get("/health?days=1")).text
+    assert len(data(await browser.get("/health?days=1"))["chart"]) == 1
     browser.cookies.clear()
     assert (await browser.get("/health")).status_code == 401
 

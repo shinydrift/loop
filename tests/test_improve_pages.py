@@ -1,11 +1,10 @@
 """The pages on what agents ask each other, what loop suggests, and how the practice cases went."""
 
-import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from html import unescape
 
 import pytest
+from pages import data, key, payload, words
 from scripted import ScriptedModel
 from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
 from test_asking import make_worker as with_agents
@@ -23,10 +22,6 @@ from loop_server.memory import Memory
 from loop_server.retention import delete_old
 from loop_server.roles import Roles
 from loop_server.scores import Scores, folder
-
-
-def key(page):
-    return re.search(r'name="key" value="(\w+)"', page.text)[1]
 
 
 async def passed_on(queue, asker_run, agent="handbook", ago=timedelta(), **values):
@@ -57,9 +52,9 @@ async def test_a_real_question_between_agents(queue, one_at_a_time, browser):  #
 
     await enter(browser, queue, BOB)
     page = await browser.get("/between")
-    assert "How many days carry over?" in page.text and "<option>handbook</option>" in page.text
-    [link] = re.findall(r'href="(/conversations/[^"]*)"', page.text)
-    assert (await browser.get(unescape(link))).status_code == 200
+    assert "How many days carry over?" in words(page) and data(page)["agents"] == ["handbook"]
+    [shown] = data(page)["asked"]
+    assert (await browser.get(shown["link"])).status_code == 200
 
 
 async def test_who_asked_whom(queue, browser, monkeypatch):  # noqa: F811
@@ -87,9 +82,10 @@ async def test_who_asked_whom(queue, browser, monkeypatch):  # noqa: F811
     assert (await browser.get("/between")).status_code == 401
     await enter(browser, queue, BOB)
     page = await browser.get("/between")
-    assert "Five &lt;b&gt;" in page.text and "/between?before=" in page.text
+    assert "Five <b>" in words(page) and "Five <b>" not in page.text
+    assert data(page)["more"].startswith("/between?before=")
     page = await browser.get("/between", params={"agent": "nobody", "before": "x" * 30})
-    assert "No agent asked another one" in page.text
+    assert data(page)["pairs"] == [] and data(page)["asked"] == []
 
 
 async def test_a_suggestion_is_approved_on_its_page(
@@ -107,7 +103,7 @@ async def test_a_suggestion_is_approved_on_its_page(
     await Roles(queue.pool).give(BOB, "builder", "test")
     await enter(browser, queue, BOB)
     page = await browser.get("/suggestions")
-    assert NOTE not in page.text and "What people ran into" not in page.text
+    assert NOTE not in words(page) and data(page)["findings"] == []
     # Someone else's, even with a key of their own.
     other = {"key": key(await browser.get("/agents")), "id": str(first.id)}
     page = await browser.post("/suggestions", data={**other, "answer": "approve"})
@@ -115,8 +111,9 @@ async def test_a_suggestion_is_approved_on_its_page(
 
     await enter(browser, queue, ALICE)
     page = await browser.get("/suggestions")
-    assert NOTE in page.text and WHY in page.text
-    assert f"/conversations/{source.thread_id}?run={source.id}" in page.text
+    [shown] = data(page)["waiting"]
+    assert NOTE in shown["shown"] and WHY in shown["why"]
+    assert shown["link"] == f"/conversations/{source.thread_id}?run={source.id}"
     form = {"key": key(page), "id": str(first.id), "answer": "approve"}
     for wrong, status in (
         ({"key": "x"}, 403),
@@ -128,13 +125,13 @@ async def test_a_suggestion_is_approved_on_its_page(
     assert await Memory(queue.pool).notes(ALICE) == []
     page = await browser.post("/suggestions", data=form)
     assert (page.status_code, page.headers["location"]) == (303, "/suggestions")
-    assert "Approved, being saved" in (await browser.get("/suggestions")).text
+    assert data(await browser.get("/suggestions"))["decided"][0]["status"] == "approved"
     # A second answer changes nothing.
     await browser.post("/suggestions", data=form | {"answer": "decline"})
     worker = at_night(queue, settings, ScriptedModel(), shared)
     assert await worker.suggestions.save_next()
     page = await browser.get("/suggestions")
-    assert "Approved and saved" in page.text and "Nothing is waiting" in page.text
+    assert data(page)["decided"][0]["status"] == "saved" and data(page)["waiting"] == []
     assert [note.text for note in await Memory(queue.pool).notes(ALICE)] == [NOTE]
 
 
@@ -156,11 +153,11 @@ async def test_declining_and_what_people_ran_into(
     )
     await as_admin(browser, queue)
     page = await browser.get("/suggestions")
-    assert "No &lt;i&gt;refunds" in page.text
+    assert "No <i>refunds" in words(page) and "<i>refunds" not in page.text
     await browser.post(
         "/suggestions", data={"key": key(page), "id": str(one.id), "answer": "decline"}
     )
-    assert "Declined" in (await browser.get("/suggestions")).text
+    assert data(await browser.get("/suggestions"))["decided"][0]["status"] == "declined"
     assert await Memory(queue.pool).notes(ALICE) == []
 
 
@@ -183,7 +180,7 @@ async def keep(scores, *results, model="anthropic:claude-opus-5-6", rename=None)
 
 async def test_results_of_practice_cases(queue, scores, browser):  # noqa: F811
     await as_admin(browser, queue)
-    assert "No results yet" in (await browser.get("/evals")).text
+    assert data(await browser.get("/evals"))["runs"] == []
 
     answers = [("Names <b>no</b> date", Verdict(met=False, reason="It did.\0"))]
     first = await keep(
@@ -209,13 +206,16 @@ async def test_results_of_practice_cases(queue, scores, browser):  # noqa: F811
     assert email.failing == ["email/receipt"]
 
     page = await browser.get("/evals", params={"run": str(first)})
-    assert "Names &lt;b&gt;no" in page.text and "Hello there" in page.text
-    assert "Did not count" in page.text and "0 of 1 goals met" in page.text
-    assert "Hello there" not in (await browser.get("/evals", params={"run": "x"})).text
+    assert "Names <b>no" in words(page) and "Hello there" in words(page)
+    assert "<b>no" not in page.text
+    [missed] = [one for one in data(page)["results"] if one["verdicts"]]
+    assert (missed["met"], missed["verdicts"][0]["reason"]) == (0, "It did.")
+    assert "Hello there" not in words(await browser.get("/evals", params={"run": "x"}))
     await enter(browser, queue, BOB)
     page = await browser.get("/evals")
-    assert page.status_code == 403 and "Hello there" not in page.text
-    assert 'href="/evals"' not in page.text
+    assert page.status_code == 403 and "Hello there" not in words(page)
+    # Without this, the menu does not have the page.
+    assert payload(page)["visitor"]["is_admin"] is False
 
 
 async def test_old_results_from_real_work_lose_their_text(queue, scores):

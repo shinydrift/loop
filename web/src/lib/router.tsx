@@ -43,13 +43,7 @@ function keepScroll() {
   history.replaceState({ scroll: window.scrollY }, "")
 }
 
-export function RouterProvider({
-  first,
-  children,
-}: {
-  first: Payload
-  children: React.ReactNode
-}) {
+export function RouterProvider({ first, children }: { first: Payload; children: React.ReactNode }) {
   const [payload, setPayload] = React.useState(first)
   const [path, setPath] = React.useState(location.pathname)
   const [busy, setBusy] = React.useState(false)

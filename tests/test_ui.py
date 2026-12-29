@@ -15,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from httpx import ASGITransport, AsyncClient
 from langchain_core.tools import tool
+from pages import data, payload, words
 from scripted import ScriptedModel
 from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
 from test_asking import make_worker as with_agents
@@ -125,7 +126,12 @@ async def as_admin(browser, queue):
 
 def names(page):
     """The steps of a conversation, in their order."""
-    return re.findall(r'<span class="what"[^>]*>([^<]*)<', page.text)
+    return [step["name"] for step in data(page)["steps"]]
+
+
+def facts(page, step):
+    """What the browser shows once that step is chosen."""
+    return "\n".join(f"{one['what']}: {one['text']}" for one in data(page)["steps"][step]["facts"])
 
 
 async def show(browser, shown, **query):
@@ -134,7 +140,7 @@ async def show(browser, shown, **query):
 
 async def test_signing_in_with_google(queue, browser):
     page = await browser.get(LIST)
-    assert page.status_code == 401 and 'href="/sign-in?then=%2Fconversations"' in page.text
+    assert page.status_code == 401 and data(page)["link"] == "/sign-in?then=%2Fconversations"
     await sql(queue, KNOWN, BOB)
     browser.google.signs_in("Bob@acme.test")
     asked = await begin(browser)
@@ -149,14 +155,14 @@ async def test_signing_in_with_google(queue, browser):
     [form] = browser.google.forms
     assert len(form["code_verifier"]) > 42 and form["redirect_uri"] == asked["redirect_uri"]
     page = await browser.get(LIST)
-    assert page.status_code == 200 and BOB in page.text
-    assert "script" not in page.headers["content-security-policy"]
+    assert page.status_code == 200 and payload(page)["visitor"]["person"] == BOB
+    assert "script-src 'self';" in page.headers["content-security-policy"]
     assert page.headers["cache-control"] == "no-store"
     # The answer from Google works once.
     assert (await browser.get("/signed-in", params=answer)).status_code == 400
 
     secret = browser.cookies["loop_visit"]
-    assert "signed out" in (await browser.post("/sign-out")).text
+    assert "signed out" in words(await browser.post("/sign-out"))
     browser.cookies.set("loop_visit", secret)
     assert (await browser.get(LIST)).status_code == 401
 
@@ -170,7 +176,7 @@ async def test_who_is_not_let_in(queue, browser):
         params = {"code": code, "state": state or asked["state"]}
         page = await browser.get("/signed-in", params=params)
         assert (await browser.get(LIST)).status_code == 401
-        return page.status_code, page.text
+        return page.status_code, words(page)
 
     google = browser.google
     google.signs_in(BOB)
@@ -202,7 +208,7 @@ async def test_who_is_not_let_in(queue, browser):
 async def test_signing_in_leads_back_to_the_page_but_never_to_another_site(queue, browser):
     path = f"{LIST}/{uuid4()}?run=1&step=2"
     page = await browser.get(path)
-    assert f"then={quote_plus(path)}" in page.text
+    assert data(page)["link"] == f"/sign-in?then={quote_plus(path)}"
     assert (await enter(browser, queue, BOB, path)).headers["location"] == path
     for odd in (
         "https://evil.test",
@@ -242,8 +248,9 @@ async def test_times_are_in_the_timezone_from_slack(queue, browser):
     )
     await sql(queue, "update runs set created_at = '2025-03-01 20:00+00' where id = %s", run.id)
     await enter(browser, queue, BOB)
-    page = (await browser.get(LIST)).text
-    assert "Times are in Asia/Tokyo" in page and "02 Mar 2025" in page
+    page = await browser.get(LIST)
+    assert payload(page)["visitor"]["timezone"] == "Asia/Tokyo"
+    assert data(page)["turns"][0]["at"] == "02 Mar 2025"
 
 
 async def test_the_cookies_only_go_over_https_on_a_real_server(queue, database_url, google):
@@ -277,25 +284,25 @@ async def test_admins_see_everything_and_others_only_their_own(queue, settings, 
     await queue.enqueue("Notes of Bob", requested_by=BOB, agent=DREAMER)
 
     await enter(browser, queue, BOB)
-    page = (await browser.get(LIST)).text
-    assert "Bob&#39;s question" in page and "Alice&#39;s" not in page and "program" not in page
-    page = (await show(browser, b)).text
-    assert "answer 1: Bob&#39;s question" in page and "Alice in a thread" not in page
+    page = words(await browser.get(LIST))
+    assert "Bob's question" in page and "Alice's" not in page and "program" not in page
+    page = words(await show(browser, b))
+    assert "answer 1: Bob's question" in page and "Alice in a thread" not in page
     for run in (a, api):
         assert (await show(browser, run)).status_code == 404
     # Nor by naming the run of someone else in a conversation of their own.
-    assert "Alice in a thread" not in (await show(browser, b, run=shared.id)).text
+    assert "Alice in a thread" not in words(await show(browser, b, run=shared.id))
     assert (await browser.get(f"{LIST}/{uuid4()}")).status_code == 404
     assert (await browser.get(f"{LIST}/nonsense")).status_code == 404
 
     await as_admin(browser, queue)
-    page = (await browser.get(LIST)).text
-    assert "Alice&#39;s question" in page and "From a program" in page
+    page = words(await browser.get(LIST))
+    assert "Alice's question" in page and "From a program" in page
     # The conversation that both wrote in is there once, with its newest message.
-    assert "Alice in a thread" in page and "Bob&#39;s question" not in page
+    assert "Alice in a thread" in page and "Bob's question" not in page
     assert "Notes of Bob" not in page
-    page = (await show(browser, b)).text
-    assert "Bob&#39;s question" in page and "Alice in a thread" in page
+    page = words(await show(browser, b))
+    assert "Bob's question" in page and "Alice in a thread" in page
 
     # Losing the role counts at once.
     await Roles(queue.pool).give(ALICE, "member", "test")
@@ -315,13 +322,13 @@ async def test_filters_and_older_pages(queue, browser, monkeypatch):
     async def titles(**query):
         page = await browser.get(LIST, params=query)
         assert page.status_code == 200
-        return re.findall(r'<a href="/conversations/[^"]+">([^<]*)<', page.text), page.text
+        return [turn["title"] for turn in data(page)["turns"]], data(page)
 
     first, page = await titles()
     assert first == ["wants a yes", "message 2"]
-    older = re.search(r'before=(\d+)">Older', page)[1]
+    older = re.fullmatch(r"/conversations\?before=(\d+)", page["more"])[1]
     second, page = await titles(before=older)
-    assert second == ["message 1", "message 0"] and "Older" not in page and "Newest" in page
+    assert second == ["message 1", "message 0"] and page["more"] is None and page["newest"] == LIST
     assert (await titles(show="failed"))[0] == ["message 0"]
     assert (await titles(show="waiting"))[0] == ["wants a yes"]
     assert (await titles(show="mine"))[0] == ["message 2", "message 1"]
@@ -343,7 +350,7 @@ async def test_the_steps_with_a_yes_in_between(queue, settings, browser):
     async with serving(worker):
         [action] = await waiting(queue, run)
         page = await show(browser, run)
-        assert "Waiting for a yes" in names(page) and "so far" in page.text
+        assert "Waiting for a yes" in names(page) and data(page)["steps"][-1]["is_open"]
         await queue.decide(run.id, action.id, True, "go on", BOB)
         await finish(queue, run)
     # The yes took an hour.
@@ -360,12 +367,12 @@ async def test_the_steps_with_a_yes_in_between(queue, settings, browser):
         "Model wrote the answer",
     ]
     # The wait is chosen by itself, as it needs a look. It does not count as work.
-    assert "Yes, by bob@acme.test" in page.text and "go on" in page.text
-    assert re.search(r"\d\.\d s of work, \$2\.00\. Waiting for a person: 1 h 0 min", page.text)
-    page = await show(browser, run, step=2)
-    assert "sent &lt;b&gt;today&lt;/b&gt;" in page.text and "<b>today" not in page.text
-    for odd in ("99", "-1", "x", "9" * 40):
-        assert (await show(browser, run, step=odd)).status_code == 200
+    shown = data(page)
+    assert shown["chosen"] == 1
+    assert "Yes, by bob@acme.test" in facts(page, 1) and "go on" in facts(page, 1)
+    assert re.fullmatch(r"\d\.\d s", shown["turn"]["time"]) and shown["turn"]["cost"] == "$2.00"
+    assert shown["waited"] == "1 h 0 min"
+    assert "sent <b>today</b>" in facts(page, 2) and "<b>today" not in page.text
 
 
 async def test_an_agent_that_loop_asked_is_shown_inside(queue, one_at_a_time, browser):  # noqa: F811
@@ -385,12 +392,11 @@ async def test_an_agent_that_loop_asked_is_shown_inside(queue, one_at_a_time, br
         "Model wrote the answer",
         "Model wrote the answer",
     ]
-    depths = re.findall(r"padding-left: (\d+)px", page.text)
-    assert depths == ["0", "0", "18", "18", "18", "0"]
-    assert "$4.00" in page.text  # Of both together.
+    assert [step["depth"] for step in data(page)["steps"]] == [0, 0, 1, 1, 1, 0]
+    assert data(page)["turn"]["cost"] == "$4.00"  # Of both together.
     # It is not a conversation of its own, and is found by the agent's name.
-    page = (await browser.get(LIST, params={"agent": "handbook"})).text
-    assert page.count('<td class="name">') == 1 and "How many days?" in page
+    page = await browser.get(LIST, params={"agent": "handbook"})
+    assert [turn["title"] for turn in data(page)["turns"]] == ["How many days?"]
     asked = await (
         await sql(queue, "select thread_id from runs where asked_by = %s", run.id)
     ).fetchone()
@@ -410,7 +416,7 @@ async def test_a_run_that_failed_says_why(queue, settings, browser):
     await enter(browser, queue, BOB)
     page = await show(browser, run)
     assert names(page) == ["Model chose: Flaky", "Flaky", "Failed"]
-    assert "network &lt;down&gt;" in page.text and "network <down>" not in page.text
+    assert "network <down>" in words(page) and "network <down>" not in page.text
 
 
 async def test_an_email_and_its_draft(queue, browser):
@@ -422,11 +428,11 @@ async def test_an_email_and_its_draft(queue, browser):
     await finish_with(queue, "It costs ten euros a month.")
     [run] = await (await sql(queue, "select id, thread_id from runs where agent <> ''")).fetchall()
     await as_admin(browser, queue)
-    page = (await browser.get(LIST)).text
+    page = words(await browser.get(LIST))
     assert f"Email: {EMAIL.subject}" in page
-    page = (await browser.get(f"{LIST}/{run['thread_id']}")).text
-    assert "It costs ten euros a month." in page
-    assert "&lt;script&gt;alert(1)" in page and "<script" not in page
+    page = await browser.get(f"{LIST}/{run['thread_id']}")
+    assert "It costs ten euros a month." in words(page)
+    assert "<script>alert(1)" in words(page) and "<script>alert" not in page.text
     # Someone else's inbox is out of reach for whoever is no admin.
     await enter(browser, queue, BOB)
     assert (await browser.get(f"{LIST}/{run['thread_id']}")).status_code == 404
@@ -439,9 +445,9 @@ async def test_what_was_deleted_is_not_shown(queue, settings, browser):
     await sql(queue, "update runs set finished_at = now() - interval '99 days'")
     assert await delete_old(queue.pool, 30) == 1
     await enter(browser, queue, BOB)
-    assert "Deleted, as it is old" in (await browser.get(LIST)).text
-    page = (await show(browser, run)).text
-    assert "a secret" not in page and "$1.00" in page
+    assert "Deleted, as it is old" in words(await browser.get(LIST))
+    page = await show(browser, run)
+    assert "a secret" not in page.text and data(page)["turn"]["cost"] == "$1.00"
 
 
 async def test_records_from_before_calls_had_names(queue, browser):
@@ -461,21 +467,21 @@ async def test_records_from_before_calls_had_names(queue, browser):
         ):
             await log_event(conn, run.id, kind, **detail)
     await enter(browser, queue, BOB)
-    page = await show(browser, run, step=1)
+    page = await show(browser, run)
     tool_step = "Find issue, in jira"
     assert names(page) == [f"Model chose: {tool_step}", tool_step, tool_step]
-    assert "{&#39;words&#39;: &#39;cut o" in page.text and "first" in page.text
-    assert "Words: b" in (await show(browser, run, step=2)).text
+    assert "{'words': 'cut o" in facts(page, 1) and "first" in facts(page, 1)
+    assert "Words: b" in facts(page, 2)
 
 
 async def test_a_list_holds_the_agents_a_person_may_know(queue, browser):
     await make_agent(queue, "haiku", owner=ALICE)
     await CustomAgents(queue.pool).for_inbox(ALICE)
     await enter(browser, queue, BOB)
-    page = (await browser.get(LIST)).text
-    assert "<option>haiku</option>" in page and "<option>email" not in page
+    known = data(await browser.get(LIST))["agents"]
+    assert "haiku" in known and "email" not in known
     await as_admin(browser, queue)
-    assert "<option>email" in (await browser.get(LIST)).text
+    assert "email" in data(await browser.get(LIST))["agents"]
 
 
 def test_the_clock_stands_still_while_nothing_works():

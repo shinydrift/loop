@@ -152,7 +152,7 @@ function About({ one }: { one: Suggestion }) {
             <p className="text-muted-foreground">It comes from what people ran into.</p>
           )
         )}
-        {one.result && <Problem>{one.result}</Problem>}
+        {one.result && <Problem isInCard>{one.result}</Problem>}
       </CardContent>
     </>
   )

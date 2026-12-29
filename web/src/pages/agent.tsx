@@ -101,29 +101,29 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
       </PageHead>
       {data.trouble && <Problem>{data.trouble}</Problem>}
       {data.problem && <Problem>{data.problem}</Problem>}
-        <TabsContent value={data.tab}>
-          {data.tab === "versions" ? (
-            <Versions data={data} />
-          ) : data.tab === "knows" ? (
-            <Knows data={data} />
-          ) : (
-            <div className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
-              {/* Another version is another form. Pausing it leaves what they typed as it is. */}
-              <Setup
-                key={JSON.stringify([
-                  data.instructions,
-                  data.tools.map((one) => one.is_on),
-                  data.skills.map((one) => one.is_on),
-                  data.days,
-                  data.time,
-                  data.timezone,
-                ])}
-                data={data}
-              />
-              <Aside data={data} />
-            </div>
-          )}
-        </TabsContent>
+      <TabsContent value={data.tab}>
+        {data.tab === "versions" ? (
+          <Versions data={data} />
+        ) : data.tab === "knows" ? (
+          <Knows data={data} />
+        ) : (
+          <div className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
+            {/* Another version is another form. Pausing it leaves what they typed as it is. */}
+            <Setup
+              key={JSON.stringify([
+                data.instructions,
+                data.tools.map((one) => one.is_on),
+                data.skills.map((one) => one.is_on),
+                data.days,
+                data.time,
+                data.timezone,
+              ])}
+              data={data}
+            />
+            <Aside data={data} />
+          </div>
+        )}
+      </TabsContent>
     </Tabs>
   )
 }
@@ -199,12 +199,7 @@ function Setup({ data }: { data: Agent }) {
             </Field>
             <Field label="Timezone">
               {(id) => (
-                <Input
-                  id={id}
-                  name="timezone"
-                  defaultValue={data.timezone}
-                  autoComplete="off"
-                />
+                <Input id={id} name="timezone" defaultValue={data.timezone} autoComplete="off" />
               )}
             </Field>
           </CardContent>
@@ -219,7 +214,11 @@ function Setup({ data }: { data: Agent }) {
   )
   if (!may) return <div className="grid min-w-0 gap-3 md:gap-4">{parts}</div>
   return (
-    <Form action={pathOf(data)} hidden={change(data, "setup")} className="grid min-w-0 gap-3 md:gap-4">
+    <Form
+      action={pathOf(data)}
+      hidden={change(data, "setup")}
+      className="grid min-w-0 gap-3 md:gap-4"
+    >
       {parts}
       <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
         <span className="text-sm text-muted-foreground">Nothing is saved yet.</span>

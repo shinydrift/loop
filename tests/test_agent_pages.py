@@ -1,12 +1,12 @@
 """The pages on which people see and change agents, with the rules that also count in Slack."""
 
 import re
-from html import unescape
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from langchain_core.messages import AIMessage
+from pages import data, key, payload, words
 from scripted import ScriptedModel
 from test_custom import ask, sql
 from test_gmail import CLIENT
@@ -43,24 +43,27 @@ class Browser:
     def __init__(self, client, page=None):
         self.client, self.page = client, page
 
+    @property
+    def data(self):
+        return data(self.page)
+
     async def get(self, path):
         self.page = await self.client.get(path)
-        return unescape(self.page.text)
+        return words(self.page)
 
     async def send(self, path, agree=True, **fields):
         """Answers what is shown before the change, and makes it if there is nothing against it."""
-        key = re.search(r'name="key" value="(\w+)"', self.page.text)[1]
-        version = re.search(r'name="version" value="([\w-]+)"', self.page.text)
-        form = {"key": key, "version": version[1] if version else "", **fields}
+        mine, version = key(self.page), self.data.get("version", "")
+        form = {"key": mine, "version": version, **fields}
         self.page = await self.client.post(path, data=form)
-        shown = unescape(self.page.text)
-        if agree and self.page.status_code == 200 and 'name="sure"' in shown:
-            left = {}
-            for name, value in re.findall(
-                r'type="hidden" name="([^"]*)" value="([^"]*)"', self.page.text
-            ):
-                left.setdefault(unescape(name), []).append(unescape(value))
-            self.page = await self.client.post(path, data={**left, "sure": "yes"})
+        if self.page.status_code == 303:
+            return ""
+        shown = words(self.page)
+        if agree and payload(self.page)["page"] == "review":
+            left = {"key": mine, "sure": "yes"}
+            for name, value in self.data["form"]:
+                left.setdefault(name, []).append(value)
+            self.page = await self.client.post(path, data=left)
         return shown
 
 
@@ -105,19 +108,21 @@ def setup(agent, **changes):
 
 async def test_a_builder_makes_an_agent_and_changes_it(queue, agents, enter):
     ann = await enter(ANN)
-    assert "New agent" in await ann.get("/agents")
+    await ann.get("/agents")
+    assert ann.data["can_add"]
     text = "Find late orders.\n<b>Say</b> which."
     await ann.send("/agents", name="late-orders", instructions=text.replace("\n", "\r\n"))
     assert ann.page.headers["location"] == "/agents/late-orders"
     made = await agents.named("late-orders")
     assert (made.instructions, made.tools, made.owner) == (text, [], ANN)
 
-    page = await ann.get("/agents/late-orders")
-    assert "&lt;b&gt;Say" in ann.page.text and "in the Slack channel" in page
+    await ann.get("/agents/late-orders")
+    assert ann.data["instructions"] == text and "<b>Say" not in ann.page.text
+    assert ann.data["can_change"] and not ann.data["can_schedule"]
     changed = setup(made, instructions="Find late orders.\nBe brief.", tools=["loom", "documents"])
     shown = await ann.send("/agents/late-orders", agree=False, **changed)
     assert "2 changes to late-orders, not saved yet" in shown and "Save as version 2" in shown
-    assert "- <b>Say</b> which." in shown and "+ Be brief." in shown
+    assert "-<b>Say</b> which." in shown and "+Be brief." in shown
     assert "Look up business data, Search documents" in shown
     assert (await agents.named("late-orders")).version == made.version
 
@@ -127,7 +132,8 @@ async def test_a_builder_makes_an_agent_and_changes_it(queue, agents, enter):
     now = await agents.named("late-orders")
     assert now.instructions.endswith("Be brief.") and now.tools == ["documents", "loom"]
     versions = await ann.get("/agents/late-orders?tab=versions")
-    assert "Changed: instructions, tools" in versions and "In use" in versions
+    assert "Changed: instructions, tools" in versions
+    assert [one["number"] for one in ann.data["versions"]] == [2, 1]
     await ann.send("/agents/late-orders?tab=versions", do="restore", number="1")
     assert ann.page.headers["location"] == "/agents/late-orders?tab=versions"
     assert (await agents.named("late-orders")).instructions == text
@@ -137,13 +143,11 @@ async def test_what_was_typed_is_not_lost(queue, agents, enter):
     made, ann = await make(queue, agents), await enter(ANN)
     await ann.get("/agents")
     page = await ann.send("/agents", name="sales", instructions="Mine")
-    assert ann.page.status_code == 400 and "That name is taken" in page and "\nMine<" in page
+    assert ann.page.status_code == 400 and "That name is taken" in page
+    assert (ann.data["name"], ann.data["instructions"]) == ("sales", "Mine")
     await ann.get("/agents/sales")
     page = await ann.send("/agents/sales", **setup(made, instructions="New", tools=["nothing"]))
-    assert "No such tool: nothing" in page and "\nNew<" in page
-    await ann.get("/agents/sales")
-    page = await ann.send("/agents/sales", **setup(made, instructions="New", edit="yes"))
-    assert "\nNew<" in page and "Look at the changes" in page
+    assert "No such tool: nothing" in page and ann.data["instructions"] == "New"
     page = await ann.send("/agents/sales", **setup(made))
     assert "Nothing is different" in page
     assert (await agents.named("sales")).version == made.version
@@ -187,9 +191,8 @@ async def test_others_can_look_but_not_change(
     await known.add(made.id, ANN, "k1", "Known.")
     other = await enter(person)
     page = await other.get("/agents/sales")
-    assert "Be brief." in page and "Look at the changes" not in page and "Pause" not in page
+    assert "Be brief." in page and other.data["can_change"] is False
     assert "Known." in await other.get("/agents/sales?tab=knows")
-    # As nothing on this page is for them to send, the key is from another one.
     await other.get("/agents/sales")
     for change in CHANGES:
         here = other.page
@@ -201,7 +204,8 @@ async def test_others_can_look_but_not_change(
     assert [one.text for one in await known.entries(made.id, ANN)] == ["Known."]
     assert await Tuning(queue.pool).models() == {}
     if person == CAROL:
-        assert "New agent" not in await other.get("/agents")
+        await other.get("/agents")
+        assert not other.data["can_add"]
         await other.get("/agents/sales")
         await other.send("/agents", name="mine", instructions="x")
         assert await agents.named("mine") is None
@@ -211,9 +215,9 @@ async def test_forms_count_only_from_the_persons_own_page(queue, agents, enter):
     made, ann, admin = await make(queue, agents), await enter(ANN), await enter(ADMIN)
     await admin.get("/agents")
     form = {"do": "pause", "version": str(made.version)}
-    theirs = re.search(r'name="key" value="(\w+)"', admin.page.text)[1]
-    for key in ({}, {"key": ""}, {"key": "é"}, {"key": theirs}):
-        page = await ann.client.post("/agents/sales", data=form | key)
+    theirs = key(admin.page)
+    for wrong in ({}, {"key": ""}, {"key": "é"}, {"key": theirs}):
+        page = await ann.client.post("/agents/sales", data=form | wrong)
         assert page.status_code == 403
     page = await ann.client.post("/agents/sales", data={"text": "x" * MAX_BYTES})
     assert page.status_code == 413
@@ -257,7 +261,8 @@ async def test_a_schedule(queue, agents, enter):
 
     # An admin who changes it does not take over whose access it uses, and Ann has to agree again.
     admin = await enter(ADMIN)
-    assert 'value="1-5" selected' in await admin.get("/agents/sales")
+    await admin.get("/agents/sales")
+    assert admin.data["days"] == "1-5"
     shown = await admin.send(
         "/agents/sales",
         **setup(now, instructions="Else", days="1-5", time="09:30"),
@@ -284,7 +289,8 @@ async def test_an_unusual_schedule_stays(queue, agents, enter):
 
 async def test_what_an_agent_knows(queue, agents, enter, known):  # noqa: F811
     made, ann = await make(queue, agents, tools=["knowledge"]), await enter(ANN)
-    assert "learned nothing" in await ann.get("/agents/sales?tab=knows")
+    await ann.get("/agents/sales?tab=knows")
+    assert ann.data["knows"] == [] and ann.data["uses_knowledge"]
     await ann.send("/agents/sales", do="teach", text="  Refunds need  Ann. ")
     assert ann.page.headers["location"] == "/agents/sales?tab=knows"
     [entry] = await known.entries(made.id, ANN)
@@ -299,8 +305,10 @@ async def test_what_an_agent_knows(queue, agents, enter, known):  # noqa: F811
 
 async def test_only_admins_choose_the_model(queue, agents, enter):
     made, ann, admin = await make(queue, agents), await enter(ANN), await enter(ADMIN)
-    assert "Only admins can change it" in await ann.get("/agents/sales")
-    assert OTHER in await admin.get("/agents/sales")
+    await ann.get("/agents/sales")
+    assert ann.data["models"] == []
+    await admin.get("/agents/sales")
+    assert OTHER in admin.data["models"]
     shown = await admin.send("/agents/sales", agree=False, do="model", model=OTHER)
     assert "All that it reads then goes to OpenAI" in shown
     tuning = Tuning(queue.pool)
@@ -319,11 +327,11 @@ async def test_the_agent_for_someones_email_is_theirs_alone(queue, agents, enter
     )
     mine = await agents.for_inbox(ANN)
     admin, ann = await enter(ADMIN), await enter(ANN)
-    assert f'href="/agents/{mine.name}"' not in await admin.get("/agents")
+    assert mine.name not in (await admin.get("/agents")).split("\n")
     await admin.get(f"/agents/{mine.name}")
     assert admin.page.status_code == 404
-    page = await ann.get(f"/agents/{mine.name}")
-    assert "only an admin can give it tools" in page and 'value="github"' not in page
+    await ann.get(f"/agents/{mine.name}")
+    assert ann.data["reads_strangers"] and ann.data["tools"] == []
     await ann.send(f"/agents/{mine.name}", do="setup", instructions="Keep it short.")
     now = await agents.named(mine.name)
     assert now.instructions == "Keep it short." and now.built_in == "email"
@@ -335,9 +343,11 @@ async def test_the_agent_for_someones_email_is_theirs_alone(queue, agents, enter
 async def test_the_agent_of_the_settings(queue, agents, enter):
     await agents.from_settings(["acme/shop"])
     admin, ann = await enter(ADMIN), await enter(ANN)
-    assert "Look at the changes" not in await ann.get("/agents/pull-requests")
-    page = await admin.get("/agents/pull-requests")
-    assert "Remove this agent" not in page and 'value="github"' in page
+    await ann.get("/agents/pull-requests")
+    assert not ann.data["can_change"]
+    await admin.get("/agents/pull-requests")
+    assert admin.data["is_from_settings"]
+    assert "github" in [one["name"] for one in admin.data["tools"]]
     shown = await admin.send(
         "/agents/pull-requests", do="setup", instructions="Name the risk.", tools="github"
     )
@@ -351,7 +361,8 @@ async def test_the_runs_in_the_list(queue, agents, enter):
     for person, status in ((ANN, "failed"), (ANN, "succeeded"), (BOB, "succeeded")):
         run = await queue.enqueue("hi", requested_by=person, agent=made.key)
         await sql(queue, "update runs set status = %s where id = %s", status, run.id)
-    for person, runs, failed in ((ADMIN, "3 runs", "1 failed"), (BOB, "1 run", "none failed")):
-        page = await (await enter(person)).get("/agents")
-        row = re.search(r'href="/agents/sales".*?</tr>', page, re.S)[0]
-        assert runs in row and failed in row
+    for person, runs, failed in ((ADMIN, 3, 1), (BOB, 1, 0)):
+        one = await enter(person)
+        await one.get("/agents")
+        [row] = one.data["team"]
+        assert (row["name"], row["runs"], row["failed"]) == ("sales", runs, failed)

@@ -132,7 +132,10 @@ function Sidebar({ className, children, ...props }: React.ComponentProps<"div">)
         )}
         {...props}
       >
-        <div data-sidebar="sidebar" className="flex h-full w-full flex-col overflow-hidden rounded-xl border bg-sidebar shadow-sm">
+        <div
+          data-sidebar="sidebar"
+          className="flex h-full w-full flex-col overflow-hidden rounded-xl border bg-sidebar shadow-sm"
+        >
           {children}
         </div>
       </div>
@@ -162,10 +165,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
   return (
     <main
       data-slot="sidebar-inset"
-      className={cn(
-        "relative flex w-full min-w-0 flex-1 flex-col",
-        className
-      )}
+      className={cn("relative flex w-full min-w-0 flex-1 flex-col", className)}
       {...props}
     />
   )

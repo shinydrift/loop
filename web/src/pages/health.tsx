@@ -83,7 +83,9 @@ export function HealthPage({ data, isAdmin }: { data: Health; isAdmin: boolean }
           </>
         }
       >
-        {isAdmin ? "How loop and its agents are doing." : "These numbers are of what was done for you."}
+        {isAdmin
+          ? "How loop and its agents are doing."
+          : "These numbers are of what was done for you."}
       </PageHead>
 
       <Alerts alerts={data.alerts} />
@@ -100,9 +102,7 @@ export function HealthPage({ data, isAdmin }: { data: Health; isAdmin: boolean }
           icon={CircleXIcon}
           tone={data.failed ? "bad" : undefined}
           value={data.failed.toLocaleString("en-US")}
-          about={
-            data.runs ? `${((data.failed / data.runs) * 100).toFixed(1)}% of runs` : "No runs"
-          }
+          about={data.runs ? `${((data.failed / data.runs) * 100).toFixed(1)}% of runs` : "No runs"}
         />
         <Stat
           title="Spent"

@@ -1,6 +1,5 @@
 """Goals for agents: who sets them, what is counted, and what a model reads and says."""
 
-import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -227,20 +226,22 @@ async def test_a_missed_goal_leads_to_suggestions(queue, agents, goals, tmp_path
 async def test_the_page(queue, agents, goals, enter):  # noqa: F811
     await make(queue, agents)
     ann = await enter(ANN)
-    assert "No goals yet" in await ann.get("/goals")
+    await ann.get("/goals")
+    assert ann.data["goals"] == [] and ann.data["agents"]
     form = {"agent": "sales", "measure": "read", "target": "95", "text": "Names <b>it</b>"}
     await ann.send("/goals", **form)
     assert ann.page.status_code == 303
     await ann.get("/goals")
-    assert "Names &lt;b&gt;it" in ann.page.text and "Not read yet" in ann.page.text
+    [shown] = ann.data["goals"]
+    assert "Names <b>it" in shown["title"] and "Not read yet" in shown["note"]
+    assert "<b>it" not in ann.page.text
     shown = await ann.send("/goals", **form)
     assert ann.page.status_code == 400 and "such a goal already" in shown
     await ann.send("/goals", agent="sales", measure="runs", target="5")
     assert "Goal missed" in await ann.get("/health")
-    assert "At least 5 runs" not in (await ann.client.get("/health?agent=other")).text
-    page = await ann.get("/goals")
-    [first, *_] = re.findall(r'name="remove" value="([^"]+)"', page)
-    await ann.send("/goals", remove=first)
+    assert "At least 5 runs" not in await ann.get("/health?agent=other")
+    await ann.get("/goals")
+    await ann.send("/goals", remove=ann.data["goals"][0]["id"])
     assert len(await goals.look(ANN)) == 1
     await ann.get("/goals")
     await ann.send("/goals", remove="x")
@@ -248,12 +249,11 @@ async def test_the_page(queue, agents, goals, enter):  # noqa: F811
     assert (await ann.client.post("/goals", data={**form, "key": "x"})).status_code == 403
 
     carol = await enter(CAROL)
-    page = await carol.get("/goals")
-    assert "You have none yet" in page and "At least" not in page
+    await carol.get("/goals")
+    assert carol.data["agents"] == [] and carol.data["goals"] == []
     bob = await enter(BOB)
     await bob.get("/goals")
-    # Bob's page has a form only if he has an agent, so there is none to send.
-    assert 'name="key"' not in bob.page.text
+    assert bob.data["agents"] == [] and bob.data["goals"] == []
 
 
 async def test_the_cost_of_a_reading_is_capped(queue, settings, agents, goals):  # noqa: F811
