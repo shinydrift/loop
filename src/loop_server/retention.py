@@ -30,9 +30,14 @@ async def delete_old(pool: AsyncConnectionPool, days: int) -> int:
             "and created_at < now() - make_interval(days => %s)",
             # Cases made from real work quote it. That they passed or not stays.
             "update eval_results e set answer = '', problems = '[]', verdicts = '[]' "
-            "from eval_runs r where r.id = e.run_id and e.name like 'private/%%' "
+            "from eval_runs r where r.id = e.run_id "
+            "and (e.name like 'private/%%' or r.asked_by is not null) "
             "and e.answer || e.problems::text || e.verdicts::text <> '[][]' "
             "and r.finished_at < now() - make_interval(days => %s)",
+            "update eval_runs set cases = '{}', candidate = null "
+            "where (cases <> '{}' or candidate is not null) "
+            "and finished_at < now() - make_interval(days => %s)",
+            "delete from bad_answers where marked_at < now() - make_interval(days => %s)",
             "update goal_checks c set reason = '' from runs r where r.id = c.run_id "
             "and c.reason <> '' and r.finished_at < now() - make_interval(days => %s)",
             "delete from findings where created_at < now() - make_interval(days => %s)",

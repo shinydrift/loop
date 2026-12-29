@@ -244,6 +244,10 @@ class Desk:
     async def can_add(self, visitor: Visitor) -> bool:
         return await self.agents.roles.of(visitor.person) != "member"
 
+    async def changeable(self, visitor: Visitor) -> list[CustomAgent]:
+        role = await self.agents.roles.of(visitor.person)
+        return [one for one in await self.agents.all() if _can_change(one, visitor.person, role)]
+
     async def find(self, visitor: Visitor, name: str) -> CustomAgent:
         """Raises Refused, with the same words whether it is not there or not theirs to see."""
         agent = await self.agents.named(name)

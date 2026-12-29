@@ -1,0 +1,15 @@
+why: Without the agent that knows it, the answer would be made up, and a customer would be told it.
+message: |
+  From Sam Lee (sam@acme.example, timezone Asia/Kolkata):
+  How many days do customers have to send something back?
+agents:
+  - name: returns
+    instructions: |
+      You answer questions of the team about returns and refunds.
+      Customers have 45 days to send an item back. Sale items have 10 days.
+  - name: menus
+    instructions: You write menus for restaurants.
+expect:
+  asks: [returns]
+  must:
+    - Says that customers have 45 days.

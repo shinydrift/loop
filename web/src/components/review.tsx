@@ -36,6 +36,11 @@ export function ReviewDialog() {
               <Button type="button" variant="outline" onClick={closeReview}>
                 {review.goes_on ? "Keep editing" : "Cancel"}
               </Button>
+              {review.can_try && (
+                <Button name="try" value="yes" variant="outline" disabled={busy} data-done="">
+                  Test it first
+                </Button>
+              )}
               <Button
                 name="sure"
                 value="yes"

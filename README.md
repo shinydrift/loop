@@ -218,10 +218,10 @@ one of loop's parts, the [relay](relay), and starts, stops and recovers with the
   than you pay, and a cap can stop loop although nothing was charged.
 - Claude gets the conversation as text, not in the API's own form, so it may do a little worse than
   with a key.
-- **[Scoring](#check-a-change) can use it too**, for your own agent. The people in the cases are made
-  up, so nobody else is served, but Anthropic's pages do not mention such tests. Conversations then
+- **[Tests](#check-a-change) can use it too**, for your own agent, and only you can start them. The people
+  in them are made up, so nobody else is served, but Anthropic's pages do not mention such tests. Conversations then
   run one after the other, and end when the plan is used up. All of it counts towards your limits, so
-  start with one case. To score an agent that is meant for customers, use a key.
+  start with one test. To test an agent that is meant for customers, use a key.
 - **Its log has one line for each answer**, without what was asked or said. Claude Code does not update
   itself there. Its version is in [`relay/Dockerfile`](relay/Dockerfile).
 - Stopping a run does not stop an answer that Claude Code has begun.
@@ -313,8 +313,8 @@ and need no Slack for it.
 - **[Goals](#goals)**: what agents are meant to achieve, and whether they do.
 - **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
   what became of it. Admins also see what people ran into, without names.
-- **Evals**, for admins: the results of the [practice cases](#check-a-change), run by run, with what
-  failed and why.
+- **[Evals](#check-a-change)**: tests that show whether an agent still does its job. People add, change, run
+  and remove them there, and see what failed and why.
 - **People**: who has which [role](#your-own-agents).
 - **Settings**: for everyone, what loop itself should always do, its model, and the
   [spending limits](#models-and-spending-limits). For you, what loop remembers about you and the work that
@@ -1347,10 +1347,46 @@ All settings are in [`config.py`](src/loop_server/config.py).
 
 ## Check a change
 
-Before you change instructions, a tool or the model, see whether the agent still handles the cases
-in [`evals/`](evals). They cover email drafts, learning, pull request summaries and Slack requests,
-each with one message, and [whole conversations](#whole-conversations) with a person that a model
-plays.
+Before you change instructions, a tool or the model, see whether the agent still does its job. A test
+is one message, email, pull request or [whole conversation](#whole-conversations), and what has to be right about
+the answer. Each agent has its own tests, and loop itself comes with those in [`evals/`](evals).
+
+Under **Evals** in the [web application](#the-web-application):
+
+- **Add, change, run and remove tests.** They run in the worker, one run after the other, and the page shows
+  the results as they come. A test that comes with loop can be changed or removed too, and put back.
+- **Compare a change before you save it.** When you change an agent that has tests, choose "Test it first"
+  in place of saving. All its tests run with the agent as it is and as it would be, side by side. Then you save the
+  change, or leave it. If somebody else changed the agent meanwhile, you look at it again first.
+- **Make a test of a bad answer.** Mark the answer in its conversation and say what was wrong. The test
+  begins with the same message. Say in it what a good answer does.
+- **See whether the judge can be trusted.** A model decides whether a goal is met. By default it is another
+  one than the agent's, from the same provider if there is one. Say with a thumb whether you agree. The
+  page counts how often people did, for each model.
+
+What a test does and does not reach:
+
+- **The agent is the real one**: its instructions, tools, skills, model and what it knows. It works in
+  a database of its own, so that no message, note, change or schedule leaves the test.
+- **Models stand in for GitHub, Loom and connections.** They answer only from what the test says that these
+  systems hold. So a test can change an order, and nothing happens. The team's [documents](#documents)
+  are the real ones, as agents can only read them.
+- **A test can say yes or no** when the agent asks for approval. Without that, it ends there, and the
+  judge sees what the agent asked for.
+- **For loop itself, a test can name agents** that it can ask, of your team or made up, and which one it
+  has to ask.
+
+Who can do what:
+
+- Whoever may change an agent can see, change and run its tests. Those of loop itself are for admins.
+- Everyone can mark an answer in a conversation that they can see. Admins see all that were marked.
+- **Each run calls your model provider and costs money.** `LOOP_MAX_EVAL_USD` ($5) is what one person's
+  tests may cost in a day, and `0` turns running them off. It does not count towards the server's other limits,
+  and an answer that is under way can pass it.
+- `LOOP_KEEP_DAYS` deletes the answers in the results. The tests themselves stay until someone removes them,
+  so take out what is private.
+
+The command line runs loop's own tests, with the changes made in the web application:
 
 ```bash
 docker compose run --rm worker loop-server eval                      # all cases
@@ -1358,14 +1394,11 @@ docker compose run --rm worker loop-server eval email --repeat 3     # those wit
 docker compose run --rm worker loop-server eval --model anthropic:claude-sonnet-5-6
 ```
 
-It runs the real agents in a database of their own, so your drafts, notes and Slack stay as they
-are. Then it checks each answer, first with fixed rules and then with a model for the rest. **Each
-run calls your model provider and costs money.** It stops at $2 (`--max-usd`), and does not count
-towards the server's daily cap. To compare a change, run it before and after. The results are kept, for
-the [web application](#the-web-application).
+It checks each answer with fixed rules first, and then with a model for the rest. It stops at $2
+(`--max-usd`), and does not count towards any other limit. The results are kept, for the web
+application. If tests are running there already, it says so and ends.
 
-**When the agent gets something wrong, keep it as a case**, so that the same mistake shows up if it
-comes back. Name the email by its subject, or the pull request as `owner/repo#12`:
+An email, a pull request or something learned can also be kept as a file. Name the email by its subject, or the pull request as `owner/repo#12`:
 
 ```bash
 docker compose run --rm -T worker loop-server eval-save "Price for 40 mugs" \
@@ -1374,8 +1407,8 @@ docker compose run --rm -T worker loop-server eval-save "Price for 40 mugs" \
 
 - **Cases from real work stay on your computer.** Git ignores `evals/private/`. They hold the whole
   email or pull request, and go to the model provider again each time you run them.
-- The results quote it too, and are kept in the database for admins. `LOOP_KEEP_DAYS` deletes the text.
-- A case does not hold what you added to the instructions of your email or pull request agent.
+- The results quote it too, and are kept in the database for admins.
+- Run from a file, it does not get what you added to the instructions of your email or pull request agent.
 - For something it learned from an edit, add `--learning`. For a Slack message, give words from it.
   A later message in a conversation cannot be saved, as a case holds only one.
 - The same model can answer differently each time, and the one that checks can be wrong too. Read
@@ -1423,13 +1456,11 @@ expect:
 - **`Untested` is a goal that the conversation never came to.** It does not count as a failure, but
   a pass says less with it.
 - **Nothing gets out.** The agent works in the database of its own, without Slack, email, GitHub or
-  Loom. When it wants to do something that needs a yes, the conversation ends there and the judge
-  sees what it asked for.
-- **By default one model does all three parts**, `LOOP_MODEL`. A small one is good enough to play a
+  Loom.
+- **On the command line one model does all three parts by default**, `LOOP_MODEL`. A small one is good enough to play a
   person, but a stronger one judges better: choose it with `--judge`. `--person` changes who plays.
 - A conversation costs more than a single message, as the agent reads all of it again for each answer.
   `--max-usd` covers all three models. The result says how much went to the person and the judge.
-- Only loop itself can be tested this way so far, not the agents that people make in Slack.
 
 ## Test
 

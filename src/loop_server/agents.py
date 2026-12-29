@@ -1,12 +1,13 @@
 """Every agent of the server, each with its own instructions and tools."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
 
@@ -74,11 +75,15 @@ def build_agents(
     connected: Connections | None = None,
     assistant_skills: Sequence[str] = (),
     models: Models | None = None,
+    stand_in: Callable[[Sequence[BaseTool]], list[BaseTool]] | None = None,
 ) -> dict[str, CompiledStateGraph]:
+    """stand_in: gives the assistant GitHub tools that reach nothing, for a test."""
     saver = AsyncPostgresSaver(queue.pool)
     # Without sign-in or the sandbox set up, the assistant would only waste words on their tools.
-    ready = sign_ins and sign_ins.github
+    ready = stand_in or sign_ins and sign_ins.github
     github = services.github_tools(queue.pool, sign_ins) if ready else []
+    if stand_in:
+        github = stand_in(github)
     code = sandbox.sandbox_tools(sandbox_folder) if sandbox_folder else []
     instructions = INSTRUCTIONS
     if code:
@@ -169,6 +174,9 @@ def _instructions(agent: CustomAgent) -> str:
 class CustomBuilder:
     """Builds the agents that people made, from what the database says about them."""
 
+    # Whether what others added to an agent makes it ask more often.
+    is_wary = True
+
     def __init__(
         self,
         model: BaseChatModel,
@@ -204,6 +212,9 @@ class CustomBuilder:
             return await self.connected.preview(run_id, tool_name, args)
         return await self.edits.preview(run_id, tool_name, args) if self.edits else None
 
+    async def _agent(self, key: str, person: str | None) -> CustomAgent:
+        return await self.agents.of_run(key)
+
     async def build(
         self, key: str, person: str | None, model: BaseChatModel | None = None
     ) -> Built:
@@ -211,7 +222,7 @@ class CustomBuilder:
 
         model: one that an admin chose for it.
         """
-        agent = await self.agents.of_run(key)
+        agent = await self._agent(key, person)
         # Only from the list for custom agents, whatever the database says.
         chosen = agent.tools
         names = [name for name in chosen if name in custom.TOOLS]
@@ -235,13 +246,13 @@ class CustomBuilder:
         # A skill that another admin wrote steers it as well. Those in the folder come from whoever
         # runs the server.
         written = [found for name in agent.skills if now and (found := now.by_admin(name))]
-        others = [one.created_at for one in written if one.saved_by != person]
+        others = [one.created_at for one in written if self.is_wary and one.saved_by != person]
         if entries is None:
             # An earlier attempt at this run may have loaded something, and nobody knows from whom.
             is_own, knows = False, knowledge.UNKNOWN
         else:
             # What someone else added steers it like instructions, so it counts like a new version.
-            others += [entry.added_at for entry in entries if entry.added_by != person]
+            others += [one.added_at for one in entries if self.is_wary and one.added_by != person]
             is_own, knows = is_own and not others, knowledge.as_text(entries)
             trusted = await self.agents.trusted_with(key, person, max(others, default=None))
         if now:

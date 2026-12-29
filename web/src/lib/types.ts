@@ -93,7 +93,7 @@ export type Step = {
 
 export type Conversation = {
   turn: Turn
-  turns: (Turn & { asked: string; answer: string })[]
+  turns: (Turn & { asked: string; answer: string; bad: string; can_test: boolean })[]
   has_more: boolean
   waited: string
   chosen: number
@@ -164,6 +164,7 @@ export type Review = {
   path: string
   done: string
   is_removal: boolean
+  can_try: boolean
   goes_on: boolean
   title: string
   button: string
@@ -192,29 +193,98 @@ export type Goals = {
   form: { agent: string; measure: string; target: string; text: string }
 }
 
+export type EvalRun = {
+  id: string
+  at: string
+  status: "waiting" | "running" | "done" | "stopped" | "failed"
+  is_going: boolean
+  stopping: boolean
+  model: string
+  judge: string
+  person: string
+  judges_itself: boolean
+  asked_by: string
+  compares: boolean
+  passed: number
+  cases: number
+  changed_passed: number
+  changed_cases: number
+  void: number
+  results: number
+  planned: number
+  problem: string
+  cost: string
+}
+
 export type Evals = {
-  standings: { agent: string; passed: number; cases: number; failing: string[] }[]
-  runs: {
-    id: string
-    at: string
-    model: string
-    judge: string
-    passed: number
-    cases: number
-    void: number
-    cost: string
-  }[]
-  chosen: string | null
-  results: {
+  agents: string[]
+  agent: string
+  tests: {
     name: string
-    agent: string
-    outcome: "passed" | "failed" | "void"
-    problems: string[]
-    met: number
-    verdicts: { goal: string; met: boolean | null; reason: string }[]
-    answer: string
+    why: string
+    kind: string
+    changed_by: string
+    passed: boolean | null
+    at: string
+    run: string
   }[]
-  cases: string[]
+  removed: string[]
+  runs: EvalRun[]
+  agreement: { judge: string; agreed: number; rated: number }[]
+  bad: {
+    id: string
+    note: string
+    by: string
+    at: string
+    agent: string
+    link: string
+    can_test: boolean
+  }[]
+  cast: { model: string; judge: string; person: string } | null
+  models: string[]
+  left: string
+  is_on: boolean
+}
+
+/** One test, to fill in. */
+export type Eval = {
+  agent: string
+  name: string
+  was: string
+  body: string
+  bad: string
+  kinds: Option[]
+  is_itself: boolean
+  is_shipped: boolean
+  changed_by: string
+  changed_at: string
+  last_run: string
+  last_passed: boolean | null
+  tools: string[]
+  skills: string[]
+  team: string[]
+  problem: string
+}
+
+export type EvalResult = {
+  place: number
+  side: "now" | "changed"
+  outcome: "passed" | "failed" | "void"
+  problems: string[]
+  met: number
+  verdicts: { goal: string; met: boolean | null; reason: string; agrees: boolean | null }[]
+  answer: string
+  /** Whether it passed the last time before this run. */
+  was: boolean | null
+}
+
+export type EvalRunPage = {
+  agent: string
+  run: EvalRun
+  tests: { name: string; is_there: boolean; results: EvalResult[] }[]
+  save: [string, string][]
+  agreed: number
+  rated: number
 }
 
 export type Suggestion = {
@@ -344,6 +414,8 @@ export type Pages = {
   review: Review
   goals: Goals
   evals: Evals
+  eval: Eval
+  eval_run: EvalRunPage
   suggestions: Suggestions
   skills: { skills: Skill[] }
   skill: Skill

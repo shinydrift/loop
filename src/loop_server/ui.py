@@ -19,6 +19,7 @@ from psycopg.errors import QueryCanceled
 
 from loop_server import (
     agent_pages,
+    eval_pages,
     goal_pages,
     improve_pages,
     office_pages,
@@ -268,6 +269,8 @@ def create_ui(
             visitor=visitor,
             trace=trace,
             chosen=chosen,
+            marked=await tests.bad.marked(visitor.person, found),
+            testable=[one.name for one in await tests.tested(visitor)],
         )
 
     sent = reader(page, visitor_of, signed_out)
@@ -286,7 +289,9 @@ def create_ui(
             return say("Nothing to stop", "Nothing is running here any more.", 400, visitor)
         return RedirectResponse(f"{LIST_PATH}/{found}?run={trace.chosen.id}", 303, HEADERS)
 
-    agent_pages.add(app, desk, page, visitor_of, signed_out)
+    tests = eval_pages.Tests(desk)
+    agent_pages.add(app, desk, page, visitor_of, signed_out, tests)
+    eval_pages.add(app, tests, traces, page, visitor_of, signed_out)
     goal_pages.add(app, watch.goals, settings, page, visitor_of, signed_out)
     improve_pages.add(app, pool, page, visitor_of, signed_out)
     office_pages.add(app, office, personal, page, visitor_of, signed_out)
@@ -298,6 +303,7 @@ def create_ui(
 def _own_path(path: str) -> str:
     """Where to go after signing in. Never to another site."""
     pages = LIST_PATH, agent_pages.PATH, goal_pages.PATH, *improve_pages.PATHS
+    pages += (eval_pages.PATH,)
     pages += (*office_pages.PATHS, *personal_pages.PATHS)
     begins = f"{HEALTH}?", *(f"{one}{sign}" for one in pages for sign in "/?")
     is_own = path in (HEALTH, *pages) or path.startswith(begins) and len(path) < 1_000

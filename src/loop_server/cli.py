@@ -20,6 +20,7 @@ from psycopg.errors import UndefinedTable
 from loop_server import conversations, email, evals, pulls, scores
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.api import create_app
+from loop_server.cases import Cases
 from loop_server.check import problem_with
 from loop_server.config import (
     ApiSettings,
@@ -39,6 +40,7 @@ from loop_server.loom import Loom, make_loom, write_keys
 from loop_server.memory import BadNote, Memory
 from loop_server.models import Models, make_model
 from loop_server.people import as_person
+from loop_server.practice import Runner
 from loop_server.roles import ROLES, Role, Roles
 from loop_server.signin import GMAIL, make_sign_ins
 from loop_server.skills import make_skills
@@ -71,6 +73,8 @@ async def run_worker(settings: Settings) -> None:
             return build_agents(model, queue, *parts, settings.assistant_skills, models)
 
         agents, custom = build(model), CustomBuilder(model, queue, *parts)
+        tests = Runner(pool, settings, models, shared, loom, known, written, connected)
+        testing = asyncio.create_task(tests.serve(stop))
         await Worker(
             queue,
             agents["assistant"],
@@ -80,6 +84,7 @@ async def run_worker(settings: Settings) -> None:
             models,
             lambda model: build(model)["assistant"],
         ).serve(stop)
+        await testing
 
 
 async def serve_slack(settings: SlackSettings) -> None:
@@ -190,6 +195,25 @@ async def change_roles(settings: Settings, email: str | None, role: Role | None)
             print(f"{user}  {has}")
 
 
+async def _cases(
+    settings: Settings, args: argparse.Namespace, folder: Path
+) -> dict[str, evals.Case]:
+    """Those in the folder, with what was changed in the web application. If someone names another
+    folder, only what is in that one."""
+    if args.folder:
+        return evals.load(folder, args.names)
+    try:
+        async with open_pool(settings.database_url) as pool:
+            found = await Cases(pool, folder).all(None)
+    except UndefinedTable:
+        return evals.load(folder, args.names)
+    return {
+        name: one.case
+        for name, one in found.items()
+        if not args.names or any(part in name for part in args.names)
+    }
+
+
 async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
     folder, began = args.folder or scores.folder(), datetime.now(UTC)
     settings = settings.model_copy(update={"model": args.model or settings.model})
@@ -197,7 +221,7 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
     person = settings.model_copy(update={"model": args.person or settings.model})
     found = defaultdict(list)
 
-    def tell(result: evals.Result) -> None:
+    def tell(result: evals.Result, _: evals.Costs) -> None:
         verdict = "void" if result.void else "FAIL" if result.problems else "pass"
         goals = [answer.met for _, answer in result.verdicts]
         met = f" ({goals.count(True)} of {len(goals)} goals met)" if goals else ""
@@ -214,14 +238,17 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
             print("      " + result.text.replace("\n", "\n      "))
 
     try:
-        cases = evals.load(folder, args.names)
+        cases = await _cases(settings, args, folder)
         if not cases:
             sys.exit(f"No cases in {folder} to run.")
         for used in (settings, judge, person):
             used.price()
-        results, costs = await evals.evaluate(
-            cases, settings, judge, make_model, args.max_usd, args.repeat, tell, person
-        )
+        async with evals.alone(settings.database_url) as is_alone:
+            if not is_alone:
+                sys.exit("Other tests are running now. Try again once they are over.")
+            results, costs = await evals.evaluate(
+                cases, settings, judge, make_model, args.max_usd, args.repeat, tell, person
+            )
     except (evals.BadCase, ValueError) as error:
         sys.exit(str(error))
     for result in results:
@@ -242,7 +269,7 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
             print(f"{sum(tries)} of {len(tries)}  {name}")
     print(f"\n{passed} of {len(found)} cases passed with {settings.model}, for ${costs.total:.2f}.")
     if costs.simulation:
-        print(f"${costs.simulation:.2f} of it was for the played people and their judge.")
+        print(f"${costs.simulation:.2f} of it was for the played people, the judge and stand-ins.")
     if void:
         print(f"{void} void: something else went wrong, not the agent. Run them again.")
     if passed < len(found):

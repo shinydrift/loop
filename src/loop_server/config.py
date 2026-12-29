@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     max_dream_usd: Decimal = Field(default=Decimal("0.50"), ge=0)
     # What reading the answers of one agent for its goals may cost in a week. 0 turns that off.
     max_goal_usd: Decimal = Field(default=Decimal("0.50"), ge=0)
+    # What the tests that one person runs in the web application may cost in a day, apart from the
+    # daily limit. 0 turns them off.
+    max_eval_usd: Decimal = Field(default=Decimal(5), ge=0)
     # Prices for models missing from KNOWN_PRICES, as JSON keyed by "provider:model".
     prices: dict[str, Price] = {}
 

@@ -7,11 +7,17 @@ these functions give away. Times, durations and amounts come as words, in the pe
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
+from loop_server.bad_answers import BadAnswer
+from loop_server.cases import Stored
 from loop_server.connections import MODES
 from loop_server.custom import CustomAgent
 from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
+from loop_server.eval_pages import Tested
+from loop_server.evals import NOW, Case
 from loop_server.goals import READ, Standing
 from loop_server.health import Health
 from loop_server.keys import DAYS, Key
@@ -19,12 +25,12 @@ from loop_server.memory import Note
 from loop_server.office import OFF, Colleague, House, SkillRow
 from loop_server.office import Link as Connected
 from loop_server.personal import Account
+from loop_server.practice import Cast
 from loop_server.questions import Asked as Question
 from loop_server.schedules import Schedule
-from loop_server.scores import EvalResult, EvalRun
-from loop_server.scores import Standing as Score
+from loop_server.scores import EvalResult, EvalRun, Last
 from loop_server.suggestions import SUGGESTED, Finding, Made
-from loop_server.traces import Trace, Turn
+from loop_server.traces import ITSELF, Trace, Turn
 from loop_server.visits import Visitor
 from loop_server.wording import show_hidden
 
@@ -167,11 +173,24 @@ def _conversations(
 RUNNING = ("In progress", "Waiting for a yes")
 
 
-def _conversation(visitor: Visitor, trace: Trace, chosen: int) -> Data:
+def _conversation(
+    visitor: Visitor,
+    trace: Trace,
+    chosen: int,
+    marked: Mapping[UUID, str],
+    testable: list[str],
+) -> Data:
     return {
         "turn": _turn(visitor, trace.chosen),
         "turns": [
-            {**_turn(visitor, one), "asked": one.asked, "answer": one.answer} for one in trace.turns
+            {
+                **_turn(visitor, one),
+                "asked": one.asked,
+                "answer": one.answer,
+                "bad": marked.get(one.id, ""),
+                "can_test": one.agent in testable,
+            }
+            for one in trace.turns
         ],
         "has_more": trace.has_more,
         "waited": took(trace.waited) if trace.waited else "",
@@ -340,6 +359,8 @@ def _review(visitor: Visitor, path: str, review: Review, form: Mapping[str, Sequ
         "path": path,
         "done": _DONE.get(do, "Saved"),
         "is_removal": do == "remove",
+        # The tests of an agent can say what a change to it does.
+        "can_try": do == "setup",
         "goes_on": do in ("setup", "loop", "add", "save"),
         "title": review.title,
         "button": review.button,
@@ -394,54 +415,186 @@ def _goals(
     }
 
 
+def _run(visitor: Visitor, run: EvalRun) -> Data:
+    return {
+        "id": str(run.id),
+        "at": when(run.started_at or run.asked_at, visitor),
+        "status": run.status,
+        "is_going": run.is_going,
+        "stopping": run.is_going and run.stop_asked,
+        "model": _model(run.model),
+        "judge": _model(run.judge),
+        "person": _model(run.person) if run.person else "",
+        # A model that checks its own answers is too kind to them.
+        "judges_itself": run.judge == run.model,
+        "asked_by": run.asked_by or "",
+        "compares": run.candidate is not None,
+        "passed": run.passed,
+        "cases": run.cases,
+        "changed_passed": run.changed_passed,
+        "changed_cases": run.changed_cases,
+        "void": run.void,
+        "results": run.results,
+        "planned": run.planned,
+        "problem": run.problem or "",
+        "cost": dollars(run.cost_usd),
+    }
+
+
+KINDS = {
+    "message": "Message",
+    "conversation": "Conversation",
+    "email": "Email",
+    "pull_request": "Pull request",
+    "edit": "Changed draft",
+}
+
+
+def _kind(case: Case) -> str:
+    return next(kind for kind in KINDS if getattr(case, kind) is not None)
+
+
 def _evals(
     visitor: Visitor,
+    names: list[str],
+    one: Tested | None,
+    cases: Mapping[str, Stored],
+    removed: list[str],
+    last: Mapping[str, Last],
     runs: Sequence[EvalRun],
-    standings: Sequence[Score],
-    chosen: EvalRun | None,
-    results: Sequence[EvalResult],
-    cases: list[str],
+    agreement: Mapping[str, tuple[int, int]],
+    bad: Sequence[BadAnswer],
+    cast: Cast | None,
+    usable: list[str],
+    left: Decimal,
+    is_on: bool,
 ) -> Data:
     return {
-        "standings": [
+        "agents": names,
+        "agent": one.name if one else "",
+        "tests": [
             {
-                "agent": one.agent,
-                "passed": one.passed,
-                "cases": one.cases,
-                "failing": one.failing,
+                "name": name,
+                "why": stored.case.why,
+                "kind": KINDS[_kind(stored.case)],
+                "changed_by": stored.changed_by or "",
+                "passed": last[name].passed if name in last else None,
+                "at": when(last[name].at, visitor) if name in last else "",
+                "run": str(last[name].run) if name in last else "",
             }
-            for one in standings
+            for name, stored in cases.items()
         ],
-        "runs": [
+        "removed": removed,
+        "runs": [_run(visitor, run) for run in runs],
+        "agreement": [
+            {"judge": _model(judge), "agreed": agreed, "rated": rated}
+            for judge, (agreed, rated) in agreement.items()
+        ],
+        "bad": [
             {
-                "id": str(run.id),
-                "at": when(run.started_at, visitor),
-                "model": _model(run.model),
-                "judge": _model(run.judge),
-                "passed": run.passed,
-                "cases": run.cases,
-                "void": run.void,
-                "cost": dollars(run.cost_usd),
+                "id": str(each.id),
+                "note": each.note,
+                "by": each.marked_by,
+                "at": when(each.marked_at, visitor),
+                "agent": each.agent or ITSELF,
+                "link": f"/conversations/{each.thread_id}?run={each.run_id}",
+                "can_test": (each.agent or ITSELF) in names,
             }
-            for run in runs
+            for each in bad
         ],
-        "chosen": str(chosen.id) if chosen else None,
-        "results": [
+        "cast": {"model": cast.agent, "judge": cast.judge, "person": cast.person} if cast else None,
+        "models": usable,
+        "left": dollars(float(left)),
+        "is_on": is_on,
+    }
+
+
+def _eval(
+    visitor: Visitor,
+    one: Tested,
+    name: str,
+    was: str,
+    body: str,
+    bad: str,
+    stored: Stored | None,
+    last: Last | None,
+    tools: list[str],
+    skills: list[str],
+    team: list[str],
+    problem: str,
+) -> Data:
+    return {
+        "agent": one.name,
+        "name": name,
+        "was": was,
+        # As they filled it in, also if it is not complete.
+        "body": body,
+        "bad": bad,
+        "kinds": [{"value": kind, "label": KINDS[kind]} for kind in one.kinds],
+        "is_itself": one.agent is None,
+        "is_shipped": bool(stored and stored.is_shipped),
+        "changed_by": (stored and stored.changed_by) or "",
+        "changed_at": when(stored.changed_at, visitor) if stored and stored.changed_at else "",
+        "last_run": str(last.run) if last else "",
+        "last_passed": last.passed if last else None,
+        "tools": tools,
+        "skills": skills,
+        "team": team,
+        "problem": problem,
+    }
+
+
+def _eval_run(
+    visitor: Visitor,
+    one: Tested,
+    run: EvalRun,
+    results: Sequence[EvalResult],
+    before: Mapping[str, Last],
+    ratings: Mapping[tuple[int, int], bool],
+    agreement: tuple[int, int] | None,
+    there: set[str],
+) -> Data:
+    def shown(result: EvalResult) -> Data:
+        old = before.get(result.name)
+        return {
+            "place": result.place,
+            "outcome": result.outcome,
+            "problems": result.problems,
+            "met": result.met,
+            "verdicts": [
+                {
+                    "goal": goal,
+                    "met": met,
+                    "reason": reason,
+                    "agrees": ratings.get((result.place, number)),
+                }
+                for number, (goal, met, reason) in enumerate(result.verdicts)
+            ],
+            "answer": result.answer,
+            "side": result.side,
+            "was": old.passed if old and result.side == NOW else None,
+        }
+
+    by_name: dict[str, list[Data]] = {}
+    for result in results:
+        by_name.setdefault(result.name, []).append(shown(result))
+    candidate = run.candidate or {}
+    return {
+        "agent": one.name,
+        "run": _run(visitor, run),
+        "tests": [
             {
-                "name": one.name,
-                "agent": one.agent,
-                "outcome": one.outcome,
-                "problems": one.problems,
-                "met": one.met,
-                "verdicts": [
-                    {"goal": goal, "met": met, "reason": reason}
-                    for goal, met, reason in one.verdicts
-                ],
-                "answer": one.answer,
+                "name": name,
+                "is_there": name in there,
+                # As it is comes before what it would be.
+                "results": sorted(some, key=lambda each: (each["side"] != NOW, each["place"])),
             }
-            for one in results
+            for name, some in by_name.items()
         ],
-        "cases": cases,
+        # To save the change that was tried, by the form that it came from.
+        "save": [[key, value] for key, some in candidate.get("form", {}).items() for value in some],
+        "agreed": agreement[0] if agreement else 0,
+        "rated": agreement[1] if agreement else 0,
     }
 
 
@@ -681,6 +834,8 @@ VIEWS: dict[str, Callable[..., Data]] = {
     "review": _review,
     "goals": _goals,
     "evals": _evals,
+    "eval": _eval,
+    "eval_run": _eval_run,
     "suggestions": _suggestions,
     "skills": _skills,
     "skill": _skill,

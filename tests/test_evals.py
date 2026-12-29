@@ -15,12 +15,12 @@ from test_custom import for_email
 from test_email import EMAIL, FakeMailbox
 
 from loop_server import cli, evals, memory, pulls
-from loop_server.config import Settings
 from loop_server.email import EmailWatcher
 from loop_server.evals import BadCase, Case, Expect, Outcome, evaluate, fixed_problems, load
 from loop_server.memory import Memory, learn_from
 from loop_server.pulls import PullRequest, prompt
 from loop_server.scores import Scores
+from loop_server.skills import Skills
 
 FOLDER = Path(__file__).parent.parent / "evals"
 EMAIL_CASE = {"why": "w", "email": {"sender": "Ann <a@x.example>", "subject": "S", "body": "B"}}
@@ -133,7 +133,9 @@ async def test_the_spending_limit_and_errors_count_as_failures(queue, settings, 
 
 
 def test_an_unclear_verdict_is_a_failure():
-    judged = evals.judged_problems
+    def judged(requirements, reply):
+        return evals._missed(evals.judged(requirements, reply))
+
     assert judged(["a", "b"], "1: yes\n2: Yes.") == []
     assert judged(["a", "b"], "**1:** yes\n- 2. no - too long") == ["b (too long)"]
     assert len(judged(["a", "b"], "All good!")) == 2
@@ -152,7 +154,7 @@ def test_the_starter_cases_are_valid_and_reach_every_kind():
         "email", "learner", "pull_requests", "assistant",
     }  # fmt: skip
     assert all(case.conversation or evals.message_for(case) for case in cases.values())
-    evals.check_skills(cases, Settings(database_url="", skills_path=FOLDER.parent / "skills"))
+    evals._check(cases, Skills(FOLDER.parent / "skills"), None, evals.Reach())
     assert set(load(FOLDER, ["receipt"])) == {"email/receipt"}
 
 

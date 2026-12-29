@@ -1,7 +1,5 @@
-"""The pages of the web application on how agents get better: what loop suggests, and how the agents
-did on the practice cases."""
+"""The page of the web application on what loop suggests."""
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from uuid import UUID
 
@@ -11,12 +9,11 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server import forms
 from loop_server.connect import HEADERS
-from loop_server.scores import Scores, case_names
 from loop_server.suggestions import DAYS, decide, findings, made_for
 from loop_server.visits import Visitor
 
-SUGGESTIONS, EVALS = "/suggestions", "/evals"
-PATHS = (SUGGESTIONS, EVALS)
+SUGGESTIONS = "/suggestions"
+PATHS = (SUGGESTIONS,)
 
 
 def add(
@@ -26,8 +23,6 @@ def add(
     visitor_of: Callable[[Request], Awaitable[Visitor | None]],
     signed_out: Callable[[Request], Response],
 ) -> None:
-    scores = Scores(pool)
-
     def note(visitor: Visitor, title: str, text: str, status: int) -> Response:
         return page("note", status, visitor, title=title, text=text)
 
@@ -65,23 +60,3 @@ def add(
         if not await decide(pool, id, visitor.person, answer == "approve"):
             return note(visitor, "Not found", "There is no such suggestion for you.", 404)
         return RedirectResponse(SUGGESTIONS, 303, HEADERS)
-
-    @app.get(EVALS)
-    async def evals(request: Request, run: str = "") -> Response:
-        visitor = await visitor_of(request)
-        if visitor is None:
-            return signed_out(request)
-        if not visitor.is_admin:
-            return note(visitor, "Only for admins", "Results can quote real emails.", 403)
-        runs, standings = await scores.runs(), await scores.standings()
-        chosen = next((one for one in runs if str(one.id) == run), runs[0] if runs else None)
-        there = await asyncio.to_thread(case_names)
-        return page(
-            "evals",
-            visitor=visitor,
-            runs=runs,
-            standings=standings,
-            chosen=chosen,
-            results=await scores.results(chosen.id) if chosen else [],
-            cases=there,
-        )
