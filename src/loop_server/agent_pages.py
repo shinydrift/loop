@@ -9,7 +9,7 @@ from fastapi.responses import RedirectResponse, Response
 from loop_server.connect import HEADERS
 from loop_server.custom import CustomAgent, Refused
 from loop_server.desk import DAYS, Desk
-from loop_server.forms import BadForm, Form, first, read
+from loop_server.forms import Form, first, reader
 from loop_server.visits import Visitor
 
 PATH = "/agents"
@@ -35,6 +35,8 @@ def add(
             team=[row for row in rows if row.agent and not row.agent.built_in],
             built_in=[row for row in rows if not row.agent or row.agent.built_in],
             can_add=await desk.can_add(visitor),
+            tools=await desk.tools([], None) if visitor.is_admin else [],
+            skills=await desk.skills_to_pick([]) if visitor.is_admin else [],
             name=filled_in.get("name", ""),
             instructions=filled_in.get("instructions", ""),
             problem=filled_in.get("problem", ""),
@@ -75,15 +77,7 @@ def add(
             return refused(visitor, error)
         return await agent_page(visitor, found, tab if tab in TABS else "setup")
 
-    async def sent(request: Request) -> tuple[Visitor, Form] | Response:
-        """Who sent a form, and what is in it."""
-        visitor = await visitor_of(request)
-        if visitor is None:
-            return signed_out(request)
-        try:
-            return visitor, await read(request, visitor)
-        except BadForm as error:
-            return refused(visitor, Refused(str(error)), error.status)
+    sent = reader(page, visitor_of, signed_out)
 
     @app.post(PATH)
     async def add_agent(request: Request) -> Response:
@@ -125,9 +119,9 @@ def add(
             if first(form, "back") == "list" or first(form, "do") == "remove":
                 return RedirectResponse(PATH, 303, HEADERS)
             query = "" if tab == "setup" else f"?tab={tab}"
-            return RedirectResponse(f"{PATH}/{found.name}{query}", 303, HEADERS)
-        left = [(key, one) for key, some in form.items() if key != "sure" for one in some]
-        return page("review", 200, visitor, name=found.name, review=review, form=left, tab=tab)
+            renamed = first(form, "to") if first(form, "do") == "rename" else ""
+            return RedirectResponse(f"{PATH}/{renamed or found.name}{query}", 303, HEADERS)
+        return page("review", 200, visitor, path=f"{PATH}/{found.name}", review=review, form=form)
 
 
 async def _setup(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
@@ -173,9 +167,31 @@ async def _unteach(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form)
     await desk.unteach(visitor, agent, first(form, "text"))
 
 
+async def _rename(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
+    form["to"] = [await desk.rename(visitor, agent, first(form, "name"))]
+
+
+async def _owner(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
+    owner = first(form, "owner")
+    if "sure" not in form:
+        return await desk.review_owner(visitor, agent, owner)
+    await desk.set_owner(visitor, agent, owner, first(form, "version"))
+
+
+async def _agree(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
+    agree = first(form, "do") == "agree"
+    if "sure" not in form:
+        return await desk.review_agree(visitor, agent, agree)
+    await desk.agree(visitor, agent, agree, first(form, "version"))
+
+
 # By what the form says, the part of the page that it is on, and what makes it. That returns what
 # to look at first, or nothing once it is done.
 CHANGES = {
+    "rename": ("setup", _rename),
+    "owner": ("setup", _owner),
+    "agree": ("setup", _agree),
+    "disagree": ("setup", _agree),
     "setup": ("setup", _setup),
     "model": ("setup", _model),
     "remove": ("setup", _remove),

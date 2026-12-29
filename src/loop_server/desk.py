@@ -23,6 +23,7 @@ from loop_server.knowledge import Changes, Entry, Knowledge, one_line
 from loop_server.loom import Unavailable
 from loop_server.manage import Manage, to_save
 from loop_server.models import Models
+from loop_server.people import as_person
 from loop_server.skills import Skills
 from loop_server.traces import ITSELF
 from loop_server.tuning import Tuning, TuningAdmin
@@ -66,6 +67,9 @@ DAYS = {
     "0": "Sundays",
 }
 AS_IT_IS = "as-it-is"
+DIRECT = "Your direct messages with loop"
+# In place of days, for an agent that begins when a pull request opens.
+WATCH = "watch"
 CHANGED_MEANWHILE = "Someone changed this agent since you opened the page. Look at it again."
 
 _RUNS = f"""
@@ -123,6 +127,14 @@ class Version:
 
 
 @dataclass(frozen=True)
+class Place:
+    """A Slack channel that answers can go to."""
+
+    channel: str
+    label: str
+
+
+@dataclass(frozen=True)
 class Page:
     """Everything about one agent."""
 
@@ -133,6 +145,11 @@ class Page:
     days: str
     time: str
     timezone: str
+    repositories: str
+    runs_as: str
+    # Where its answers go now, and where else this person can have them.
+    channel: str
+    places: list[Place]
     can_schedule: bool
     versions: list[Version]
     # None if they could not be loaded, or are not kept on this server.
@@ -244,29 +261,37 @@ class Desk:
         row = self._row(agent, visitor, role, model, runs.get(agent.id, (0, 0)))
         args = to_save(agent, visitor.person)
         days, time = _split(agent.cron)
+        days = WATCH if agent.watches else days
+        repositories = "\n".join(agent.watches)
+        runs_as = agent.runner if agent.cron or agent.watches else visitor.person
+        channel = agent.channel or ""
         timezone = agent.timezone if agent.cron else visitor.timezone.key
         if form is not None:
             args |= {name: form.get(name, []) for name in ("tools", "skills")}
             args["instructions"] = _one(form, "instructions")
             days, time = _one(form, "days", days), _one(form, "time", time)
             timezone = _one(form, "timezone", timezone)
+            repositories = _one(form, "repositories", repositories)
+            runs_as = _one(form, "runs_as", runs_as)
+            channel = _one(form, "channel", channel)
         # Only an admin gives tools to an agent that strangers start.
         only = {*agent.tools} if agent.reads_strangers and role != "admin" else None
         usable: list[str] = []
         if role == "admin":
-            # The first time, this loads what each provider needs.
-            usable = await asyncio.to_thread(self.models.usable)
-            usable = list(dict.fromkeys([*usable, model]))
+            usable = await self.usable(model)
         return Page(
             row=row,
             args=args,
-            tools=await self._tools(args["tools"], only),
-            skills=await self._skills(args["skills"]),
+            tools=await self.tools(args["tools"], only),
+            skills=await self.skills_to_pick(args["skills"]),
             days=days,
             time=time,
             timezone=timezone,
-            # Its answers go to where it was made, and what is made here has no such place.
-            can_schedule=not agent.reads_strangers and bool(agent.channel),
+            repositories=repositories,
+            runs_as=runs_as,
+            channel=channel,
+            places=await self._places(visitor, agent),
+            can_schedule=agent.built_in is None,
             versions=await self._versions(agent),
             knows=await self._knows(agent, visitor.person),
             keeps_knowledge=self.changes is not None,
@@ -275,7 +300,53 @@ class Desk:
             own_model=models.get(agent.id, ""),
         )
 
-    async def _tools(self, on: list[str], only: set[str] | None) -> list[Choice]:
+    async def usable(self, model: str) -> list[str]:
+        """The models to choose from, with the one that counts now."""
+        # The first time, this loads what each provider needs.
+        return list(dict.fromkeys([*await asyncio.to_thread(self.models.usable), model]))
+
+    async def places(self, person: str) -> list[Place]:
+        """Where this person wrote to loop in Slack, the last one first. They are in those channels,
+        so an answer there tells them nothing that they could not read."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select c.channel, n.name, max(r.created_at) as at from runs r "
+                "join slack_conversations c on c.thread_id = r.thread_id "
+                "left join slack_channels n on n.channel = c.channel "
+                # Not what an agent posted for them, as that can be in a channel of someone else.
+                "where r.requested_by = %s and r.idempotency_key like 'slack:%%' "
+                "group by c.channel, n.name order by at desc",
+                (person,),
+            )
+            rows = await cur.fetchall()
+        own = [Place(row["channel"], DIRECT) for row in rows if row["channel"].startswith("D")]
+        shared = [
+            Place(row["channel"], _channel(row["channel"], row["name"]))
+            for row in rows
+            if not row["channel"].startswith("D")
+        ]
+        return own[:1] + shared
+
+    async def _places(self, visitor: Visitor, agent: CustomAgent) -> list[Place]:
+        """With the one that it has now, which may be somebody else's."""
+        there = await self.places(visitor.person)
+        if not agent.channel or agent.channel in {one.channel for one in there}:
+            return there
+        return [Place(agent.channel, await self._where(agent)), *there]
+
+    async def _where(self, agent: CustomAgent) -> str:
+        if not agent.channel:
+            return ""
+        if agent.channel.startswith("D"):
+            return "The direct messages in which it was set up"
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select name from slack_channels where channel = %s", (agent.channel,)
+            )
+            row = await cur.fetchone()
+        return _channel(agent.channel, row and row["name"])
+
+    async def tools(self, on: list[str], only: set[str] | None) -> list[Choice]:
         found = []
         for name, (title, about, rule) in TOOLS.items():
             if name in NEEDS and not getattr(self.settings, NEEDS[name]):
@@ -300,7 +371,7 @@ class Desk:
         gone = [Choice(one, one, "No longer there", "", True) for one in on if one not in there]
         return [one for one in [*found, *gone] if only is None or one.name in only]
 
-    async def _skills(self, on: list[str]) -> list[Choice]:
+    async def skills_to_pick(self, on: list[str]) -> list[Choice]:
         skills = await self.agents.skills.current() if self.agents.skills else None
         found = []
         for name in skills.names() if skills else []:
@@ -348,33 +419,59 @@ class Desk:
         args = to_save(agent, visitor.person)
         args["instructions"] = _one(form, "instructions")
         args["tools"], args["skills"] = form.get("tools", []), form.get("skills", [])
-        if (days := _one(form, "days", AS_IT_IS)) == AS_IT_IS:
-            return args
-        args["cron"], args["timezone"] = None, "UTC"
-        if days:
+        days = _one(form, "days", AS_IT_IS)
+        if days != AS_IT_IS:
+            args["cron"], args["timezone"], args["watch_repositories"] = None, "UTC", []
+        if days == WATCH:
+            names = re.split(r"[\s,]+", _one(form, "repositories"))
+            args["watch_repositories"] = [name for name in names if name]
+            if not args["watch_repositories"]:
+                raise Refused("Say which repositories, each as owner/name.")
+        elif days and days != AS_IT_IS:
             time = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", _one(form, "time"))
             if days not in DAYS or not time:
                 raise Refused("Give the time as hours and minutes, such as 09:00.")
             args["cron"] = f"{int(time[2])} {int(time[1])} * * {days}"
             args["timezone"] = _one(form, "timezone").strip()
-        else:
+        if not days:
             args.pop("runs_as", None)
+        elif "runs_as" in form:
+            given = _one(form, "runs_as").strip()
+            runner = as_person(given) if given else visitor.person
+            if runner is None:
+                raise Refused("Give the email address of the person whom it runs as.")
+            args["runs_as"] = None if runner == visitor.person else runner
         return args
+
+    async def _by(
+        self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]]
+    ) -> Person:
+        """Who saves it, with the channel that they chose if it is another one."""
+        channel = _one(form, "channel")
+        if not channel or channel == agent.channel or not _one(form, "days", AS_IT_IS):
+            return Person(visitor.person)
+        if channel not in {one.channel for one in await self.places(visitor.person)}:
+            raise Refused("Choose a channel in which you wrote to loop before.")
+        return Person(visitor.person, channel)
 
     async def review_setup(
         self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]]
     ) -> Review:
         self._check_seen(agent, form)
-        args = self.filled_in(visitor, agent, form)
-        if problem := await self.agents.refusal(Person(visitor.person), "save_agent", args):
+        args, by = self.filled_in(visitor, agent, form), await self._by(visitor, agent, form)
+        if problem := await self.agents.refusal(by, "save_agent", args):
             raise Refused(problem)
         changes = differences(agent, args, visitor.person)
+        if by.channel:
+            names = {one.channel: one.label for one in await self.places(visitor.person)}
+            now = await self._where(agent) or "Nowhere"
+            changes.append(Change("Answers go to", now, names[by.channel]))
         if not changes:
             raise Refused("Nothing is different from what is saved.")
         number = len(await self.agents.versions(agent)) + 1
         notes = [warning(args, visitor.person).strip()]
         if runner := args.get("runs_as"):
-            notes.append(f"{runner} has to agree again before it runs by itself.")
+            notes.append(f"{runner} has to agree before it runs by itself.")
         count = "1 change" if len(changes) == 1 else f"{len(changes)} changes"
         return Review(
             f"{count} to {agent.name}, not saved yet",
@@ -387,8 +484,37 @@ class Desk:
         self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]]
     ) -> None:
         self._check_seen(agent, form)
-        args = self.filled_in(visitor, agent, form)
-        await self.agents.save(Person(visitor.person), args, keeps_channel=True)
+        args, by = self.filled_in(visitor, agent, form), await self._by(visitor, agent, form)
+        await self.agents.save(by, args, keeps_channel=by.channel is None)
+
+    async def rename(self, visitor: Visitor, agent: CustomAgent, name: str) -> str:
+        args = {"name": agent.name, "new_name": name.strip().lower()}
+        await self.manage.change(Person(visitor.person), args, str(agent.version))
+        return args["new_name"]
+
+    async def review_owner(self, visitor: Visitor, agent: CustomAgent, owner: str) -> Review:
+        by, args = Person(visitor.person), {"name": agent.name, "new_owner": owner}
+        if problem := await self.manage.refusal(by, args):
+            raise Refused(problem)
+        shown = await self.manage.preview(by, args)
+        return Review(f"Hand {agent.name} over", "Hand it over", text=shown["text"])
+
+    async def set_owner(self, visitor: Visitor, agent: CustomAgent, owner: str, seen: str) -> None:
+        self._check_seen(agent, {"version": [seen]})
+        args = {"name": agent.name, "new_owner": owner}
+        await self.manage.change(Person(visitor.person), args, seen)
+
+    async def review_agree(self, visitor: Visitor, agent: CustomAgent, agree: bool) -> Review:
+        by, args = Person(visitor.person), {"name": agent.name, "agree": agree}
+        if problem := await self.agents.refusal(by, "run_agent_as_me", args):
+            raise Refused(problem.replace("run as them", "run as you"))
+        shown = await self.agents.preview(by, "run_agent_as_me", args)
+        title = f"Let {agent.name} run as you" if agree else f"Stop {agent.name} running as you"
+        return Review(title, "Let it" if agree else "Stop it", text=shown["text"])
+
+    async def agree(self, visitor: Visitor, agent: CustomAgent, agree: bool, seen: str) -> None:
+        self._check_seen(agent, {"version": [seen]})
+        await self.agents.agree(Person(visitor.person), agent.name, agree, seen)
 
     async def pause(self, visitor: Visitor, agent: CustomAgent, pause: bool) -> None:
         args = {"name": agent.name, "pause": pause}
@@ -402,7 +528,7 @@ class Desk:
         new = to_save(versions[number - 1][0], visitor.person)
         notes = [warning(new, visitor.person).strip()]
         if runner := new.get("runs_as"):
-            notes.append(f"{runner} has to agree again before it runs by itself.")
+            notes.append(f"{runner} has to agree before it runs by itself.")
         return Review(
             f"Take {agent.name} back to version {number}",
             f"Save as version {len(versions) + 1}",
@@ -543,6 +669,10 @@ def _can_change(agent: CustomAgent, person: str, role: str) -> bool:
     if agent.built_in == EMAIL:
         return agent.owner == person
     return role == "admin" or role == "builder" and agent.owner == person
+
+
+def _channel(channel: str, name: str | None) -> str:
+    return f"#{name}" if name else f"Channel {channel}"
 
 
 def _does(agent: CustomAgent) -> str:

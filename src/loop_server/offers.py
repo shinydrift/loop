@@ -12,7 +12,7 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 from psycopg.rows import class_row
 
-from loop_server.custom import CustomAgent, CustomAgents, Refused, warning
+from loop_server.custom import By, CustomAgent, CustomAgents, Refused, warning
 from loop_server.db import RunQueue, clean
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.manage import what_changes
@@ -37,15 +37,15 @@ class Offers:
         self.agents = agents
         self.pool = agents.pool
 
-    async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
+    async def refusal(self, by: By, tool_name: str, args: dict[str, Any]) -> str | None:
         try:
-            await self._check(run_id, tool_name, args)
+            await self._check(by, tool_name, args)
         except Refused as error:
             return str(error)
         return None
 
-    async def _check(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> Any:
-        person = await self.agents.person_of(run_id)
+    async def _check(self, by: By, tool_name: str, args: dict[str, Any]) -> Any:
+        person = await self.agents.person_of(by)
         if tool_name == "answer_email_offer":
             return await self._waiting(person)
         if await self.agents.roles.of(person) != "admin":
@@ -90,9 +90,9 @@ class Offers:
         }
         return agent, offer, args
 
-    async def preview(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
-            found = await self._check(run_id, tool_name, args)
+            found = await self._check(by, tool_name, args)
         except Refused as error:
             raise NotPossible(str(error)) from None
         if tool_name == "offer_email_change":
@@ -114,9 +114,9 @@ class Offers:
             text += "suggested."
         return {"text": text, "offer": str(offer.id), "version": str(agent.version)}
 
-    async def make(self, run_id: UUID, args: dict[str, Any]) -> CustomAgent:
+    async def make(self, by: By, args: dict[str, Any]) -> CustomAgent:
         """Save what an admin suggests. It takes the place of an earlier one that still waits."""
-        person, agent = await self._check(run_id, "offer_email_change", args)
+        person, agent = await self._check(by, "offer_email_change", args)
         async with self.pool.connection() as conn, conn.transaction():
             await conn.execute("select 1 from custom_agents where id = %s for update", (agent.id,))
             await conn.execute(
@@ -138,14 +138,18 @@ class Offers:
         return agent
 
     async def answer(self, run_id: UUID, call_id: str, agree: bool) -> None:
-        agent, offer, new = await self._check(run_id, "answer_email_offer", {})
         shown = await RunQueue(self.pool).preview_of(run_id, call_id)
+        await self.decide(run_id, agree, shown)
+
+    async def decide(self, by: By, agree: bool, shown: dict[str, Any]) -> None:
+        """shown: what preview() told when they answered."""
+        agent, offer, new = await self._check(by, "answer_email_offer", {})
         if (shown["offer"], shown["version"]) != (str(offer.id), str(agent.version)):
             raise Refused("It was changed since they were asked. Ask them again.")
         if agree:
             if await self.agents.roles.of(offer.offered_by) != "admin":
                 raise Refused(f"{offer.offered_by} is no longer an admin, so this does not count.")
-            await self.agents.save(run_id, new, granted=offer.tools)
+            await self.agents.save(by, new, granted=offer.tools)
         async with self.pool.connection() as conn:
             await conn.execute(
                 "update agent_offers set ended_at = now(), agreed = %s where id = %s",

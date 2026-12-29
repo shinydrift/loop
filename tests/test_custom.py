@@ -14,8 +14,8 @@ from loop_server.agent import build_agent, make_tools
 from loop_server.agents import CustomBuilder
 from loop_server.cli import change_roles
 from loop_server.custom import CustomAgents, Refused, addressed
+from loop_server.manage import what_changes
 from loop_server.memory import Memory
-from loop_server.slack import what_changes
 from loop_server.worker import Worker
 
 JOB = {"name": "haiku", "instructions": "Write a haiku. {braces}", "tools": ["current_time"]}

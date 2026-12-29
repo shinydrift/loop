@@ -15,7 +15,7 @@ from loop_server.admin import Admin
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.custom import Refused
 from loop_server.dreams import Dreams
-from loop_server.goals import PURPOSE, Goals, in_words, since
+from loop_server.goals import PURPOSE, Goals, _shown, in_words, since
 from loop_server.memory import GOAL_CHECKER, TEAM_DREAMER
 from loop_server.retention import delete_old
 from loop_server.skills import Skills
@@ -265,3 +265,49 @@ async def test_the_cost_of_a_reading_is_capped(queue, settings, agents, goals): 
     await Worker(queue, built["assistant"], off, built).start_due()
     cur = await sql(queue, "select count(*) as n from runs where agent = %s", GOAL_CHECKER)
     assert (await cur.fetchone())["n"] == 0
+
+
+async def test_answers_that_have_to_be_there_by_a_time(queue, agents, goals, enter):  # noqa: F811
+    sales = await make(queue, agents, cron="0 9 * * *", timezone="Asia/Kolkata")
+    await make(queue, agents, name="other")
+    with pytest.raises(Refused, match="on a schedule"):
+        await goals.add(ANN, "other", "by", "09:15")
+    for wrong in ("24:00", "9", "nine", "09:60", ""):
+        with pytest.raises(Refused, match="time of day"):
+            await goals.add(ANN, "sales", "by", wrong)
+    await goals.add(ANN, "sales", "by", "9:15")
+    [one] = await goals.look(ANN)
+    assert (one.title, one.state) == ("Its answer is there by 09:15", "No data yet")
+
+    day = (datetime.now(UTC) - timedelta(days=2)).replace(second=0, microsecond=0)
+
+    async def posted(hour, minute, status="succeeded", later=0, **options):
+        """Began at 09:00 in Kolkata, which is 03:30 here."""
+        run = await answered(queue, sales, status=status)
+        began = day.replace(hour=3, minute=30)
+        done = day.replace(hour=hour, minute=minute) + timedelta(days=later)
+        await sql(
+            queue,
+            "update runs set created_at = %s, finished_at = %s, delivered_at = %s, "
+            "post_to = 'C1' where id = %s",
+            *(began, done, done, run.id),
+        )
+
+    # What people ask it themselves has no time to be there by.
+    await answered(queue, sales)
+    await posted(3, 40)
+    [one] = await goals.look(ANN)
+    assert (one.shown, one.state) == ("09:10", "Met")
+    await posted(3, 50)
+    [one] = await goals.look(ANN)
+    assert (one.shown, one.state, one.target) == ("09:20", "Missed", "09:15")
+    assert "2 answers in 7 days" in one.note
+    await posted(20, 0)
+    assert (await goals.look(ANN))[0].shown == "01:30 the next day"
+    assert _shown("by", 2 * 1_440 + 61) == "01:01, 2 days later"
+    await posted(3, 31, status="failed")
+    [one] = await goals.look(ANN)
+    assert (one.shown, one.state) == ("No answer", "Missed")
+    assert one.note == "1 of 4 answers never came"
+    ann = await enter(ANN)
+    assert "Its answer is there by 09:15" in await ann.get("/goals")

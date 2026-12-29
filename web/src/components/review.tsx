@@ -11,13 +11,6 @@ import {
 } from "@/components/ui/dialog"
 import { useRouter } from "@/lib/router"
 
-const DONE: Record<string, string> = {
-  setup: "Changes saved",
-  model: "Model changed",
-  restore: "Earlier version restored",
-  remove: "Agent removed",
-}
-
 /** What a change would do, before it is made. */
 export function ReviewDialog() {
   const { review, closeReview, busy } = useRouter()
@@ -35,26 +28,19 @@ export function ReviewDialog() {
           </DialogHeader>
           <Changes changes={review.changes} />
           {review.text && <Said>{review.text}</Said>}
-          <Form
-            action={`/agents/${review.name}`}
-            done={DONE[review.form.find(([name]) => name === "do")?.[1] ?? ""]}
-          >
+          <Form action={review.path} done={review.done}>
             {review.form.map(([name, value], index) => (
               <input key={index} type="hidden" name={name} value={value} />
             ))}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={closeReview}>
-                {review.tab === "setup" && review.changes.length ? "Keep editing" : "Cancel"}
+                {review.goes_on ? "Keep editing" : "Cancel"}
               </Button>
               <Button
                 name="sure"
                 value="yes"
                 disabled={busy}
-                variant={
-                  review.form.some(([name, value]) => name === "do" && value === "remove")
-                    ? "destructive"
-                    : "default"
-                }
+                variant={review.is_removal ? "destructive" : "default"}
               >
                 {review.button}
               </Button>

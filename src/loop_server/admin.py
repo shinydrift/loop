@@ -18,7 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from loop_server import offers
 from loop_server.connection_admin import CHANGES as CONNECTION_CHANGES
 from loop_server.connection_admin import ConnectionAdmin
-from loop_server.custom import MAX_SKILLS, CustomAgents, Refused
+from loop_server.custom import MAX_SKILLS, By, CustomAgents, Refused
 from loop_server.db import RunQueue, clean
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.manage import Manage
@@ -89,16 +89,16 @@ class Admin:
         wishes = WISHES.format(wishes=itself.wishes) if itself.wishes else ""
         return wishes + (await self.shared.current()).as_text(itself.skills)
 
-    async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
+    async def refusal(self, by: By, tool_name: str, args: dict[str, Any]) -> str | None:
         try:
-            await self._check(run_id, tool_name, args)
+            await self._check(by, tool_name, args)
         except Refused as error:
             return str(error)
         return None
 
-    async def _check(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str:
+    async def _check(self, by: By, tool_name: str, args: dict[str, Any]) -> str:
         """Who asks, if they may."""
-        person = await self.agents.person_of(run_id)
+        person = await self.agents.person_of(by)
         if await self.agents.roles.of(person) != "admin":
             raise Refused(await self.agents.who_can("Only an admin can change this."))
         if tool_name == "change_loop":
@@ -133,9 +133,9 @@ class Admin:
             await self.agents.check_skills(skills)
         return Itself(wishes, now.skills if skills is None else sorted(set(skills)))
 
-    async def preview(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
-            await self._check(run_id, tool_name, args)
+            await self._check(by, tool_name, args)
             if tool_name == "change_loop":
                 now, new = await self.itself(), await self._new_itself(args)
                 return {"text": _about_itself(now, new), "version": _version(now)}
@@ -150,9 +150,9 @@ class Admin:
             text = f"The skill {name} goes back to how it is in the server's folder."
         else:
             text = f"The skill {name} is gone. Agents that have it do without."
-        return {"text": f"{text}\n\n{await self._who_has(name)}", "version": _version(old)}
+        return {"text": f"{text}\n\n{await self.who_has(name)}", "version": _version(old)}
 
-    async def _who_has(self, name: str) -> str:
+    async def who_has(self, name: str) -> str:
         found = [agent for agent in await self.agents.all() if name in agent.skills]
         # What someone has their own email agent do is not for others to see.
         shown = [agent.name for agent in found if agent.is_shown_to(None)]
@@ -167,9 +167,9 @@ class Admin:
         shown = await RunQueue(self.pool).preview_of(run_id, call_id)
         await self.save(run_id, tool_name, args, shown["version"])
 
-    async def save(self, run_id: UUID, tool_name: str, args: dict[str, Any], version: str) -> None:
+    async def save(self, by: By, tool_name: str, args: dict[str, Any], version: str) -> None:
         """version: what was there when the person saw the change."""
-        person = await self._check(run_id, tool_name, args)
+        person = await self._check(by, tool_name, args)
         is_itself = tool_name == "change_loop"
         old = await self.itself() if is_itself else _load(await self.shared.current(), args["name"])
         if version != _version(old):
@@ -268,33 +268,31 @@ class Rules:
         self.offers = Offers(agents)
         self.admin = admin
 
-    async def refusal(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> str | None:
+    async def refusal(self, by: By, tool_name: str, args: dict[str, Any]) -> str | None:
         if tool_name == "change_agent":
-            return await self.manage.refusal(run_id, args)
+            return await self.manage.refusal(by, args)
         if tool_name in offers.ACCESS:
-            return await self.offers.refusal(run_id, tool_name, args)
+            return await self.offers.refusal(by, tool_name, args)
         if tool_name in CONNECTION_CHANGES:
-            return await self.connecting.refusal(run_id, tool_name, args)
+            return await self.connecting.refusal(by, tool_name, args)
         if tool_name in TUNING_CHANGES:
-            return await self.tuning.refusal(run_id, tool_name, args)
+            return await self.tuning.refusal(by, tool_name, args)
         if tool_name in ACCESS:
-            return await self.admin.refusal(run_id, tool_name, args)
-        return await self.agents.refusal(run_id, tool_name, args)
+            return await self.admin.refusal(by, tool_name, args)
+        return await self.agents.refusal(by, tool_name, args)
 
-    async def preview(
-        self, run_id: UUID, tool_name: str, args: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any] | None:
         if tool_name == "change_agent":
-            return await self.manage.preview(run_id, args)
+            return await self.manage.preview(by, args)
         if tool_name in offers.ACCESS:
-            return await self.offers.preview(run_id, tool_name, args)
+            return await self.offers.preview(by, tool_name, args)
         if tool_name in CONNECTION_CHANGES:
-            return await self.connecting.preview(run_id, tool_name, args)
+            return await self.connecting.preview(by, tool_name, args)
         if tool_name in TUNING_CHANGES:
-            return await self.tuning.preview(run_id, tool_name, args)
+            return await self.tuning.preview(by, tool_name, args)
         if tool_name in ACCESS:
-            return await self.admin.preview(run_id, tool_name, args)
-        return await self.agents.preview(run_id, tool_name, args)
+            return await self.admin.preview(by, tool_name, args)
+        return await self.agents.preview(by, tool_name, args)
 
 
 def admin_tools(admin: Admin) -> list[BaseTool]:

@@ -97,6 +97,7 @@ export type Conversation = {
   has_more: boolean
   waited: string
   chosen: number
+  is_running: boolean
   steps: Step[]
 }
 
@@ -147,6 +148,8 @@ export type Agents = {
   team: AgentRow[]
   built_in: AgentRow[]
   can_add: boolean
+  tools: Pick[]
+  skills: Pick[]
   name: string
   instructions: string
   problem: string
@@ -168,6 +171,12 @@ export type Agent = AgentRow & {
   tools: Pick[]
   skills: Pick[]
   can_schedule: boolean
+  repositories: string
+  saved_runs_as: string
+  channel: string
+  places: Option[]
+  is_for_you: boolean
+  waits_for_you: boolean
   days: string
   all_days: Option[]
   time: string
@@ -183,8 +192,10 @@ export type Agent = AgentRow & {
 }
 
 export type Review = {
-  name: string
-  tab: string
+  path: string
+  done: string
+  is_removal: boolean
+  goes_on: boolean
   title: string
   button: string
   text: string
@@ -258,6 +269,91 @@ export type Suggestions = {
   days: number
 }
 
+export type Skill = {
+  name: string
+  description: string
+  problem: string
+  agents: string[]
+  saved_by: string
+  saved_at: string
+  text: string
+  files: string[]
+}
+
+export type People = {
+  people: { person: string; role: string; given_by: string; last_at: string }[]
+  roles: (Option & { may: string })[]
+}
+
+export type Settings = {
+  wishes: string
+  skills: Pick[]
+  limits: { name: string; what: string; now: string; default: string }[]
+  model: string
+  own_model: string
+  default_model: string
+  models: string[]
+}
+
+export type ConnectionRow = {
+  name: string
+  url: string
+  links_to: string
+  added_by: string
+  how: "none" | "account" | "key"
+  sign_in: string
+  agents: string[]
+  on: number
+  changed: string[]
+}
+
+export type Account = {
+  service: string
+  name: string
+  about: string
+  how: "link" | "code" | "key"
+  account: string
+  connected_at: string
+  problem: string
+}
+
+export type Connection = ConnectionRow & {
+  problem: string
+  mine: Account | null
+  redirect: string
+  modes: Option[]
+  tools: {
+    name: string
+    about: string
+    mode: string
+    set_by: string
+    only_reads: boolean
+    has_changed: boolean
+    is_there: boolean
+  }[]
+}
+
+export type You = {
+  accounts: Account[]
+  code: { code: string; url: string; minutes: number; problem: string } | null
+  notes: { id: string; text: string; is_learned: boolean; at: string }[]
+  booked: { id: string; task: string; next_at: string; repeats: string }[]
+}
+
+export type Waiting = {
+  asked: {
+    id: string
+    run: string
+    agent: string
+    question: string
+    text: string
+    at: string
+    link: string
+  }[]
+  wants: { name: string; saved_by: string; version: string }[]
+  offer: { text: string; seen: string } | null
+}
+
 export type Pages = {
   health: Health
   conversations: Conversations
@@ -269,6 +365,15 @@ export type Pages = {
   goals: Goals
   evals: Evals
   suggestions: Suggestions
+  skills: { skills: Skill[] }
+  skill: Skill
+  people: People
+  settings: Settings
+  connections: { connections: ConnectionRow[] }
+  connection: Connection
+  you: You
+  waiting: Waiting
+  leave: { link: string }
   note: { title: string; text: string }
   sign_in: { text: string; link: string }
 }

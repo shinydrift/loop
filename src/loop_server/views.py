@@ -10,9 +10,17 @@ from datetime import datetime
 from typing import Any
 
 from loop_server.between import Asked, Pair
-from loop_server.desk import AS_IT_IS, Change, Choice, Page, Review, Row
+from loop_server.connections import MODES
+from loop_server.custom import CustomAgent
+from loop_server.desk import AS_IT_IS, WATCH, Change, Choice, Page, Review, Row, schedule
 from loop_server.goals import READ, Standing
 from loop_server.health import Health
+from loop_server.memory import Note
+from loop_server.office import OFF, Colleague, House, SkillRow
+from loop_server.office import Link as Connected
+from loop_server.personal import Account
+from loop_server.personal import Asked as Question
+from loop_server.schedules import Schedule
 from loop_server.scores import EvalResult, EvalRun
 from loop_server.scores import Standing as Score
 from loop_server.suggestions import SUGGESTED, Finding, Made
@@ -156,6 +164,9 @@ def _conversations(
     }
 
 
+RUNNING = ("In progress", "Waiting for a yes")
+
+
 def _conversation(visitor: Visitor, trace: Trace, chosen: int) -> Data:
     return {
         "turn": _turn(visitor, trace.chosen),
@@ -165,6 +176,7 @@ def _conversation(visitor: Visitor, trace: Trace, chosen: int) -> Data:
         "has_more": trace.has_more,
         "waited": took(trace.waited) if trace.waited else "",
         "chosen": chosen,
+        "is_running": any(one.outcome in RUNNING for one in trace.turns),
         "steps": [
             {
                 "kind": step.kind,
@@ -250,6 +262,8 @@ def _agents(
     team: Sequence[Row],
     built_in: Sequence[Row],
     can_add: bool,
+    tools: Sequence[Choice],
+    skills: Sequence[Choice],
     name: str,
     instructions: str,
     problem: str,
@@ -258,6 +272,9 @@ def _agents(
         "team": [_row(row) for row in team],
         "built_in": [_row(row) for row in built_in],
         "can_add": can_add,
+        # For suggesting a change to the agent of somebody's email.
+        "tools": _choices(tools, True),
+        "skills": _choices(skills, True),
         "name": name,
         "instructions": instructions,
         "problem": problem,
@@ -292,6 +309,7 @@ def _agent(
     if one.days == AS_IT_IS:
         days.append({"value": AS_IT_IS, "label": f"As it is: {agent.cron}"})
     days += [{"value": value, "label": label} for value, label in all_days.items()]
+    days.append({"value": WATCH, "label": "When a pull request opens"})
     return {
         **_row(one.row),
         "tab": tab,
@@ -305,6 +323,15 @@ def _agent(
         "tools": _choices(one.tools, may),
         "skills": _choices(one.skills, may),
         "can_schedule": one.can_schedule and may,
+        "repositories": one.repositories,
+        "saved_runs_as": one.runs_as,
+        "channel": one.channel,
+        "places": [{"value": place.channel, "label": place.label} for place in one.places]
+        if may
+        else [],
+        # Whether whoever looks is the one whom it runs as, by the wish of somebody else.
+        "is_for_you": agent.runs_as == visitor.person,
+        "waits_for_you": agent.waits_for == visitor.person,
         "days": one.days,
         "all_days": days,
         "time": one.time,
@@ -338,18 +365,33 @@ def _agent(
     }
 
 
-def _review(
-    visitor: Visitor, name: str, review: Review, form: Sequence[tuple[str, str]], tab: str
-) -> Data:
+# What to say once each change is made, by what the form asked for.
+_DONE = {
+    "setup": "Changes saved",
+    "model": "Model changed",
+    "restore": "Earlier version restored",
+    "remove": "Removed",
+    "owner": "Handed over",
+    "agree": "It runs as you now",
+    "disagree": "It no longer runs as you",
+}
+
+
+def _review(visitor: Visitor, path: str, review: Review, form: Mapping[str, Sequence[str]]) -> Data:
+    do = form["do"][0] if form.get("do") else ""
     return {
-        "name": name,
-        "tab": tab,
+        "path": path,
+        "done": _DONE.get(do, "Saved"),
+        "is_removal": do == "remove",
+        "goes_on": do in ("setup", "loop", "add", "save"),
         "title": review.title,
         "button": review.button,
         "text": review.text,
         "changes": _changes(review.changes),
         # What was sent, to send once more with a yes.
-        "form": [[key, value] for key, value in form if key != "key"],
+        "form": [
+            [key, one] for key, some in form.items() if key not in ("key", "sure") for one in some
+        ],
     }
 
 
@@ -484,6 +526,173 @@ def _suggestions(
     }
 
 
+def _skill(visitor: Visitor, row: SkillRow) -> Data:
+    return {
+        "name": row.name,
+        "description": row.description,
+        "problem": row.problem,
+        "agents": row.agents,
+        "saved_by": row.saved_by,
+        "saved_at": when(row.saved_at, visitor) if row.saved_at else "",
+        "text": row.text,
+        "files": list(row.files),
+    }
+
+
+def _skills(visitor: Visitor, rows: Sequence[SkillRow]) -> Data:
+    return {"skills": [{**_skill(visitor, row), "text": "", "files": []} for row in rows]}
+
+
+def _people(visitor: Visitor, people: Sequence[Colleague], roles: Mapping[str, str]) -> Data:
+    return {
+        "people": [
+            {
+                "person": one.person,
+                "role": one.role,
+                "given_by": one.given_by,
+                "last_at": when(one.last_at, visitor) if one.last_at else "",
+            }
+            for one in people
+        ],
+        "roles": [
+            {"value": role, "label": role.capitalize(), "may": may} for role, may in roles.items()
+        ],
+    }
+
+
+def _settings(visitor: Visitor, house: House) -> Data:
+    return {
+        "wishes": house.itself.wishes,
+        "skills": _choices(house.skills, visitor.is_admin),
+        "limits": [
+            {"name": one.name, "what": one.what, "now": one.now, "default": one.default}
+            for one in house.limits
+        ],
+        "model": house.model,
+        "own_model": house.own_model,
+        "default_model": house.default_model,
+        "models": house.models,
+    }
+
+
+def _connected(link: Connected) -> Data:
+    on = [tool for tool in link.tools if tool.mode != OFF]
+    return {
+        "name": link.connection.name,
+        "url": link.connection.url,
+        "links_to": link.connection.links_to or "",
+        "added_by": link.connection.added_by,
+        "how": link.connection.sign_in,
+        "sign_in": link.sign_in,
+        "agents": link.agents,
+        "on": len(on),
+        "changed": [tool.name for tool in link.tools if tool.has_changed],
+    }
+
+
+def _connections(visitor: Visitor, links: Sequence[Connected]) -> Data:
+    return {"connections": [_connected(link) for link in links]}
+
+
+def _account(visitor: Visitor, one: Account) -> Data:
+    return {
+        "service": one.service,
+        "name": one.name,
+        "about": one.about,
+        "how": one.how,
+        "account": one.account,
+        "connected_at": when(one.connected_at, visitor) if one.connected_at else "",
+        "problem": one.problem,
+    }
+
+
+def _connection(visitor: Visitor, link: Connected, mine: Account | None, redirect: str) -> Data:
+    modes = [{"value": OFF, "label": "Off"}]
+    modes += [{"value": mode, "label": text.capitalize()} for mode, text in MODES.items()]
+    return {
+        **_connected(link),
+        "problem": link.problem,
+        "mine": _account(visitor, mine) if mine else None,
+        "redirect": redirect if visitor.is_admin else "",
+        "modes": modes,
+        "tools": [
+            {
+                "name": tool.name,
+                "about": show_hidden(tool.about),
+                "mode": tool.mode,
+                "set_by": tool.set_by,
+                "only_reads": tool.only_reads,
+                "has_changed": tool.has_changed,
+                "is_there": tool.is_there,
+            }
+            for tool in link.tools
+        ],
+    }
+
+
+def _you(
+    visitor: Visitor,
+    accounts: Sequence[Account],
+    code: Data | None,
+    notes: Sequence[Note],
+    booked: Sequence[Schedule],
+) -> Data:
+    return {
+        "accounts": [_account(visitor, one) for one in accounts],
+        "code": code,
+        "notes": [
+            {
+                "id": str(note.id),
+                "text": note.text,
+                "is_learned": note.source != "told",
+                "at": when(note.created_at, visitor),
+            }
+            for note in notes
+        ],
+        "booked": [
+            {
+                "id": str(one.id),
+                "task": one.task,
+                "next_at": when(one.next_at, visitor),
+                "repeats": schedule(one.cron, one.timezone) if one.cron else "",
+            }
+            for one in booked
+        ],
+    }
+
+
+def _waiting(
+    visitor: Visitor,
+    asked: Sequence[Question],
+    wants: Sequence[CustomAgent],
+    offer: tuple[Review, str] | None,
+) -> Data:
+    return {
+        "asked": [
+            {
+                "id": str(one.id),
+                "run": str(one.run_id),
+                "agent": one.agent,
+                "question": one.question,
+                # Nobody should agree to what they cannot see.
+                "text": show_hidden(one.text),
+                "at": when(one.at, visitor),
+                "link": f"/conversations/{one.thread_id}?run={one.turn}",
+            }
+            for one in asked
+        ],
+        "wants": [
+            {"name": agent.name, "saved_by": agent.saved_by, "version": str(agent.version)}
+            for agent in wants
+        ],
+        "offer": {"text": show_hidden(offer[0].text), "seen": offer[1]} if offer else None,
+    }
+
+
+def _leave(visitor: Visitor, link: str) -> Data:
+    return {"link": link}
+
+
 def _note(visitor: Visitor | None, title: str, text: str) -> Data:
     return {"title": title, "text": text}
 
@@ -503,6 +712,15 @@ VIEWS: dict[str, Callable[..., Data]] = {
     "goals": _goals,
     "evals": _evals,
     "suggestions": _suggestions,
+    "skills": _skills,
+    "skill": _skill,
+    "people": _people,
+    "settings": _settings,
+    "connections": _connections,
+    "connection": _connection,
+    "you": _you,
+    "waiting": _waiting,
+    "leave": _leave,
     "note": _note,
     "sign_in": _sign_in,
 }

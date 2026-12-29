@@ -18,8 +18,8 @@ from loop_server.agent import build_agent
 from loop_server.agents import CustomBuilder
 from loop_server.custom import CustomAgents, Refused
 from loop_server.email import EmailWatcher
+from loop_server.manage import what_changes
 from loop_server.signin import GMAIL
-from loop_server.slack import what_changes
 from loop_server.worker import Worker
 
 ME, BOB = FakeMailbox.address, "bob@acme.test"

@@ -4,14 +4,20 @@ import {
   BotIcon,
   ChevronsUpDownIcon,
   FlaskConicalIcon,
+  GraduationCapIcon,
+  InboxIcon,
   InfinityIcon,
   LightbulbIcon,
   LogOutIcon,
   MessagesSquareIcon,
   MonitorIcon,
   MoonIcon,
+  PlugIcon,
+  SettingsIcon,
   SunIcon,
   TargetIcon,
+  UserIcon,
+  UsersIcon,
   WaypointsIcon,
 } from "lucide-react"
 
@@ -48,6 +54,13 @@ import { cn } from "@/lib/utils"
 
 const GROUPS = [
   {
+    title: "You",
+    pages: [
+      { title: "Waiting for you", path: "/waiting", icon: InboxIcon },
+      { title: "Accounts and notes", path: "/you", icon: UserIcon },
+    ],
+  },
+  {
     title: "Watch",
     pages: [
       { title: "Health", path: "/health", icon: ActivityIcon },
@@ -59,6 +72,8 @@ const GROUPS = [
     title: "Manage",
     pages: [
       { title: "Agents", path: "/agents", icon: BotIcon },
+      { title: "Skills", path: "/skills", icon: GraduationCapIcon },
+      { title: "Connections", path: "/connections", icon: PlugIcon },
       { title: "Goals", path: "/goals", icon: TargetIcon },
     ],
   },
@@ -67,6 +82,13 @@ const GROUPS = [
     pages: [
       { title: "Suggestions", path: "/suggestions", icon: LightbulbIcon },
       { title: "Evals", path: "/evals", icon: FlaskConicalIcon, isForAdmins: true },
+    ],
+  },
+  {
+    title: "Team",
+    pages: [
+      { title: "People", path: "/people", icon: UsersIcon },
+      { title: "Settings", path: "/settings", icon: SettingsIcon },
     ],
   },
 ]

@@ -17,16 +17,28 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from psycopg.errors import QueryCanceled
 
-from loop_server import agent_pages, goal_pages, improve_pages, shell
+from loop_server import (
+    agent_pages,
+    goal_pages,
+    improve_pages,
+    office_pages,
+    personal_pages,
+    shell,
+)
 from loop_server.config import LOCAL_HOSTS, UiSettings
 from loop_server.connect import HEADERS, WithoutQuery
-from loop_server.db import open_pool
+from loop_server.connections import make_connections
+from loop_server.db import RunQueue, open_pool
 from loop_server.desk import Desk
+from loop_server.forms import first, reader
 from loop_server.google import GoogleIdentity, GoogleRefused
 from loop_server.health import ITS_UPKEEP, RANGES, Watch
 from loop_server.knowledge import make_knowledge
 from loop_server.models import Models
+from loop_server.office import Office
+from loop_server.personal import Personal
 from loop_server.shell import PageResponse
+from loop_server.signin import SignIns, make_sign_ins
 from loop_server.skills import make_skills
 from loop_server.traces import SHOWS, Traces
 from loop_server.views import payload
@@ -39,11 +51,20 @@ LIST_PATH = "/conversations"
 # Where Google sends people back to.
 RETURN_PATH = "/signed-in"
 SIGN_IN_SECONDS = 600
-SHOWN_AS = {"all": "All", "failed": "Failed", "waiting": "Waiting for a yes", "mine": "Mine"}
+SHOWN_AS = {
+    "all": "All",
+    "failed": "Failed",
+    "waiting": "Waiting for a yes",
+    "mine": "Mine",
+    "background": "In the background",
+}
 
 
 def create_ui(
-    settings: UiSettings, google: GoogleIdentity | None = None, models: Models | None = None
+    settings: UiSettings,
+    google: GoogleIdentity | None = None,
+    models: Models | None = None,
+    sign_ins: SignIns | None = None,
 ) -> FastAPI:
     logging.getLogger("uvicorn.access").addFilter(WithoutQuery())
     pool = open_pool(settings.database_url)
@@ -57,11 +78,16 @@ def create_ui(
         models or Models(settings),
         make_knowledge(settings),
     )
+    sign_ins = sign_ins or make_sign_ins(pool, settings)
+    connections = make_connections(pool, settings, sign_ins)
+    office = Office(desk, settings, connections)
+    personal = Personal(pool, desk.agents, sign_ins, connections)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         async with pool:
             yield
+            personal.close()
 
     # Nobody calls this from a program, so it does not describe itself.
     app = FastAPI(title="loop", lifespan=lifespan, openapi_url=None)
@@ -243,9 +269,27 @@ def create_ui(
             chosen=chosen,
         )
 
+    sent = reader(page, visitor_of, signed_out)
+
+    @app.post(f"{LIST_PATH}/{{thread}}")
+    async def stop(request: Request, thread: str) -> Response:
+        """As with "stop" in Slack: all that runs in a conversation, by anyone who can see it."""
+        if isinstance(got := await sent(request), Response):
+            return got
+        visitor, form = got
+        found, run = _uuid(thread), _uuid(first(form, "run"))
+        trace = await traces.read(visitor, found, run) if found else None
+        if trace is None:
+            return say("Not found", "There is no such conversation.", 404, visitor)
+        if not await RunQueue(pool).stop_thread(found):
+            return say("Nothing to stop", "Nothing is running here any more.", 400, visitor)
+        return RedirectResponse(f"{LIST_PATH}/{found}?run={trace.chosen.id}", 303, HEADERS)
+
     agent_pages.add(app, desk, page, visitor_of, signed_out)
     goal_pages.add(app, watch.goals, settings, page, visitor_of, signed_out)
     improve_pages.add(app, pool, page, visitor_of, signed_out)
+    office_pages.add(app, office, personal, page, visitor_of, signed_out)
+    personal_pages.add(app, office, personal, page, visitor_of, signed_out)
 
     return app
 
@@ -253,6 +297,7 @@ def create_ui(
 def _own_path(path: str) -> str:
     """Where to go after signing in. Never to another site."""
     pages = LIST_PATH, agent_pages.PATH, goal_pages.PATH, *improve_pages.PATHS
+    pages += (*office_pages.PATHS, *personal_pages.PATHS)
     begins = f"{HOME}?", *(f"{one}{sign}" for one in pages for sign in "/?")
     is_own = path in pages or path.startswith(begins) and len(path) < 1_000
     return path if is_own else HOME
