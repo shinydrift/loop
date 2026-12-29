@@ -270,6 +270,7 @@ def create_ui(
             trace=trace,
             chosen=chosen,
             marked=await tests.bad.marked(visitor.person, found),
+            testable=[one.name for one in await tests.tested(visitor)],
         )
 
     sent = reader(page, visitor_of, signed_out)

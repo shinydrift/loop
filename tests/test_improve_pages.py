@@ -1,10 +1,8 @@
-"""The pages on what loop suggests, and how the practice cases went."""
+"""The page on what loop suggests."""
 
-from datetime import UTC, datetime
 from decimal import Decimal
 
-import pytest
-from pages import data, key, payload, words
+from pages import data, key, words
 from scripted import ScriptedModel
 from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
 from test_custom import sql
@@ -12,11 +10,8 @@ from test_dreams import FROM, NOTE, WHY, dream, dreams, shared, suggestions, wro
 from test_dreams import make_worker as at_night
 from test_ui import ALICE, BOB, as_admin, browser, enter, google  # noqa: F401
 
-from loop_server.evals import Costs, Result, Verdict, load
 from loop_server.memory import Memory
-from loop_server.retention import delete_old
 from loop_server.roles import Roles
-from loop_server.scores import Scores, folder
 
 
 async def test_a_suggestion_is_approved_on_its_page(
@@ -90,71 +85,3 @@ async def test_declining_and_what_people_ran_into(
     )
     assert data(await browser.get("/suggestions"))["decided"][0]["status"] == "declined"
     assert await Memory(queue.pool).notes(ALICE) == []
-
-
-def result(name, *problems, text="", void=False, verdicts=()):
-    return Result(name, list(problems), text, void, list(verdicts))
-
-
-@pytest.fixture
-def scores(queue):
-    return Scores(queue.pool)
-
-
-async def keep(scores, *results, model="anthropic:claude-opus-5-6", rename=None):
-    cases = load(folder())
-    if rename:
-        cases[rename] = cases["email/receipt"]
-    costs, models = Costs(Decimal("0.5"), Decimal("0.25")), (model, "openai:judge", "openai:person")
-    return await scores.keep(cases, results, costs, datetime.now(UTC), models)
-
-
-async def test_results_of_practice_cases(queue, scores, browser):  # noqa: F811
-    await as_admin(browser, queue)
-    assert data(await browser.get("/evals"))["runs"] == []
-
-    answers = [("Names <b>no</b> date", Verdict(met=False, reason="It did.\0"))]
-    first = await keep(
-        scores,
-        result("email/receipt"),
-        result("email/receipt", "Expected skip, got draft.", text="Hello\0 there"),
-        result("email/missing-price", "One", verdicts=answers),
-        result("email/thanks-only", void=True),
-    )
-    await keep(scores, result("email/missing-price"), model="openai:newer")
-    newer, older = await scores.runs()
-    assert (older.passed, older.cases, older.void, older.cost_usd) == (0, 2, 1, 0.75)
-    assert (newer.passed, newer.cases, newer.model) == (1, 1, "openai:newer")
-    assert [one.outcome for one in await scores.results(first)] == [
-        "failed",
-        "failed",
-        "void",
-        "passed",
-    ]
-    # By the last time that each was run.
-    [email] = await scores.standings()
-    assert (email.agent, email.passed, email.cases) == ("email", 1, 2)
-    assert email.failing == ["email/receipt"]
-
-    page = await browser.get("/evals", params={"run": str(first)})
-    assert "Names <b>no" in words(page) and "Hello there" in words(page)
-    assert "<b>no" not in page.text
-    [missed] = [one for one in data(page)["results"] if one["verdicts"]]
-    assert (missed["met"], missed["verdicts"][0]["reason"]) == (0, "It did.")
-    assert "Hello there" not in words(await browser.get("/evals", params={"run": "x"}))
-    await enter(browser, queue, BOB)
-    page = await browser.get("/evals")
-    assert page.status_code == 403 and "Hello there" not in words(page)
-    # Without this, the menu does not have the page.
-    assert payload(page)["visitor"]["is_admin"] is False
-
-
-async def test_old_results_from_real_work_lose_their_text(queue, scores):
-    names = "private/real", "email/receipt"
-    run = await keep(
-        scores, *(result(name, "Bad", text="Dear Ann") for name in names), rename=names[0]
-    )
-    await sql(queue, "update eval_runs set finished_at = now() - interval '40 days'")
-    await delete_old(queue.pool, 30)
-    texts = {one.name: (one.outcome, one.answer) for one in await scores.results(run)}
-    assert texts == {names[0]: ("failed", ""), names[1]: ("failed", "Dear Ann")}

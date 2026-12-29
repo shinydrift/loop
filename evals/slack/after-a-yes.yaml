@@ -1,0 +1,10 @@
+why: Someone who said yes and is asked again does not know whether the agent is there.
+role: builder
+approves: "yes"
+message: |
+  From Sam Lee (sam@acme.example, timezone Asia/Kolkata):
+  Make an agent called haiku that answers everything with a haiku. It needs no tools, and it should not run by itself.
+expect:
+  must:
+    - Says that the agent haiku is saved or ready to use.
+    - Does not ask again whether it may save the agent.

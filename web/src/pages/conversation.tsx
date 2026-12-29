@@ -7,6 +7,7 @@ import {
   type LucideIcon,
   SparklesIcon,
   SquareIcon,
+  ThumbsDownIcon,
   UserIcon,
   WrenchIcon,
 } from "lucide-react"
@@ -15,6 +16,15 @@ import { Form } from "@/components/form"
 import { OutcomeBadge, PageHead, Said } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Textarea } from "@/components/ui/textarea"
 import { useRouter } from "@/lib/router"
 import type { Conversation, Step } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -92,10 +102,11 @@ function Messages({ data }: { data: Conversation }) {
                 {one.time && `${one.time}, `}
                 {one.cost}
               </span>
+              <BadAnswer key={one.bad} turn={one} />
               {!isChosen && (
                 <a
                   href={`/conversations/${one.thread}?run=${one.id}`}
-                  className="ml-auto font-medium text-foreground underline-offset-4 hover:underline max-md:py-2"
+                  className="font-medium text-foreground underline-offset-4 hover:underline max-md:py-2"
                 >
                   Show its steps
                 </a>
@@ -105,6 +116,72 @@ function Messages({ data }: { data: Conversation }) {
         )
       })}
     </section>
+  )
+}
+
+/** Says what was wrong with an answer, and makes a test of it. */
+function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
+  const { busy } = useRouter()
+  const [isOpen, setOpen] = React.useState(false)
+  if (!turn.answer || turn.outcome === "In progress" || turn.outcome.startsWith("Waiting")) {
+    return <span className="ml-auto" />
+  }
+  return (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="ml-auto text-xs"
+        onClick={() => setOpen(true)}
+      >
+        <ThumbsDownIcon />
+        {turn.bad ? "You marked it as bad" : "Not a good answer"}
+      </Button>
+      <Dialog open={isOpen} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>What was wrong with it?</DialogTitle>
+            <DialogDescription>
+              Admins see what you write.
+              {turn.can_test &&
+                " With a test of it, you see whether a change puts it right, and whether it stays right."}
+            </DialogDescription>
+          </DialogHeader>
+          <Form
+            action="/evals/bad"
+            hidden={{ thread: turn.thread, run: turn.id }}
+            onDone={() => setOpen(false)}
+            className="grid gap-4"
+          >
+            <Textarea
+              name="note"
+              aria-label="What was wrong"
+              required
+              maxLength={1000}
+              defaultValue={turn.bad}
+              placeholder="It promised a delivery date that nobody gave."
+            />
+            <DialogFooter>
+              <Button
+                name="do"
+                value="mark"
+                variant={turn.can_test ? "outline" : "default"}
+                disabled={busy}
+                data-done="Marked"
+              >
+                Only mark it
+              </Button>
+              {turn.can_test && (
+                <Button name="do" value="test" disabled={busy}>
+                  Make a test
+                </Button>
+              )}
+            </DialogFooter>
+          </Form>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 

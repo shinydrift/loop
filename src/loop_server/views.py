@@ -173,7 +173,13 @@ def _conversations(
 RUNNING = ("In progress", "Waiting for a yes")
 
 
-def _conversation(visitor: Visitor, trace: Trace, chosen: int, marked: Mapping[UUID, str]) -> Data:
+def _conversation(
+    visitor: Visitor,
+    trace: Trace,
+    chosen: int,
+    marked: Mapping[UUID, str],
+    testable: list[str],
+) -> Data:
     return {
         "turn": _turn(visitor, trace.chosen),
         "turns": [
@@ -182,6 +188,7 @@ def _conversation(visitor: Visitor, trace: Trace, chosen: int, marked: Mapping[U
                 "asked": one.asked,
                 "answer": one.answer,
                 "bad": marked.get(one.id, ""),
+                "can_test": one.agent in testable,
             }
             for one in trace.turns
         ],

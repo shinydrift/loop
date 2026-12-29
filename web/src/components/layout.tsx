@@ -73,7 +73,7 @@ const GROUPS = [
       { title: "Health", path: "/health", icon: ActivityIcon },
       { title: "Goals", path: "/goals", icon: TargetIcon },
       { title: "Suggestions", path: "/suggestions", icon: LightbulbIcon },
-      { title: "Evals", path: "/evals", icon: FlaskConicalIcon, isForAdmins: true },
+      { title: "Evals", path: "/evals", icon: FlaskConicalIcon },
     ],
   },
   {
@@ -126,25 +126,23 @@ function Navigation({ visitor }: { visitor: Visitor }) {
             <SidebarGroup key={group.title}>
               <SidebarGroupLabel>{group.title}</SidebarGroupLabel>
               <SidebarMenu>
-                {group.pages
-                  .filter((page) => !page.isForAdmins || visitor.is_admin)
-                  .map((page) => {
-                    const isActive = isIn(path, page.path)
-                    return (
-                      <SidebarMenuItem key={page.path}>
-                        <SidebarMenuButton asChild isActive={isActive} tooltip={page.title}>
-                          <a
-                            href={page.path}
-                            aria-current={isActive ? "page" : undefined}
-                            onClick={() => setOpenMobile(false)}
-                          >
-                            <page.icon />
-                            <span>{page.title}</span>
-                          </a>
-                        </SidebarMenuButton>
-                      </SidebarMenuItem>
-                    )
-                  })}
+                {group.pages.map((page) => {
+                  const isActive = isIn(path, page.path)
+                  return (
+                    <SidebarMenuItem key={page.path}>
+                      <SidebarMenuButton asChild isActive={isActive} tooltip={page.title}>
+                        <a
+                          href={page.path}
+                          aria-current={isActive ? "page" : undefined}
+                          onClick={() => setOpenMobile(false)}
+                        >
+                          <page.icon />
+                          <span>{page.title}</span>
+                        </a>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )
+                })}
               </SidebarMenu>
             </SidebarGroup>
           ))}
