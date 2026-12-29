@@ -1,11 +1,73 @@
 # loop
 
-A server that keeps an agent working between messages, crashes and restarts.
+A server that keeps a team's agents working between messages, crashes and restarts.
 
-Slack, an HTTP API, new email and new pull requests put runs in a Postgres queue, and workers
-carry them out with [Deep Agents](https://github.com/langchain-ai/deepagents), saving each step.
-If a worker dies, another one continues the run from the last saved step. Guardrails outside the
-prompt decide which tools run, which wait for a person, and how much a run may spend.
+You talk to loop in Slack. It answers itself, or asks one of the agents that your team made, each with its
+own instructions, tools and model. Agents also start by themselves: on a schedule, with a new email, or
+with a new pull request. In a [web application](#the-web-application), people see what was done, step by
+step, and set everything up. Programs use an [HTTP API](#run-it).
+
+- **Work survives when a part stops.** Each run waits in a Postgres queue, and
+  [Deep Agents](https://github.com/langchain-ai/deepagents) saves each step. If a worker dies, another one
+  goes on from the last saved step.
+- **What agents may do is decided in code, not in the prompt.** [Guardrails](#guardrails) say which tools
+  run, which wait for a person's yes, and how much may be spent.
+- **Each person works with their own access.** An agent reads GitHub, email or another system as the
+  person it works for.
+
+## What it can do
+
+| | |
+|---|---|
+| Talk | [Slack](#connect-slack), and the [API](#run-it), with [answers as they are written](#following-an-answer) |
+| Look and decide | The [web application](#the-web-application): conversations, approvals, health, agents and settings |
+| Have agents | [Made by asking loop](#your-own-agents) or in the browser, with versions, roles, shared [skills](#skills) and a [model each](#models-and-spending-limits) |
+| Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
+| Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in Loom, which it can also [change after a yes](#changing-business-data) |
+| Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
+| Calculate | [Python in a sandbox](#running-code), without network or secrets |
+| Remember | [Notes](#memory) about each person, what [an agent knows](#what-an-agent-knows), and [earlier conversations](#long-conversations) |
+| Get better | [Suggestions](#dreaming) in the morning, [goals](#goals), and [tests](#check-a-change) of an agent before a change is saved |
+| Choose models | [Claude, GPT and Gemini](#choose-a-model), or [your own Claude plan](#your-own-claude-plan) if only you use loop |
+
+## Where it stands
+
+As of 29 December 2026, all of the above is built. loop runs on one computer, for one person.
+
+- **In real use**: conversations in Slack, email drafts, pull request summaries, an agent on a weekday
+  schedule, reading GitHub, running code, the nightly rereading of conversations, and the web application.
+  It has run on a Gemini key and on a Claude plan.
+- **Built, but not yet seen working with real models or services**: tests started in the web application,
+  goals that a model reads, answers streamed through the API, changes to business data, web searches, and
+  the suggestions for admins from what a team ran into. The automated tests use stand-ins for these.
+- **Not tried**: a second person, a cluster such as EKS, and a company's own business data, as Loom still
+  holds made-up examples. Many people at once were only tried in load tests, with stand-in models.
+- **Not there yet**: a message to anyone when loop or a backup stops working, answers to Slack messages
+  that were sent while the `slack` part was off, sending email or writing to people outside the team,
+  opening files from Slack, and searching documents by meaning.
+
+## The parts
+
+[`compose.yaml`](compose.yaml) has all parts. Those without a profile always run. Add the others by their
+profile, and name every profile that you use each time, such as
+`docker compose --profile slack --profile ui up --build`.
+
+| Part | What it does | Profile |
+|---|---|---|
+| `postgres`, `migrate`, `backup` | The database, its updates, and a [daily copy](#backups) | |
+| `api` | The HTTP API, on port 8000 | |
+| `worker` | Runs the agents | |
+| `sandbox` | Runs the [code](#running-code) that agents write | |
+| `slack` | Connects to [Slack](#connect-slack) | `slack` |
+| `ui` | The [web application](#the-web-application), on port 8001 | `ui` |
+| `email` | Watches [Gmail](#email-drafts) and saves drafts | `email` |
+| `github` | Watches repositories for [new pull requests](#pull-request-summaries) | `github` |
+| `loom`, `knowledge`, `loom-upkeep` | [Business data](#business-data), [what agents know](#what-an-agent-knows), and their [upkeep](#upkeep-of-looms-data) | `loom` |
+| `documents` | Searches the team's [documents](#documents) | `documents` |
+| `relay` | Answers through [your own Claude plan](#your-own-claude-plan) | `claude` |
+
+The server's code is in [`src/loop_server`](src/loop_server), the pages of the web application in
+[`web`](web), and the tests in [`tests`](tests) and [`evals`](evals).
 
 ## Run it
 
@@ -16,10 +78,13 @@ cp .env.example .env      # then set LOOP_API_KEY and ANTHROPIC_API_KEY in it
 docker compose up --build
 ```
 
-This starts Postgres, updates its tables, and runs the API on port 8000 and one worker. Only
-your computer can reach them. The data survives `docker compose down`; adding `-v` deletes it, with its
+This starts the [parts](#the-parts) without a profile: the database with its backup, the API on port 8000,
+one worker and the sandbox. Only your computer can reach them. The data survives `docker compose down`; adding `-v` deletes it, with its
 [backups](#backups).
 The agent works, and scheduled tasks run, only while your computer is awake.
+
+To set up the rest, [connect Slack](#connect-slack), [name the first admin](#your-own-agents), and turn on
+the [web application](#the-web-application). To try loop without them, ask through the API:
 
 ```bash
 curl localhost:8000/runs -H "Authorization: Bearer <your LOOP_API_KEY>" \
@@ -635,7 +700,7 @@ Skills can also come from the server's disk, which is the way for those with oth
   with `LOOP_ASSISTANT_SKILLS`, and write "Let's practise. I own a pizza place and want to know what
   Uber Eats costs." It then plays the seller in that thread until you write "end practice".
 - To keep the skills somewhere else, set `LOOP_SKILLS_FOLDER` to the full path of that folder and run
-  `docker compose up -d worker`.
+  `docker compose up -d worker api`, with `ui` at the end if you use the web application.
 
 ## Your own GitHub access
 
@@ -757,7 +822,8 @@ and daily sales.
 - **The rest is as with GitHub.** Each message uses the access of the person who sent it. What customers wrote could be meant to trick the agent, so from then on it asks
   before it changes your notes. An agent that someone else made asks before it uses your access. In a
   channel, others still see the answers.
-- **Only the worker can reach Loom**, and Loom can reach neither the database nor the internet.
+- **Only the worker, the API and the web application can reach Loom**, and Loom can reach neither the
+  database nor the internet.
 - **Loom answers up to two questions at a time**, and further ones wait. Each holds what it searches
   in memory, up to 400 MB. One that needs more is stopped, and the agent is told to filter for an exact
   value, such as a status. Without such a filter, a word can be searched in about 800,000 support
@@ -1265,8 +1331,8 @@ settings are environment variables.
 | `loop-server email` | A background service, one copy |
 | `loop-server github` | A background service, one copy |
 
-The images hold no [skills](#skills). Mount their folder into the worker and set `LOOP_SKILLS_PATH` to
-where it is. The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
+The images hold no [skills](#skills). Mount their folder into the worker, the API and the web application,
+and set `LOOP_SKILLS_PATH` to where it is. The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
 data](#business-data), and [what an agent knows](#what-an-agent-knows), which needs a disk that stays
 and only one copy. Give Loom's parts the health check `/readyz` on port 8765. Run `python /upkeep.py
 now` once a day with the same image and disks, and a disk for `/backups`. For
@@ -1307,7 +1373,7 @@ computer, all parts read the same `.env`.
 | `LOOP_CLAUDE_RELAY_KEY` | worker, relay |
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
 | `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, ui, and api for connecting Gmail and other systems |
-| `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
+| `LOOP_GMAIL_CLIENT_SECRET` | slack, email, ui, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
 | The file `LOOP_LOOM_KEY_FILE`, from `loop-server loom-key` | worker, ui, api |
 
@@ -1345,8 +1411,9 @@ plain environment variables and never restart by themselves.
   `CAREFUL` runs at once until the conversation holds text from GitHub, from what others wrote in the
   Slack thread, from their earlier conversations or from their agents, and then waits like `ASK`. A new tool that brings in such text has to call
   `note_outside_text` first.
-  Give `ASK` to every tool that changes something outside the server. So far, the tools that change
-  agents and roles have it, and those that change notes and schedules are `CAREFUL`.
+  Give `ASK` to every tool that changes something outside the server. The tools that change
+  agents, skills, connections, roles, models and limits have it, and those that change notes and
+  schedules are `CAREFUL`.
 - **An approval covers one call, once.** The run waits until every pending action has an
   answer. An approved action that fails or is cut off is never repeated. The agent is told
   what is known and has to ask again. Later messages in the thread wait too.
