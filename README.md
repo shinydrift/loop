@@ -471,14 +471,18 @@ Behind the scenes, `learner` and `tidier` keep [notes](#memory), `dreamer` and `
 ### Searching the web
 
 loop has no search of its own, but an agent can have one through a [connection](#connecting-other-systems).
-[Exa](https://exa.ai/docs/get-started/exa-mcp) searches and reads pages, and works without an account up to
-a daily limit. Send these to loop, as an admin, and approve each one:
+[Exa](https://exa.ai/docs/get-started/exa-mcp) searches and reads pages. Send these to loop, as an admin, and
+approve what it asks:
 
 1. "Connect exa, https://mcp.exa.ai/mcp, and keep links to the pages that it finds (links_to `*`)"
-2. "Switch on web_search_exa and web_fetch_exa at once"
-3. "Make an agent called research that answers questions from the web and gives the address of each page
+2. `connect exa`, to sign in with your own Exa account
+3. "Switch on web_search_exa and web_fetch_exa at once"
+4. "Make an agent called research that answers questions from the web and gives the address of each page
    it relies on. Its only tools are exa:web_search_exa and exa:web_fetch_exa, and it gets no notes"
 
+- **Everyone who uses it sends `connect exa` once**, and searches with their own Exa account. Exa also works
+  without one, but it offers a sign-in at the same address, and loop always uses a sign-in that a service
+  offers.
 - **Give it nothing private.** A web page can hold hidden instructions, and what the agent then searches
   for leaves this server. So it should have no other tools, and never see [notes](#memory). It does see
   the question, with the name of who asks.
@@ -717,7 +721,7 @@ How people sign in depends on the service, and loop finds out by itself:
 
 | The service | What to do |
 |---|---|
-| needs no sign-in | Nothing |
+| offers no sign-in, and needs none | Nothing |
 | lets loop introduce itself | Open the link. If the service has to read about loop first, `LOOP_PUBLIC_URL` has to be a public https address |
 | needs an app set up by hand | An admin sends `connect` and the name, and enters the app's client ID and secret in the form that comes |
 | takes a key | Enter your own key in the form that comes. Never send it as a message |
