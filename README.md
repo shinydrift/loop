@@ -23,7 +23,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Look and decide | The [web application](#the-web-application): conversations, approvals, health, agents and settings |
 | Have agents | [Made by asking loop](#your-own-agents) or in the browser, with versions, roles, shared [skills](#skills) and a [model each](#models-and-spending-limits) |
 | Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
-| Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in Loom, which it can also [change after a yes](#changing-business-data) |
+| Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in [Loom](https://github.com/shinydrift/loom-ontology), which it can also [change after a yes](#changing-business-data) |
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
 | Calculate | [Python in a sandbox](#running-code), without network or secrets |
 | Remember | [Notes](#memory) about each person, what [an agent knows](#what-an-agent-knows), and [earlier conversations](#long-conversations) |
@@ -32,16 +32,17 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 
 ## Where it stands
 
-As of 29 December 2026, all of the above is built. loop runs on one computer, for one person.
+loop is young: it was begun in December 2026, and so far one person uses it, on one computer. This is how far
+it was on 29 December 2026. All of the above is built, but not all of it has been proven in use.
 
 - **In real use**: conversations in Slack, email drafts, pull request summaries, an agent on a weekday
-  schedule, reading GitHub, running code, the nightly rereading of conversations, and the web application.
-  It has run on a Gemini key and on a Claude plan.
+  schedule, reading GitHub, searching the web, running code, the nightly rereading of conversations, and the
+  web application, with Gemini and Claude models.
 - **Built, but not yet seen working with real models or services**: tests started in the web application,
-  goals that a model reads, answers streamed through the API, changes to business data, web searches, and
-  the suggestions for admins from what a team ran into. The automated tests use stand-ins for these.
-- **Not tried**: a second person, a cluster such as EKS, and a company's own business data, as Loom still
-  holds made-up examples. Many people at once were only tried in load tests, with stand-in models.
+  goals that a model reads, answers streamed through the API, changes to business data, and the
+  suggestions for admins from what a team ran into. The automated tests use stand-ins for these.
+- **Not tried**: a team of several people, a cluster such as EKS, and a company's own business data, as only
+  made-up examples come with loop. Many people at once were only tried in load tests, with stand-in models.
 - **Not there yet**: a message to anyone when loop or a backup stops working, answers to Slack messages
   that were sent while the `slack` part was off, sending email or writing to people outside the team,
   opening files from Slack, and searching documents by meaning.
@@ -74,6 +75,7 @@ The server's code is in [`src/loop_server`](src/loop_server), the pages of the w
 You need Docker and a model provider key.
 
 ```bash
+git clone https://github.com/shinydrift/loop.git && cd loop
 cp .env.example .env      # then set LOOP_API_KEY and ANTHROPIC_API_KEY in it
 docker compose up --build
 ```
@@ -1578,3 +1580,7 @@ process in the middle of a run and checks that a second one finishes it. `tests/
 covers the guardrails, `tests/test_slack.py` runs against a local stand-in for Slack, and
 `tests/test_sandbox.py` against one for the sandbox. The real one is attacked on GitHub, see [Running
 code](#running-code).
+
+## License
+
+[MIT](LICENSE)
