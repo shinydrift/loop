@@ -6,10 +6,13 @@ used, and nobody can change what the agent is told about them.
 """
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.resources import files
 from typing import Any
 from uuid import UUID
 
+import httpx2
 from fastmcp import Client
 from fastmcp.client.auth import BearerAuth
 from langchain_core._api import suppress_langchain_beta_warning
@@ -86,6 +89,31 @@ async def make_private(
         await note_outside_text(conn, run_id, source)
 
 
+@asynccontextmanager
+async def listed(client: Client) -> AsyncIterator[dict[str, Tool]]:
+    """The tools that a service has now, with the connection open to call them.
+
+    A service can want some arguments of a call in the headers too, as GitHub does with owner and
+    repo. The library only sends those for tools that were listed on the same connection.
+    """
+    async with AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(client)
+            tools = {tool.name: tool for tool in await client.list_tools()}
+        except Exception as error:
+            raise NotListed(error) from None
+        yield tools
+
+
+class NotListed(Exception):
+    """The service could not be reached, or did not list its tools."""
+
+    def __init__(self, error: Exception) -> None:
+        # The library wraps what went wrong while connecting. Its text can hold an address or a key.
+        found = error.__cause__ if isinstance(error.__cause__, httpx2.HTTPError) else error
+        super().__init__(type(found).__name__)
+
+
 def github_tools(
     pool: AsyncConnectionPool, sign_ins: SignIns | None, server: Any = GITHUB_URL
 ) -> list[BaseTool]:
@@ -106,8 +134,14 @@ def _personal(
             raise ToolException(str(error)) from None
         await make_private(pool, run_id, person)
         client = Client(server, auth=BearerAuth(token), timeout=CALL_SECONDS)
-        # Called directly, so that its errors, which never repeat a token, count as errors here.
-        content, _ = await (await as_langchain_tool(remote, client)).coroutine(**arguments)
+        try:
+            async with listed(client):
+                # Called directly, so that its errors, which never repeat a token, count as errors
+                # here.
+                tool = await as_langchain_tool(remote, client)
+                content, _ = await tool.coroutine(**arguments)
+        except NotListed as error:
+            raise ToolException(f"GitHub did not answer as expected ({error}).") from None
         return content
 
     return StructuredTool(

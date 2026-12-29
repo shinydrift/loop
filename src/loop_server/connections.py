@@ -8,7 +8,8 @@ tool by then, the tool cannot be used until an admin has looked at it again.
 import hashlib
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
@@ -32,7 +33,7 @@ from loop_server.db import clean, note_outside_text
 from loop_server.guard import RUN_KEY, Access, connection_of
 from loop_server.oauth import App, Failed
 from loop_server.public import is_allowed, open_client
-from loop_server.services import make_private, person_of
+from loop_server.services import NotListed, listed, make_private, person_of
 from loop_server.signin import NotConnected, SignIns
 from loop_server.wording import lines
 
@@ -310,20 +311,28 @@ class Connections:
     # Using it
 
     async def _list(self, url: str, token: str | None) -> dict[str, Tool]:
-        statuses: list[int] = []
-        try:
-            async with self._client(url, token, statuses) as client:
-                return {tool.name: tool for tool in await client.list_tools()}
-        except Exception as error:
-            refused = any(status in (401, 403) for status in statuses)
-            raise NoAnswer(type(error).__name__, refused) from None
+        async with self._open(url, token) as (_, tools):
+            return tools
 
-    def _client(self, url: str, token: str | None, statuses: list[int] | None = None) -> Client:
+    @asynccontextmanager
+    async def _open(
+        self, url: str, token: str | None
+    ) -> AsyncIterator[tuple[Client, dict[str, Tool]]]:
+        """A connection, and the tools that the service has. Raises NoAnswer."""
+        statuses: list[int] = []
+        client = self._client(url, token, statuses)
+        try:
+            async with listed(client) as tools:
+                yield client, tools
+        except NotListed as error:
+            refused = any(status in (401, 403) for status in statuses)
+            raise NoAnswer(str(error), refused) from None
+
+    def _client(self, url: str, token: str | None, statuses: list[int]) -> Client:
         """statuses: gets those of all answers, as the library's errors do not say them."""
 
         async def note(reply: httpx2.Response) -> None:
-            if statuses is not None:
-                statuses.append(reply.status_code)
+            statuses.append(reply.status_code)
 
         def make(**options: Any) -> httpx2.AsyncClient:
             return open_client(self.internal, event_hooks={"response": [note]}, **options)
@@ -401,19 +410,12 @@ class Connections:
                     raise ToolException(str(error)) from None
                 await make_private(self.pool, run_id, person, connection.name)
             try:
-                now = await self._list(connection.url, token)
+                async with self._open(connection.url, token) as (client, now):
+                    await self._check(connection, approved, now.get(remote.name))
+                    tool = await as_langchain_tool(remote, client)
+                    content, _ = await tool.coroutine(**arguments)
             except NoAnswer as error:
                 raise ToolException(_what_failed(connection, error)) from None
-            if remote.name not in now:
-                raise ToolException(f"{connection.name} does not have this tool for this person.")
-            if kept(now[remote.name]) != approved.tool:
-                await self._note_change(connection, now[remote.name])
-                raise ToolException(
-                    f"{connection.name} has changed this tool since an admin approved it, so it "
-                    "cannot be used until an admin looks at it again. I told them."
-                )
-            client = self._client(connection.url, token)
-            content, _ = await (await as_langchain_tool(remote, client)).coroutine(**arguments)
             return content
 
         return StructuredTool(
@@ -423,6 +425,17 @@ class Connections:
             coroutine=call,
             handle_tool_error=True,
         )
+
+    async def _check(self, connection: Connection, approved: Approved, now: Tool | None) -> None:
+        """Whether the tool is still what an admin approved."""
+        if now is None:
+            raise ToolException(f"{connection.name} does not have this tool for this person.")
+        if kept(now) != approved.tool:
+            await self._note_change(connection, now)
+            raise ToolException(
+                f"{connection.name} has changed this tool since an admin approved it, so it "
+                "cannot be used until an admin looks at it again. I told them."
+            )
 
     async def _note_change(self, connection: Connection, now: Tool) -> None:
         async with self.pool.connection() as conn:
