@@ -27,8 +27,9 @@ export function EvalsPage({ data }: { data: Evals }) {
   return (
     <>
       <PageHead title="Evals">
-        Practice cases with a known good result, run against the real agents. They cover the agents
-        that come with loop, not those your team made.
+        Practice cases with a known good result, run against the real agents. They cover loop
+        itself, and an example of an agent for email and for pull requests, not the agents of your
+        team.
       </PageHead>
       {chosen ? (
         <>

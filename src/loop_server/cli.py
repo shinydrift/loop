@@ -94,15 +94,12 @@ async def watch_github(settings: GitHubSettings) -> None:
         open_pool(settings.database_url) as pool,
         aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=60)) as session,
     ):
-        queue, fixed = RunQueue(pool), None
 
         def connect(token: str) -> pulls.GitHub:
             return pulls.GitHub(session, token)
 
-        if token := settings.github_token.get_secret_value():
-            fixed = pulls.PullRequestWatcher(queue, connect(token), settings.github_repos)
         sign_ins = make_sign_ins(pool, settings)
-        await pulls.Watching(queue, connect, sign_ins, fixed).serve(
+        await pulls.Watching(RunQueue(pool), connect, sign_ins).serve(
             stop, settings.github_check_seconds
         )
 

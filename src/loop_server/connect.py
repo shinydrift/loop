@@ -80,8 +80,9 @@ def gmail_router(settings: Settings, sign_ins: SignIns, gmail: Callable[..., Gma
             )
         await sign_ins.save(person, inbox.address, {"refresh_token": token}, GMAIL)
         return 200, (
-            f"{inbox.address} is connected. I will save reply drafts in Gmail for new emails, and "
-            'never send them. To undo this, say "disconnect gmail" to loop in Slack. You can '
+            f"{inbox.address} is connected. New emails can now start an agent of yours, which can "
+            "save reply drafts in Gmail and never sends an email. If you have none, ask loop for "
+            'one. To undo this, say "disconnect gmail" to loop in Slack. You can '
             "close this page."
         )
 

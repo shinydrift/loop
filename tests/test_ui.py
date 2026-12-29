@@ -19,7 +19,7 @@ from pages import data, key, payload, words
 from scripted import ScriptedModel
 from test_asking import asker, make_agent, one_at_a_time  # noqa: F401
 from test_asking import make_worker as with_agents
-from test_custom import sql
+from test_custom import for_email, sql
 from test_email import EMAIL, FakeMailbox, finish_with
 from test_gmail import CLIENT
 from test_guard import make_worker, waiting
@@ -29,7 +29,6 @@ from test_worker import finish, serving
 from loop_server import leavers
 from loop_server.check import problem_with
 from loop_server.config import UiSettings
-from loop_server.custom import CustomAgents
 from loop_server.db import log_event
 from loop_server.email import EmailWatcher
 from loop_server.google import GoogleIdentity
@@ -423,6 +422,7 @@ async def test_a_run_that_failed_says_why(queue, settings, browser):
 
 async def test_an_email_and_its_draft(queue, browser):
     mailbox = FakeMailbox()
+    await for_email(queue, mailbox.address)
     watcher = EmailWatcher(queue, mailbox)
     await watcher.take_new()
     mailbox.inbox.append(replace(EMAIL, body="<script>alert(1)</script>"))
@@ -478,7 +478,7 @@ async def test_records_from_before_calls_had_names(queue, browser):
 
 async def test_a_list_holds_the_agents_a_person_may_know(queue, browser):
     await make_agent(queue, "haiku", owner=ALICE)
-    await CustomAgents(queue.pool).for_inbox(ALICE)
+    await for_email(queue, ALICE)
     await enter(browser, queue, BOB)
     known = data(await browser.get(LIST))["agents"]
     assert "haiku" in known and "email" not in known

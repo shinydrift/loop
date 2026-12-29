@@ -127,7 +127,7 @@ async def test_a_builder_makes_an_agent_and_changes_it(queue, agents, enter):
 
     await ann.get("/agents/late-orders")
     assert ann.data["instructions"] == text and "<b>Say" not in ann.page.text
-    assert ann.data["can_change"] and ann.data["can_schedule"]
+    assert ann.data["can_change"]
     changed = setup(made, instructions="Find late orders.\nBe brief.", tools=["loom", "documents"])
     shown = await ann.send("/agents/late-orders", agree=False, **changed)
     assert "2 changes to late-orders, not saved yet" in shown and "Save as version 2" in shown
@@ -330,39 +330,36 @@ async def test_only_admins_choose_the_model(queue, agents, enter):
     assert "cannot be used" in page
 
 
-async def test_the_agent_for_someones_email_is_theirs_alone(queue, agents, enter):
-    await sql(
-        queue, "insert into mailboxes (address, person, bookmark) values (%s, %s, 1)", ANN, ANN
-    )
-    mine = await agents.for_inbox(ANN)
+async def test_new_email_starts_an_agent_that_is_its_owners_alone(queue, agents, enter):
     admin, ann = await enter(ADMIN), await enter(ANN)
-    assert mine.name not in (await admin.get("/agents")).split("\n")
-    await admin.get(f"/agents/{mine.name}")
+    await ann.get("/agents")
+    await ann.send("/agents", name="mail", instructions="Draft replies.")
+    made = await agents.named("mail")
+    await admin.get("/agents/mail")
+    assert "inbox" not in [one["value"] for one in admin.data["all_days"]]
+    await ann.get("/agents/mail")
+    page = await ann.send("/agents/mail", **setup(made, days="inbox"))
+    assert "no inbox connected" in page
+    await sql(queue, "insert into mailboxes (address, bookmark) values (%s, 1)", ANN)
+    await ann.get("/agents/mail")
+    shown = await ann.send("/agents/mail", **setup(made, days="inbox", runs_as=ANN))
+    assert "With each new email" in shown
+    now = await agents.named("mail")
+    assert now.watches_inbox and now.id == made.id and now.instructions == "Draft replies."
+
+    assert "mail" not in (await admin.get("/agents")).split("\n")
+    await admin.get("/agents/mail")
     assert admin.page.status_code == 404
-    await ann.get(f"/agents/{mine.name}")
-    assert ann.data["reads_strangers"] and ann.data["tools"] == []
-    await ann.send(f"/agents/{mine.name}", do="setup", instructions="Keep it short.")
-    now = await agents.named(mine.name)
-    assert now.instructions == "Keep it short." and now.built_in == "email"
-    await ann.get(f"/agents/{mine.name}")
-    page = await ann.send(f"/agents/{mine.name}", do="setup", instructions="x", tools="github")
-    assert "only an admin can give it tools" in page and (await agents.named(mine.name)) == now
-
-
-async def test_the_agent_of_the_settings(queue, agents, enter):
-    await agents.from_settings(["acme/shop"])
-    admin, ann = await enter(ADMIN), await enter(ANN)
-    await ann.get("/agents/pull-requests")
-    assert not ann.data["can_change"]
-    await admin.get("/agents/pull-requests")
-    assert admin.data["is_from_settings"]
-    assert "github" in [one["name"] for one in admin.data["tools"]]
-    shown = await admin.send(
-        "/agents/pull-requests", do="setup", instructions="Name the risk.", tools="github"
-    )
-    assert "could hold hidden instructions" in shown
-    now = await agents.named("pull-requests")
-    assert now.tools == ["github"] and now.watches == ["acme/shop"]
+    await ann.get("/agents/mail")
+    assert ann.data["starts"] == "A new email" and ann.data["tools"] == []
+    assert [one["value"] for one in ann.data["all_days"]] == ["inbox"]
+    await ann.send("/agents/mail", do="setup", instructions="Keep it short.")
+    now = await agents.named("mail")
+    assert now.instructions == "Keep it short." and now.watches_inbox
+    for wrong, reason in (({"tools": "github"}, "only an admin"), ({"days": ""}, "everyone")):
+        await ann.get("/agents/mail")
+        page = await ann.send("/agents/mail", do="setup", instructions="x", **wrong)
+        assert reason in page and (await agents.named("mail")) == now
 
 
 async def test_the_runs_in_the_list(queue, agents, enter):
@@ -373,7 +370,8 @@ async def test_the_runs_in_the_list(queue, agents, enter):
     for person, runs, failed in ((ADMIN, 3, 1), (BOB, 1, 0)):
         one = await enter(person)
         await one.get("/agents")
-        [row] = one.data["team"]
+        [itself, row] = one.data["agents"]
+        assert itself["is_itself"]
         assert (row["name"], row["runs"], row["failed"]) == ("sales", runs, failed)
 
 

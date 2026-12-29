@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from scripted import ScriptedModel
 from test_agent_pages import ADMIN, ANN, BOB, CAROL, agents, enter, make  # noqa: F401
-from test_custom import sql
+from test_custom import for_email, sql
 from test_health import ran, took
 from test_knowledge import known  # noqa: F401
 from test_worker import finish, serving
@@ -80,8 +80,7 @@ async def test_what_is_counted(queue, agents, goals):  # noqa: F811
 
 
 async def test_drafts_that_were_sent(queue, agents, goals):  # noqa: F811
-    email = await make(queue, agents)
-    await sql(queue, "update custom_agents set built_in = 'email' where id = %s", email.id)
+    email = await for_email(queue, ANN, "sales")
     await sql(queue, "insert into mailboxes (address, bookmark) values ('ann@acme.test', '1')")
     for i, match in enumerate((0.95, 0.3, None)):
         run = await answered(queue, email)

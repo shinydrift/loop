@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 from scripted import ScriptedModel
 from test_asking import Teller
-from test_custom import DAILY, ask, sql
+from test_custom import DAILY, ask, for_email, sql
 from test_custom import JOB as HAIKU
 from test_email import EMAIL, FakeMailbox, rows
 from test_skills import folder, make_worker, results, say, shared, write  # noqa: F401
@@ -183,9 +183,10 @@ async def test_a_skill_from_someone_else_counts_like_their_instructions(
 
 async def test_the_email_agent_uses_a_skill(queue, settings, agents, shared, change):
     mailbox = FakeMailbox()
+    await for_email(queue, ME)
     inbox = EmailWatcher(queue, mailbox)
     await inbox.take_new()
-    args = {"name": "email", "instructions": "", "watch_inbox": True, "skills": ["updates"]}
+    args = {"name": "email", "instructions": "Reply.", "watch_inbox": True, "skills": ["updates"]}
     await agents.save(await ask(queue, ME), args)
     await sql(queue, "update runs set status = 'stopped', finished_at = now()")
     # Others see only that there is one.
@@ -213,6 +214,7 @@ async def test_the_email_agent_uses_a_skill(queue, settings, agents, shared, cha
 
 async def test_a_paused_email_agent_leaves_new_email_alone(queue, agents, change):
     mailbox = FakeMailbox()
+    await for_email(queue, ME)
     inbox = EmailWatcher(queue, mailbox)
     await inbox.take_new()
     # Its owner needs no role, and nobody else can.

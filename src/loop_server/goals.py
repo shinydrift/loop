@@ -24,7 +24,7 @@ from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
-from loop_server.custom import EMAIL, PREFIX, CustomAgents, Refused
+from loop_server.custom import PREFIX, CustomAgents, Refused
 from loop_server.db import clean, columns
 from loop_server.email import LITTLE_EDITING
 from loop_server.guard import Access, current_run_id
@@ -147,12 +147,9 @@ class Goals:
         found = [Subject(None, ITSELF)] if role == "admin" else []
         for agent in await self.agents.all():
             # Whoever has an inbox connected needs no role for its agent.
-            is_theirs = agent.owner == person and not agent.is_from_settings
-            is_theirs = is_theirs and (agent.built_in == EMAIL or role != "member")
+            is_theirs = agent.owner == person and (agent.watches_inbox or role != "member")
             if agent.is_shown_to(person) and (role == "admin" or is_theirs):
-                found.append(
-                    Subject(agent.id, agent.name, agent.built_in == EMAIL, bool(agent.cron))
-                )
+                found.append(Subject(agent.id, agent.name, agent.watches_inbox, bool(agent.cron)))
         return found
 
     async def add(self, person: str, name: str, measure: str, target: str, text: str = "") -> None:

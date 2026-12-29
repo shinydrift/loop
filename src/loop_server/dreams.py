@@ -183,7 +183,7 @@ class Dreams:
                       select 1 from custom_agents a
                       join custom_agent_versions v on v.agent_id = a.id
                       where s.version in (v.id::text, a.id::text)
-                        and a.built_in = 'email' and a.owner <> %s)
+                        and v.watches_inbox and a.owner <> %s)
                 order by seq desc limit %s
                 """,
                 (begin, admin, MAX_TEAM),

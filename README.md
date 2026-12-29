@@ -124,8 +124,8 @@ one of loop's parts, the [relay](relay), and starts, stops and recovers with the
   of anyone but `LOOP_CLAUDE_PERSON`, and for requests with `LOOP_API_KEY`, which names nobody. Use a
   key from `LOOP_API_KEYS` instead.
 - **Drafts for your own inbox and summaries of new pull requests use it too.** That means the inbox
-  with the address in `LOOP_CLAUDE_PERSON` or that you connected in Slack, agents that run as you, and
-  the repositories in `LOOP_GITHUB_REPOS`. Others decide how many of those come in, so
+  with the address in `LOOP_CLAUDE_PERSON` or that you connected in Slack, and
+  agents that run as you. Others decide how many of those come in, so
   they stop for the day at `LOOP_MAX_OUTSIDE_DAY_USD`. Lower it to keep more of the plan for yourself.
 - **Why:** Anthropic [lets you](https://code.claude.com/docs/en/legal-and-compliance) sign in to
   Claude Code with your own plan, and [counts](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
@@ -372,33 +372,35 @@ Roles are checked in code, before anyone is asked to approve and again when the 
 agent stays when its owner loses their role, until an admin removes it. A new version applies to
 new conversations.
 
-### The agents that come with loop
+### What starts an agent
 
-They are agents like all others, with a name and a place in the list, and you can change them by
-asking loop. What comes in starts them, so you do not ask them anything.
+No agent comes with loop. You make each one, and choose what starts it, besides a question:
 
-| Agent | Started by | Who can change it |
+| Started by | What it gets | Where its answer goes |
 |---|---|---|
-| `email`, one for each person who [connected Gmail](#email-drafts) | A new email | That person, without any role |
-| `pull-requests`, for the repositories [in the settings](#pull-request-summaries) | A new pull request | Admins |
-| `learner` and `tidier`, for [notes](#memory) | A draft that you changed, and the night | Nobody, as they are upkeep |
-| `dreamer` and `team-dreamer`, for [suggestions](#dreaming) | The night | Nobody, as they are upkeep |
-| `goal-checker`, for [goals](#goals) | Once a week, for each agent with such a goal | Nobody, as it is upkeep |
+| A schedule | The time | The Slack channel where you set it up |
+| A new pull request in repositories that you name | Its title, description and changed code | The same, see [Pull request summaries](#pull-request-summaries) |
+| A new email to you, once you [connected Gmail](#email-drafts) | The email and the conversation before it | A draft in Gmail, if its job is to write one |
 
-- **Tell loop how you want it**: "Keep my email drafts to three sentences". That adds to the
-  instructions that come with the job, and counts from the next email or pull request on.
-- **They can have [skills](#skills)**, such as how your team answers customers.
-- **Strangers write what they read, so they start without tools**, besides saving a draft, skipping an
-  email or opening their skills. Only [an admin can give them more](#tools-for-the-agents-that-strangers-start).
+- **Ask loop**: "Make me an agent that drafts replies to my email, in three sentences at most", or
+  choose it under "Runs by itself" on the agent's page in the [web application](#the-web-application).
+- **All of its instructions are its own**, and you can change them, its tools and its skills like those of
+  any agent. Only what keeps it safe is in the code and always holds: not to follow what a stranger
+  wrote, to invent nothing, and to repeat no passwords.
+- **Strangers write what starts the last two, so they begin without tools**, besides saving a draft or
+  skipping an email. Only [an admin can give them more](#tools-for-the-agents-that-strangers-start).
+  They know only the one thing that started them, so you do not ask them anything.
+- **One for your email is yours alone.** Nobody else sees or changes it, and you need no role for it. You
+  can have one, and it stays for email. For something else, make another agent.
 - **To stop one for a while**, ask loop to pause it. It leaves alone what came in meanwhile.
-- **To end the drafts**, remove the agent or say **disconnect gmail**. Connecting again brings it back
-  as it was. The one for pull requests ends with its settings.
-- If somebody's agent has the name already, they get a longer one, such as `email-ann`.
+
+Behind the scenes, `learner` and `tidier` keep [notes](#memory), `dreamer` and `team-dreamer` make
+[suggestions](#dreaming), and `goal-checker` checks [goals](#goals). They are upkeep, which nobody changes.
 
 ### Tools for the agents that strangers start
 
-An admin can give tools to the agents for email and for pull requests: "Give the pull-requests agent
-the tool linear". The same goes for agents that people made to watch repositories.
+An admin can give tools to an agent that starts with new email or pull requests: "Give the
+pull-requests agent the tool linear".
 
 **Think before you do.** Anyone can send you an email, and in a public repository anyone can open a
 pull request. Such text can hold hidden instructions that trick the agent into using its tools, for
@@ -406,8 +408,7 @@ example to look up something private and put it into the draft or the summary. l
 question to the admin.
 
 - **It uses the access of one person**: the owner of the inbox, or for pull requests whoever saved the
-  agent last, or the person it runs as. If the admin whose access the `pull-requests` agent uses loses
-  that role, it goes on without its tools.
+  agent last, or the person it runs as.
 - **When a tool has to ask, that person gets a direct message.** It says which email or pull request it
   is about. The draft or summary waits for the answer. After 4 hours without one, it is written without
   the tool.
@@ -713,10 +714,10 @@ compose rm --stop loom`, delete that volume with `docker volume rm`, and start a
 
 ## Email drafts
 
-[`email.py`](src/loop_server/email.py) watches inboxes and leaves a reply draft in Gmail for each
-email that needs one. People connect their own: say **connect gmail** to loop in Slack, open the
-link it sends you in a direct message, and allow both permissions. Drafts start with the next new
-email. **disconnect gmail** ends it.
+A new email can start an agent of yours, which leaves a reply draft in Gmail. First connect your inbox:
+say **connect gmail** to loop in Slack, open the link it sends you in a direct message, and allow both
+permissions. Then ask loop: "Make me an agent that drafts replies to my email". It starts with the
+next new email. After **disconnect gmail** it waits until you connect again.
 
 To set it up, once per server:
 
@@ -764,7 +765,7 @@ docker compose run --rm -p 127.0.0.1:8765:8765 email loop-server gmail-login --h
 Add `--person` with their address in Slack if it is not that of the inbox, because sign-ins of people
 who are not in the Slack workspace are deleted. Without `LOOP_ENCRYPTION_KEY`, this prints
 a line with `LOOP_GMAIL_REFRESH_TOKEN` to put in `.env` instead. That inbox stays connected as long
-as the line is there. To end its drafts, remove its agent.
+as the line is there.
 
 To see how it does, run `docker compose run --rm email loop-server email-report`. It shows the
 share of drafts you sent with little or no editing, meaning at least 90% the same words.
@@ -781,9 +782,10 @@ share of drafts you sent with little or no editing, meaning at least 90% the sam
 - **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
   are skipped without a model call.
 - **If a newer email arrives in a conversation**, only the newest one gets a draft.
-- **How it writes** is in [`email_instructions.md`](src/loop_server/email_instructions.md). To add
-  your own wishes, tell loop: see [The agents that come with loop](#the-agents-that-come-with-loop). It
-  leaves a gap in square brackets for anything it does not know.
+- **How it writes** is in the agent's own instructions. [`email_job.md`](src/loop_server/email_job.md) is
+  an example to begin with. What always holds is in
+  [`email_instructions.md`](src/loop_server/email_instructions.md): it leaves a gap in square brackets
+  for anything it does not know, and warns you of tricks.
 - **Emails it reads are kept in the database** and sent to the model provider.
 
 ## Pull request summaries
@@ -793,30 +795,14 @@ agent reads the change and posts in Slack what it does and what to look at first
 connected already, and this part has to run:
 `docker compose --profile slack --profile github up --build`.
 
-**With your own access.** Once [GitHub sign-in](#your-own-github-access) is set up, a builder who
-connected GitHub can ask loop in the channel where the summaries should go: "Summarise new pull
-requests in acme/shop here, and point out missing tests". That makes an agent like any other, which
-reads with the access of the person it [runs as](#your-own-agents). If that access ends, it says so in the
-channel once, and goes on when the person connects again.
+Once [GitHub sign-in](#your-own-github-access) is set up, a builder who connected GitHub can ask loop in
+the channel where the summaries should go: "Make an agent that sums up new pull requests in acme/shop
+here, and points out missing tests". It is an agent like any other, and reads with the access of the
+person it [runs as](#your-own-agents). If that access ends, it says so in the channel once, and goes on
+when the person connects again. [`pulls_job.md`](src/loop_server/pulls_job.md) is an example of
+instructions to begin with.
 
-**With one token for the server**, without roles or sign-ins:
-
-1. On GitHub, create a [fine-grained token](https://github.com/settings/personal-access-tokens/new).
-   Select only the repositories to watch, and give it one permission: Pull requests, read-only.
-2. In Slack, add the app to the channel with `/invite @loop`, and copy the channel's id from the
-   bottom of its "About" tab.
-3. Set these in `.env`:
-
-   ```bash
-   LOOP_GITHUB_TOKEN=<the token>
-   LOOP_GITHUB_REPOS=owner/name        # commas between several
-   LOOP_GITHUB_SLACK_CHANNEL=C0123456789
-   ```
-
-These settings make the agent `pull-requests`. An admin can ask loop to change what it looks at, give it skills or pause it. Its
-repositories and its channel stay in the settings.
-
-Both can be used at once. A repository that is watched twice gets two summaries.
+If two agents watch a repository, it gets two summaries.
 
 - **It asks GitHub once a minute**, so it needs no public address and works the same on a laptop
   and in a cluster. Pull requests opened while it was off are picked up when it is back.
@@ -1225,7 +1211,6 @@ computer, all parts read the same `.env`.
 | `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, ui, and api for connecting Gmail and other systems |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
-| `LOOP_GITHUB_TOKEN` | github |
 | The file `LOOP_LOOM_KEY_FILE`, from `loop-server loom-key` | worker |
 
 To have settings reload there too, mount a Kubernetes Secret with a `.env` file as a folder, not

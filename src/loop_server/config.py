@@ -1,13 +1,12 @@
 """Settings, read from LOOP_* environment variables or a .env file."""
 
-import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
-from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from loop_server.people import as_person
@@ -260,43 +259,16 @@ class SlackSettings(Settings):
     slack_bot_token: SecretStr
     # An app-level token with connections:write: starts with "xapp-".
     slack_app_token: SecretStr
-    # Where summaries of new pull requests go: a channel id. Only used with GitHub.
-    github_slack_channel: str = ""
 
 
 class GitHubSettings(Settings):
-    # For summaries set up here instead of in Slack: a fine-grained token that can only read pull
-    # requests, "owner/name" with commas between several, and a channel id.
-    github_token: SecretStr = SecretStr("")
-    github_repos: Annotated[list[str], NoDecode] = []
-    github_slack_channel: str = ""
     github_check_seconds: float = Field(default=60, gt=0)
 
-    @field_validator("github_token")
-    @classmethod
-    def some_access(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
-        if not value and not info.data.get("github_client_id"):
-            raise ValueError("Set this, or LOOP_GITHUB_CLIENT_ID for people's own access.")
-        return value
-
-    @field_validator("github_slack_channel")
-    @classmethod
-    def some_channel(cls, value: str, info: ValidationInfo) -> str:
-        if info.data.get("github_token") and not value:
-            raise ValueError("Say where the summaries go.")
-        return value
-
-    @field_validator("github_repos", mode="before")
-    @classmethod
-    def split(cls, value: Any, info: ValidationInfo) -> list[str]:
-        if not info.data.get("github_token"):
-            return []
-        names = value.split(",") if isinstance(value, str) else value
-        # GitHub ignores case in names, and the database does not.
-        names = list(dict.fromkeys(name.strip().lower() for name in names if name.strip()))
-        if not names or not all(re.fullmatch(REPOSITORY, name) for name in names):
-            raise ValueError("Write repositories as owner/name, with commas between them.")
-        return names
+    @model_validator(mode="after")
+    def some_access(self) -> "GitHubSettings":
+        if not self.github_client_id:
+            raise ValueError("Set LOOP_GITHUB_CLIENT_ID, for people's own access to GitHub.")
+        return self
 
 
 class GmailClientSettings(BaseSettings):

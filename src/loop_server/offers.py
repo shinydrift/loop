@@ -61,7 +61,7 @@ class Offers:
             raise Refused(f"The instructions can have {MAX_INSTRUCTIONS} characters.")
         agent = await self.agents.of_inbox(owner)
         if agent is None:
-            raise Refused(f"{owner} has no agent for email. They need to connect their Gmail.")
+            raise Refused(f"{owner} has no agent for email. They can ask for one.")
         await self.agents.check_tools(args.get("tools") or [])
         await self.agents.check_skills(args.get("skills") or [])
         return person, agent

@@ -145,8 +145,7 @@ export type AgentRow = {
 }
 
 export type Agents = {
-  team: AgentRow[]
-  built_in: AgentRow[]
+  agents: AgentRow[]
   can_add: boolean
   tools: Pick[]
   skills: Pick[]
@@ -163,14 +162,12 @@ export type Agent = AgentRow & {
   tab: string
   problem: string
   text: string
-  is_built_in: boolean
-  is_from_settings: boolean
+  watches_inbox: boolean
   reads_strangers: boolean
   runs_as: string
   instructions: string
   tools: Pick[]
   skills: Pick[]
-  can_schedule: boolean
   repositories: string
   saved_runs_as: string
   channel: string

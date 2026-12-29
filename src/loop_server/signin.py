@@ -25,6 +25,8 @@ from loop_server.people import as_person
 GITHUB, GMAIL = "github", "gmail"
 # Where Google sends people back to, on this server.
 GMAIL_PATH = "/connect/gmail"
+# Of an agent that new email starts.
+NO_INBOX = 'No inbox is connected. Sending me "connect gmail" fixes it.'
 LINK_MINUTES = 10
 # Get a new token this long before the old one ends.
 EARLY_SECONDS = 300
@@ -193,7 +195,7 @@ class SignIns:
                 (person, service),
             )
             if cur.rowcount and service in (None, GMAIL):
-                await end_email_agent(conn, person)
+                await _tell_agent(conn, person)
             return cur.rowcount > 0
 
     async def start_link(self, person: str) -> str:
@@ -329,12 +331,13 @@ class SignIns:
         return tokens if whose == [person, service] else None
 
 
-async def end_email_agent(conn: AsyncConnection, person: str) -> None:
-    """Without the inbox there is nothing for it to do. CustomAgents.for_inbox brings it back."""
+async def _tell_agent(conn: AsyncConnection, person: str) -> None:
+    """Without the inbox, nothing starts the agent for it. EmailWatcher takes this back."""
     await conn.execute(
-        "update custom_agents set removed_at = now() "
-        "where built_in = 'email' and owner = %s and removed_at is null",
-        (person,),
+        "update custom_agents a set trouble = %s, trouble_told = true where a.owner = %s "
+        "and a.removed_at is null and (select v.watches_inbox from custom_agent_versions v "
+        "where v.agent_id = a.id order by v.seq desc limit 1)",
+        (NO_INBOX, person),
     )
 
 

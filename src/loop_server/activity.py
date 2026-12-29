@@ -68,8 +68,11 @@ _COLUMNS = "at, started_by, agent, outcome, reason, draft_use, pull_request, sec
 _ACTIVITY = f"""
 with activity as (
     select e.received_at as at, 'email' as started_by,
-           coalesce((select name from custom_agents where built_in = 'email'
-                     and owner = %(person)s and removed_at is null), 'email') as agent,
+           -- One that was skipped as automatic, or from before agents had versions, names none.
+           coalesce(a.name, (
+               select i.name from custom_agents i join custom_agent_versions w on w.agent_id = i.id
+               where i.owner = %(person)s and i.removed_at is null and w.watches_inbox
+               limit 1), 'email') as agent,
            case when e.run_id is null then 'skipped as automatic'
                 when e.filed_at is not null then 'draft saved'
                 when r.status in ('failed', 'stopped') then r.status
@@ -88,19 +91,20 @@ with activity as (
            null as pull_request,
            extract(epoch from r.finished_at - r.created_at) as seconds, {_COST} as cost
     from emails e join mailboxes m on m.address = e.mailbox left join runs r on r.id = e.run_id
+                  left join custom_agent_versions v on r.agent = 'custom:' || v.id
+                  left join custom_agents a on a.id = v.agent_id
     where coalesce(m.person, m.address) = %(person)s
     union all
     select r.created_at, 'pull request',
-           coalesce(a.name, (select name from custom_agents where built_in = 'pull_requests'),
-                    'pull-requests'),
+           coalesce(a.name, 'pull-requests'),
            {_RUN_OUTCOME}, {_ERROR}, null, p.repository || '#' || p.number,
            extract(epoch from r.finished_at - r.created_at), {_COST}
     from pull_requests p join runs r on r.id = p.run_id
                          left join custom_agent_versions v on r.agent = 'custom:' || v.id
-                         left join custom_agents a on a.id = v.agent_id
-    -- Those from the server's settings are nobody's own, so admins see them.
-    where case when p.agent_id is null then %(is_admin)s
-               else coalesce(v.runs_as, v.saved_by) = %(person)s end
+                         left join custom_agents a on a.id = coalesce(v.agent_id, p.agent_id)
+    -- Those that a token in the server's settings read, before this, may be nobody's own.
+    where case when a.id is null then %(is_admin)s
+               else coalesce(v.runs_as, v.saved_by, a.owner) = %(person)s end
     union all
     select r.created_at,
            case when r.purpose is not null or r.agent = any(%(upkeep)s) then 'upkeep'

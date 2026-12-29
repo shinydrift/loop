@@ -13,7 +13,7 @@ from loop_server import custom, leavers
 from loop_server.agent import build_agent, make_tools
 from loop_server.agents import CustomBuilder
 from loop_server.cli import change_roles
-from loop_server.custom import CustomAgents, Refused, addressed
+from loop_server.custom import CustomAgents, Person, Refused, addressed
 from loop_server.manage import what_changes
 from loop_server.memory import Memory
 from loop_server.worker import Worker
@@ -42,6 +42,18 @@ async def ask(queue, user="alice@acme.test", channel="C1", ts=None):
 async def sql(queue, query, *values):
     async with queue.pool.connection() as conn:
         return await conn.execute(query, values)
+
+
+async def for_email(queue, person, name="email", instructions="Draft replies."):
+    """An agent that new email to this person starts, as they connected their inbox."""
+    await sql(
+        queue,
+        "insert into sign_ins (person, service, account, secret) values (%s, 'gmail', %s, 'x') "
+        "on conflict do nothing",
+        *(person, person),
+    )
+    args = {"name": name, "instructions": instructions, "watch_inbox": True}
+    return await CustomAgents(queue.pool).save(Person(person), args)
 
 
 def make_worker(queue, settings, model, its_model=None):

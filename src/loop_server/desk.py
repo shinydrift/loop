@@ -18,7 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 from loop_server.connections import MODES
-from loop_server.custom import EMAIL, PREFIX, CustomAgent, CustomAgents, Person, Refused, warning
+from loop_server.custom import PREFIX, CustomAgent, CustomAgents, Person, Refused, warning
 from loop_server.knowledge import Changes, Entry, Knowledge, one_line
 from loop_server.loom import Unavailable
 from loop_server.manage import Manage, to_save
@@ -70,6 +70,8 @@ AS_IT_IS = "as-it-is"
 DIRECT = "Your direct messages with loop"
 # In place of days, for an agent that begins when a pull request opens.
 WATCH = "watch"
+# And for one that begins with each new email to its owner.
+INBOX = "inbox"
 CHANGED_MEANWHILE = "Someone changed this agent since you opened the page. Look at it again."
 
 _RUNS = f"""
@@ -150,7 +152,6 @@ class Page:
     # Where its answers go now, and where else this person can have them.
     channel: str
     places: list[Place]
-    can_schedule: bool
     versions: list[Version]
     # None if they could not be loaded, or are not kept on this server.
     knows: list[Entry] | None
@@ -225,7 +226,7 @@ class Desk:
         return Row(
             name=agent.name,
             does=_does(agent),
-            owner="Admins" if agent.is_from_settings else agent.owner,
+            owner=agent.owner,
             starts=_starts(agent),
             model=model,
             runs=count[0],
@@ -261,7 +262,7 @@ class Desk:
         row = self._row(agent, visitor, role, model, runs.get(agent.id, (0, 0)))
         args = to_save(agent, visitor.person)
         days, time = _split(agent.cron)
-        days = WATCH if agent.watches else days
+        days = WATCH if agent.watches else INBOX if agent.watches_inbox else days
         repositories = "\n".join(agent.watches)
         runs_as = agent.runner if agent.cron or agent.watches else visitor.person
         channel = agent.channel or ""
@@ -291,7 +292,6 @@ class Desk:
             runs_as=runs_as,
             channel=channel,
             places=await self._places(visitor, agent),
-            can_schedule=agent.built_in is None,
             versions=await self._versions(agent),
             knows=await self._knows(agent, visitor.person),
             keeps_knowledge=self.changes is not None,
@@ -422,18 +422,19 @@ class Desk:
         days = _one(form, "days", AS_IT_IS)
         if days != AS_IT_IS:
             args["cron"], args["timezone"], args["watch_repositories"] = None, "UTC", []
+            args["watch_inbox"] = days == INBOX
         if days == WATCH:
             names = re.split(r"[\s,]+", _one(form, "repositories"))
             args["watch_repositories"] = [name for name in names if name]
             if not args["watch_repositories"]:
                 raise Refused("Say which repositories, each as owner/name.")
-        elif days and days != AS_IT_IS:
+        elif days and days not in (AS_IT_IS, INBOX):
             time = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", _one(form, "time"))
             if days not in DAYS or not time:
                 raise Refused("Give the time as hours and minutes, such as 09:00.")
             args["cron"] = f"{int(time[2])} {int(time[1])} * * {days}"
             args["timezone"] = _one(form, "timezone").strip()
-        if not days:
+        if not days or args["watch_inbox"]:
             args.pop("runs_as", None)
         elif "runs_as" in form:
             given = _one(form, "runs_as").strip()
@@ -448,7 +449,7 @@ class Desk:
     ) -> Person:
         """Who saves it, with the channel that they chose if it is another one."""
         channel = _one(form, "channel")
-        if not channel or channel == agent.channel or not _one(form, "days", AS_IT_IS):
+        if not channel or channel == agent.channel or _one(form, "days", AS_IT_IS) in ("", INBOX):
             return Person(visitor.person)
         if channel not in {one.channel for one in await self.places(visitor.person)}:
             raise Refused("Choose a channel in which you wrote to loop before.")
@@ -546,8 +547,8 @@ class Desk:
         if problem := await self.agents.refusal(by, "remove_agent", args):
             raise Refused(problem)
         text = (
-            "New email then gets no more drafts."
-            if agent.built_in == EMAIL
+            "New email then starts nothing any more."
+            if agent.watches_inbox
             else "It will be gone for everyone, and cannot be brought back here."
         )
         return Review(f"Remove {agent.name}", "Remove it", text=text)
@@ -626,13 +627,13 @@ def differences(
         ("Skills", ", ".join(sorted(old.skills)), ", ".join(sorted(new["skills"]))),
         (
             "Runs by itself",
-            schedule(old.cron, old.timezone),
-            schedule(new["cron"], new["timezone"]),
+            schedule(old.cron, old.timezone, old.watches_inbox),
+            schedule(new["cron"], new["timezone"], new["watch_inbox"]),
         ),
         ("Repositories", ", ".join(old.watches), ", ".join(new["watch_repositories"])),
     ]
     # An agent that somebody else saves would else use their access without a word about it.
-    if (old.cron or old.watches or new["cron"]) and not old.built_in:
+    if old.cron or old.watches or new["cron"]:
         now = old.runner if old.cron or old.watches else ""
         then = new_runner if new["cron"] or new["watch_repositories"] else ""
         pairs.append(("Runs as", now, then))
@@ -647,7 +648,9 @@ def _titles(tools: list[str]) -> str:
     return ", ".join([*known, *sorted(name for name in tools if name not in TOOLS)])
 
 
-def schedule(cron: str | None, timezone: str) -> str:
+def schedule(cron: str | None, timezone: str, watches_inbox: bool = False) -> str:
+    if watches_inbox:
+        return "With each new email"
     if not cron:
         return "Only when asked"
     days, time = _split(cron)
@@ -666,7 +669,7 @@ def _split(cron: str | None) -> tuple[str, str]:
 
 def _can_change(agent: CustomAgent, person: str, role: str) -> bool:
     """Only for what to show. Each change is checked again when it is made."""
-    if agent.built_in == EMAIL:
+    if agent.watches_inbox:
         return agent.owner == person
     return role == "admin" or role == "builder" and agent.owner == person
 
@@ -676,19 +679,15 @@ def _channel(channel: str, name: str | None) -> str:
 
 
 def _does(agent: CustomAgent) -> str:
-    if agent.built_in == EMAIL:
-        return "Drafts replies to new email, and never sends one"
-    if agent.watches:
-        return f"Summarises new pull requests in {', '.join(agent.watches)}"
     first = next((line.strip() for line in agent.instructions.splitlines() if line.strip()), "")
     return first if len(first) <= 140 else f"{first[:139].rstrip()}…"
 
 
 def _starts(agent: CustomAgent) -> str:
-    if agent.built_in == EMAIL:
+    if agent.watches_inbox:
         return "A new email"
     if agent.watches:
-        return "A new pull request"
+        return f"A new pull request in {', '.join(agent.watches)}"
     return schedule(agent.cron, agent.timezone)
 
 

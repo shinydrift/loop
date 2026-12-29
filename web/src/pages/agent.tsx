@@ -88,7 +88,7 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
           <Badge variant={data.paused ? "secondary" : "success"}>
             {data.paused ? "Paused" : "On"}
           </Badge>
-          <span>{data.is_built_in ? "Comes with loop" : `Owned by ${data.owner}`}</span>
+          <span>Owned by {data.owner}</span>
           <span>Version {data.versions[0]?.number}</span>
           <span>
             {count(data.runs, "run")}
@@ -160,15 +160,11 @@ function RunsAsYou({ data }: { data: Agent }) {
 function Setup({ data }: { data: Agent }) {
   const { busy } = useRouter()
   const may = data.can_change
-  const title =
-    data.is_built_in || data.reads_strangers
-      ? "Instructions, besides those that come with the job"
-      : "Instructions"
   const parts = (
     <>
       <Card>
         <CardHeader>
-          <CardTitle id="instructions">{title}</CardTitle>
+          <CardTitle id="instructions">Instructions</CardTitle>
         </CardHeader>
         <CardContent>
           {may ? (
@@ -206,7 +202,7 @@ function Setup({ data }: { data: Agent }) {
           <Picks name="skills" picks={data.skills} may={may} />
         </Card>
       )}
-      {data.can_schedule && <Starts data={data} />}
+      {may && <Starts data={data} />}
     </>
   )
   if (!may) return <div className="grid min-w-0 gap-3 md:gap-4">{parts}</div>
@@ -228,15 +224,17 @@ function Setup({ data }: { data: Agent }) {
 /** What starts it, besides a question, and where its answers then go. */
 function Starts({ data }: { data: Agent }) {
   const [days, setDays] = React.useState(data.days)
-  const isTimed = days !== "" && days !== "watch" && days !== "as-it-is"
+  const isTimed = !["", "watch", "inbox", "as-it-is"].includes(days)
   return (
     <Card>
       <CardHeader>
         <CardTitle>Runs by itself</CardTitle>
         <CardDescription>
           {days === "watch"
-            ? "It summarises each new pull request in these repositories."
-            : "Everyone can also ask it at any time."}
+            ? "Each new pull request in these repositories starts it, and it posts its answer in Slack."
+            : days === "inbox"
+              ? "Each new email to you starts it. It can save a draft reply in Gmail, and never sends one. Only you see this agent."
+              : "Everyone can also ask it at any time."}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 sm:grid-cols-3">
@@ -281,7 +279,7 @@ function Starts({ data }: { data: Agent }) {
             )}
           </Field>
         )}
-        {days !== "" && (
+        {days !== "" && days !== "inbox" && (
           <div className="grid gap-4 sm:col-span-3 sm:grid-cols-2">
             <Field
               label="Answers go to"
@@ -347,7 +345,7 @@ function Aside({ data }: { data: Agent }) {
               </div>
             ))}
           </dl>
-          {!data.runs_as && !data.is_built_in && (
+          {!data.runs_as && !data.watches_inbox && (
             <p className="text-muted-foreground">
               It works for whoever asks, with that person's own access.
             </p>
@@ -384,7 +382,7 @@ function Aside({ data }: { data: Agent }) {
       {data.can_change && (
         <Card className="gap-4">
           <CardHeader>
-            <CardTitle>{data.is_built_in ? "Name" : "Name and owner"}</CardTitle>
+            <CardTitle>{data.watches_inbox ? "Name" : "Name and owner"}</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-4">
             <Form
@@ -409,7 +407,7 @@ function Aside({ data }: { data: Agent }) {
                 Rename
               </Button>
             </Form>
-            {!data.is_built_in && (
+            {!data.watches_inbox && (
               <Form
                 action={pathOf(data)}
                 hidden={change(data, "owner")}
@@ -435,7 +433,7 @@ function Aside({ data }: { data: Agent }) {
           </CardContent>
         </Card>
       )}
-      {data.can_change && !data.is_from_settings && (
+      {data.can_change && (
         <Form action={pathOf(data)} hidden={change(data, "remove")}>
           <Button
             variant="ghost"

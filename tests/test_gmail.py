@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestServer, unused_port
 from cryptography.fernet import Fernet
 from scripted import ScriptedModel
 from test_crash import until
+from test_custom import for_email
 from test_email import make_worker
 from test_worker import serving
 
@@ -149,6 +150,7 @@ async def gmail(fake, settings):
 
 async def test_a_question_becomes_a_draft_in_its_conversation(queue, settings, fake, gmail):
     fake.add("An old email")
+    await for_email(queue, gmail.address)
     watcher = EmailWatcher(queue, gmail)
     await watcher.take_new()
     fake.add("What does it cost?")
@@ -266,6 +268,7 @@ async def test_catching_up_keeps_what_was_read_when_gmail_limits_calls(
 ):
     monkeypatch.setattr(gmail_module, "BATCH", 3)
     monkeypatch.setattr(gmail_module, "WAITS", ())
+    await for_email(queue, gmail.address)
     watcher = EmailWatcher(queue, gmail)
     await watcher.take_new()
     for number in range(8):
@@ -311,6 +314,8 @@ async def test_an_unfinished_catch_up_does_not_forget_the_rest(gmail, fake, monk
 async def test_each_person_can_connect_an_inbox(queue, settings, fake, monkeypatch):
     sign_ins = SignIns(queue.pool, Fernet.generate_key().decode(), None)
     config = GmailSettings(**{**settings.model_dump(), **CLIENT}, gmail_refresh_token="refresh")
+    await for_email(queue, "sam@acme.test")
+    await sign_ins.forget("sam@acme.test")
     opened = []
     stop = asyncio.Event()
 
