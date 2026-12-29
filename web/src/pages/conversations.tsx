@@ -1,6 +1,6 @@
 import { MessagesSquareIcon } from "lucide-react"
 
-import { Choose } from "@/components/form"
+import { AgentIcon, AgentName } from "@/components/agent"
 import { Nothing, OutcomeBadge, PageHead, Pager } from "@/components/parts"
 import { Card } from "@/components/ui/card"
 import {
@@ -14,16 +14,17 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useRouter } from "@/lib/router"
 import type { Conversations } from "@/lib/types"
+import { cn } from "@/lib/utils"
 
 const numbers = "text-right whitespace-nowrap tabular-nums"
 
 export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAdmin: boolean }) {
   const { visit, payload } = useRouter()
-  const filter = (show: string, agent: string) => {
+  const linkTo = (show: string, agent: string) => {
     const query = new URLSearchParams()
     if (show !== "all") query.set("show", show)
     if (agent) query.set("agent", agent)
-    visit(`/conversations${query.size ? `?${query}` : ""}`, { stay: true })
+    return `/conversations${query.size ? `?${query}` : ""}`
   }
   const me = payload.visitor?.person
   return (
@@ -35,7 +36,7 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
             <Tabs
               className="max-w-full overflow-x-auto"
               value={data.show}
-              onValueChange={(show) => filter(show, data.agent)}
+              onValueChange={(show) => visit(linkTo(show, data.agent), { stay: true })}
             >
               <TabsList aria-label="Which conversations">
                 {data.shows.map((one) => (
@@ -45,16 +46,7 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
                 ))}
               </TabsList>
             </Tabs>
-            <Choose
-              aria-label="Agent"
-              className="max-md:w-full md:ml-auto"
-              value={data.agent}
-              onChange={(agent) => filter(data.show, agent)}
-              options={[
-                { value: "", label: "All agents" },
-                ...data.agents.map((name) => ({ value: name, label: name })),
-              ]}
-            />
+            {data.agents.length > 1 && <Agents data={data} linkTo={linkTo} />}
           </>
         }
       >
@@ -92,13 +84,16 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground md:hidden">
                       <OutcomeBadge outcome={turn.outcome} />
+                      <AgentName name={turn.agent} />
                       <span>
-                        {turn.agent}
-                        {turn.person && turn.person !== me && ` for ${turn.person}`}, {turn.at}
+                        {turn.person && turn.person !== me && `for ${turn.person}, `}
+                        {turn.at}
                       </span>
                     </div>
                   </TableCell>
-                  <TableCell className="whitespace-nowrap max-md:hidden">{turn.agent}</TableCell>
+                  <TableCell className="whitespace-nowrap max-md:hidden">
+                    <AgentName name={turn.agent} />
+                  </TableCell>
                   <TableCell className="max-w-48 truncate text-muted-foreground max-lg:hidden">
                     {turn.person ?? "The team"}
                   </TableCell>
@@ -127,5 +122,43 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
         <Pager newest={data.newest} more={data.more} />
       </div>
     </>
+  )
+}
+
+/** All at first, and then each agent. On a phone they stay in one line that can be swiped. */
+function Agents({
+  data,
+  linkTo,
+}: {
+  data: Conversations
+  linkTo: (show: string, agent: string) => string
+}) {
+  // One that was removed can still be in a link.
+  const names = data.agents.includes(data.agent) ? data.agents : [...data.agents, data.agent]
+  return (
+    <nav
+      aria-label="Agent"
+      className="-mx-5 flex w-[calc(100%+2.5rem)] gap-2 overflow-x-auto px-5 py-0.5 md:mx-0 md:w-full md:flex-wrap md:px-0"
+    >
+      {["", ...names.filter(Boolean)].map((name) => {
+        const isOn = name === data.agent
+        return (
+          <a
+            key={name}
+            href={linkTo(data.show, name)}
+            data-stay
+            aria-current={isOn ? "true" : undefined}
+            className={cn(
+              "flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring max-md:h-10",
+              name && "pl-1.5",
+              isOn && "border-foreground bg-accent"
+            )}
+          >
+            {name && <AgentIcon name={name} className="rounded-full" />}
+            {name || "All"}
+          </a>
+        )
+      })}
+    </nav>
   )
 }

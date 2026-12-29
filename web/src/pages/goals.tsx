@@ -8,6 +8,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
+import { AgentName } from "@/components/agent"
 import { Choose, Field, Form } from "@/components/form"
 import { Nothing, PageHead, Problem } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
@@ -82,7 +83,7 @@ export function GoalsPage({ data, isAdmin }: { data: Goals; isAdmin: boolean }) 
                       {one.state}
                     </Badge>
                     <div className="text-xs break-words text-muted-foreground">
-                      {one.agent}
+                      <AgentName name={one.agent} />
                       <span className="md:hidden">
                         . Target {one.target}
                         {one.now && `, now ${one.now}`}

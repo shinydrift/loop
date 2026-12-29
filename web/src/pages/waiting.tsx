@@ -1,5 +1,6 @@
 import { ArrowRightIcon, CheckIcon, InboxIcon, XIcon } from "lucide-react"
 
+import { AgentName } from "@/components/agent"
 import { Form } from "@/components/form"
 import { Nothing, PageHead, Said } from "@/components/parts"
 import { Button } from "@/components/ui/button"
@@ -32,7 +33,7 @@ export function WaitingPage({ data }: { data: Waiting }) {
         <Card key={one.id} className="gap-4">
           <CardHeader>
             <CardTitle className="leading-snug break-words">
-              {one.agent}: {one.question}
+              <AgentName name={one.agent} />: {one.question}
             </CardTitle>
             <CardDescription>{one.at}</CardDescription>
           </CardHeader>

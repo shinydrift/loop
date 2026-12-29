@@ -9,6 +9,8 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { AgentIcon } from "@/components/agent"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import type { Step } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -21,9 +23,9 @@ const KINDS: Record<Step["kind"], { icon: LucideIcon; bar: string }> = {
 }
 
 /** What the colors of the steps mean. */
-export function StepKinds() {
+function StepKinds() {
   return (
-    <div className="flex flex-wrap gap-4 pt-1 text-xs">
+    <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
       {(["model", "tool", "agent"] as const).map((kind) => (
         <span key={kind} className="flex items-center gap-1.5 capitalize">
           <span className={cn("size-2 rounded-[2px]", KINDS[kind].bar)} />
@@ -34,8 +36,56 @@ export function StepKinds() {
   )
 }
 
+/** What was done for one answer, below it and closed at first. */
+export function WhatHappened({
+  about,
+  steps,
+  note,
+  actions,
+  onOpen,
+}: {
+  /** How long it took and what it cost, which also shows while it is closed. */
+  about?: string
+  /** Undefined until they are there. */
+  steps?: Step[]
+  /** What else there is to say, or why there are no steps. */
+  note?: string
+  /** Stand in the same line. */
+  actions?: React.ReactNode
+  onOpen?: () => void
+}) {
+  return (
+    <Collapsible className="min-w-0" onOpenChange={(isOpen) => isOpen && onOpen?.()}>
+      <div className="flex min-h-8 flex-wrap items-center gap-x-4 text-xs">
+        <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:py-2">
+          <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+          <span className="font-medium underline-offset-4 group-hover:underline">
+            What happened
+          </span>
+          {about && <span className="ml-1 text-muted-foreground tabular-nums">{about}</span>}
+        </CollapsibleTrigger>
+        {actions}
+      </div>
+      <CollapsibleContent className="grid min-w-0 gap-3 pt-2">
+        {note && <p className="text-xs text-muted-foreground">{note}</p>}
+        {steps === undefined && !note && (
+          <p role="status" className="text-xs text-muted-foreground">
+            Loading the steps
+          </p>
+        )}
+        {steps && steps.length > 0 && (
+          <>
+            <StepKinds />
+            <Steps steps={steps} className="min-w-0 border-y" />
+          </>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
 /** Each step in a line of its own, closed until somebody wants to know more. */
-export function Steps({ steps, className }: { steps: Step[]; className?: string }) {
+function Steps({ steps, className }: { steps: Step[]; className?: string }) {
   const [chosen, setChosen] = React.useState<number | null>(null)
   return (
     <div className={cn("divide-y", className)}>
@@ -82,9 +132,13 @@ function StepRow({
           className="flex min-w-0 flex-1 items-center gap-2"
           style={{ paddingLeft: `${step.depth * 16}px` }}
         >
-          <Icon
-            className={cn("size-4 shrink-0 text-muted-foreground", isBad && "text-destructive")}
-          />
+          {step.kind === "agent" ? (
+            <AgentIcon name={step.name} />
+          ) : (
+            <Icon
+              className={cn("size-4 shrink-0 text-muted-foreground", isBad && "text-destructive")}
+            />
+          )}
           <span
             className={cn(
               "truncate",
@@ -95,7 +149,10 @@ function StepRow({
             {step.kind === "agent" ? `Asked ${step.name}` : step.name}
           </span>
         </span>
-        <span aria-hidden className="relative h-2 w-14 shrink-0 rounded-full bg-muted sm:w-40">
+        <span
+          aria-hidden
+          className="relative h-2 w-40 shrink-0 rounded-full bg-muted max-sm:hidden"
+        >
           {step.kind !== "problem" && (
             <span
               className={cn("absolute inset-y-0 min-w-1 rounded-full", bar)}

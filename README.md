@@ -358,8 +358,8 @@ A part of its own shows in the browser what loop and its agents did, and is wher
 Whatever can be changed by asking loop in Slack can be changed there too. People sign in with Google,
 and need no Slack for it.
 
-- **Conversations**: what was asked and answered, and on a second tab each step in between, with how long
-  it took and what it cost. Pick a step to see what went into it and what came back. When loop asked an agent, that is
+- **Conversations**: what was asked and answered, and under each answer the steps in between, with how
+  long they took and what they cost. Pick a step to see what went into it and what came back. When loop asked an agent, that is
   the question, the answer and the agent's own steps. What still runs can be stopped there. Under "In the
   background" is what loop does for itself, such as [dreaming](#dreaming).
 - **Waiting for you**: what agents may do only once you say yes. Answer there or in Slack; the first
@@ -367,7 +367,8 @@ and need no Slack for it.
 - **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
   agent's page are its instructions, tools, skills and schedule, its earlier versions, and
   [what it knows](#what-an-agent-knows). People can add, change, rename and hand over agents there, and
-  choose when they run, in which Slack channel they answer, and as whom they run.
+  choose when they run, in which Slack channel they answer, and as whom they run. Each can have an icon
+  and a color, by which the pages show it.
 - **[Skills](#skills)**: the guides that agents share.
 - **[Connections](#connecting-other-systems)**: your own accounts, such as Gmail and GitHub, which nobody else
   sees, and the other systems that agents can use, with a switch for each tool.
