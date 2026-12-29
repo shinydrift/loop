@@ -293,8 +293,8 @@ A part of its own shows in the browser what loop and its agents did, and is wher
 Whatever can be changed by asking loop in Slack can be changed there too. People sign in with Google,
 and need no Slack for it.
 
-- **Conversations**: what was asked and answered, and each step in between, with how long it took and
-  what it cost. Pick a step to see what went into it and what came back. When loop asked an agent, that is
+- **Conversations**: what was asked and answered, and on a second tab each step in between, with how long
+  it took and what it cost. Pick a step to see what went into it and what came back. When loop asked an agent, that is
   the question, the answer and the agent's own steps. What still runs can be stopped there. Under "In the
   background" is what loop does for itself, such as [dreaming](#dreaming).
 - **Waiting for you**: what agents may do only once you say yes. Answer there or in Slack; the first
@@ -314,7 +314,7 @@ and need no Slack for it.
 - **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
   what became of it. Admins also see what people ran into, without names.
 - **[Evals](#check-a-change)**: tests that show whether an agent still does its job. People add, change, run
-  and remove them there, and see what was said, what failed and why.
+  and remove them there. Each result has what was said, what happened, and which goals were met and why.
 - **People**: who has which [role](#your-own-agents).
 - **Settings**: for everyone, what loop itself should always do, its model, and the
   [spending limits](#models-and-spending-limits). For you, what loop remembers about you and the work that

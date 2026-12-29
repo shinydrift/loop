@@ -38,7 +38,7 @@ export function Turn({
   className?: string
 }) {
   return (
-    <article className={cn("grid min-w-0 gap-4", className)}>
+    <article className={cn("grid max-w-3xl min-w-0 gap-4", className)}>
       {(asked.text || missing) && (
         <div className="grid min-w-0 justify-items-start gap-1.5">
           {who ? (

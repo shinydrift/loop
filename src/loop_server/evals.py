@@ -10,6 +10,7 @@ nothing here touches the live server.
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -59,6 +60,7 @@ from loop_server.simulated import BrokenOff, Conversation, Part, Turn, Verdict
 from loop_server.skills import Skills, make_skills
 from loop_server.slack import sender_line
 from loop_server.standins import Kept, Offered, StandIn, saves_nothing
+from loop_server.traces import steps_of
 from loop_server.worker import Worker
 
 DATABASE = "loop_eval"
@@ -73,6 +75,8 @@ OUTCOMES = {email.AGENT: ("draft", "skip"), memory.LEARNER: ("saved", "nothing")
 
 # How much of a tool's result the judge of a conversation gets.
 SHOWN_RESULT = 500
+# Of what went into a step or came back, in the web application.
+SHOWN_FACT = 4_000
 
 JUDGE = """You check the work of an assistant against a list of requirements.
 
@@ -259,10 +263,10 @@ class Shown:
 
     said: str
     answer: str = ""
-    # The tools that it used, or wanted to.
-    tools: Sequence[str] = ()
     # Whether the message is plain text and not Markdown.
     is_text: bool = False
+    # What happened in between, as Step.plain in traces.py has it.
+    steps: Sequence[dict[str, Any]] = ()
 
 
 @dataclass
@@ -307,15 +311,37 @@ def load(folder: Path, only: Sequence[str] = ()) -> dict[str, Case]:
     return cases
 
 
-def said_in(case: Case) -> str:
+def _said(case: Case) -> Shown:
     """What came in, for a reader. As traces.py shows it for real work."""
     if given := case.email:
-        return f"From {given.sender}\n{given.subject}\n\n{given.body}"
+        return Shown(f"From {given.sender}\n{given.subject}\n\n{given.body}", is_text=True)
     if given := case.pull_request:
-        return f"**{given.title}**\nBy {given.author}\n\n{given.description}"
+        return Shown(f"**{given.title}**\nBy {given.author}\n\n{given.description}")
     if given := case.edit:
-        return f"Draft:\n{given.draft}\n\nSent:\n{given.sent}"
-    return case.message or ""
+        return Shown(f"Draft:\n{given.draft}\n\nSent:\n{given.sent}", is_text=True)
+    return Shown(case.message or "")
+
+
+def _wish(calls: str) -> str:
+    """What the agent wants to do, and did not get a yes for."""
+    return f"{WAITS}\n\n```json\n{calls}\n```"
+
+
+def turns_from(text: str, case: Case | None) -> list[Shown]:
+    """What was said, from a result that only has its text, and the case if it is still known."""
+    if not text:
+        return []
+    if text.startswith("Person: ") and (case is None or case.conversation):
+        found = []
+        for part in re.split(r"\n\n(?=Person: )", text):
+            said, _, answer = part.removeprefix("Person: ").partition("\nAgent: ")
+            # Between them are the names of the tools that were used.
+            said = re.sub(r"(\n   \(\w+(, failed)?\))+$", "", said)
+            found.append(Shown(said, answer))
+        return found
+    if text.startswith('[\n {\n  "tool": '):
+        text = _wish(text)
+    return [replace(_said(case) if case else Shown(""), answer=text)]
 
 
 def message_for(case: Case) -> str:
@@ -410,19 +436,19 @@ class Evaluation:
             if case.conversation:
                 await self._hold(case, case.conversation, result, owner, books)
                 return result
-            said = Shown(said_in(case), is_text=not (case.message or case.pull_request))
+            said = _said(case)
             result.turns = [said]
             run, before = await self._start(case, side, owner)
             run = await self._finish(run, case)
+            said = replace(said, steps=await self._steps(run))
+            result.turns = [said]
             if run.status not in ("succeeded", "waiting"):
                 result.problems = [f"The run ended as {run.status}. {run.error or ''}".strip()]
                 return result
             outcome = await self._outcome(case, run, before)
             result.text = outcome.text
-            answer = outcome.text
-            if run.status == "waiting":
-                answer = f"{WAITS}\n\n```json\n{outcome.text}\n```"
-            result.turns = [replace(said, answer=answer, tools=outcome.tools)]
+            answer = _wish(outcome.text) if run.status == "waiting" else outcome.text
+            result.turns = [replace(said, answer=answer)]
             result.problems = fixed_problems(case.expect, outcome)
             if case.expect.must and not result.problems:
                 result.verdicts = await self._judge(case, side, run, outcome, books)
@@ -524,8 +550,7 @@ class Evaluation:
             turns.append(Turn(text, answer, await self._did(run), fixed, now))
             asked.extend(name for name in (await self._runs(run)).values() if name)
             result.text = simulated.as_text(turns)
-            tools = [call["tool"] for call in turns[-1].did]
-            result.turns.append(Shown(text, answer, tools))
+            result.turns.append(Shown(text, answer, steps=await self._steps(run)))
             if run.status not in ("succeeded", "waiting"):
                 result.problems = [f"A run ended as {run.status}. {run.error or ''}".strip()]
             return run.status == "succeeded"
@@ -567,6 +592,18 @@ class Evaluation:
             parts.insert(0, agent.instructions)
             parts += [entry.text for entry in self.reach.knows.get(agent.id, ())]
         return "\n\n".join(parts)
+
+    async def _steps(self, run: Run) -> list[dict[str, Any]]:
+        """What happened in a run, for the web application. The run itself is gone afterwards."""
+        async with self.queue.pool.connection() as conn:
+            steps = [step.plain() for step in await steps_of(conn, run.id)]
+        for step in steps:
+            # A yes that it waits for never comes.
+            step["is_open"] = False
+            for fact in step["facts"]:
+                if len(fact["text"]) > SHOWN_FACT:
+                    fact["text"] = f"{fact['text'][:SHOWN_FACT]}…"
+        return steps
 
     async def _runs(self, run: Run) -> dict[UUID, str | None]:
         """This run, and those of the agents that it asked, with their names."""

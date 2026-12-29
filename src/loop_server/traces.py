@@ -148,6 +148,20 @@ class Step:
     width: float = 0
     seconds: float = 0
 
+    def plain(self) -> dict[str, Any]:
+        """Without when it was, for the pages and to be kept with the result of a test."""
+        return {
+            "kind": self.kind,
+            "name": self.name,
+            "depth": self.depth,
+            "failed": self.failed,
+            "is_open": self.is_open,
+            "left": round(min(self.left, 99), 2),
+            "width": round(self.width, 2),
+            "seconds": self.seconds,
+            "facts": [{"what": what, "text": text} for what, text in self.facts],
+        }
+
 
 @dataclass(frozen=True)
 class Trace:
@@ -262,20 +276,7 @@ class Traces:
                 return None
             turns = await _turns(conn, rows[:MAX_TURNS])
             turn = next((turn for turn in turns if turn.id == chosen), turns[0])
-            runs = {row["id"]: row for row in await _with_asked(conn, turn.id)}
-            cur = await conn.execute(
-                "select run_id, created_at, kind, detail, cost_usd from run_events "
-                "where run_id = any(%s) order by id",
-                (list(runs),),
-            )
-            for event in await cur.fetchall():
-                runs[event["run_id"]]["events"].append(event)
-            cur = await conn.execute(
-                "select id, preview, result, decided_by, note from actions where run_id = any(%s)",
-                (list(runs),),
-            )
-            actions = {str(row["id"]): row for row in await cur.fetchall()}
-        steps = _steps(runs, turn.id, actions, datetime.now(UTC))
+            steps = await steps_of(conn, turn.id)
         waited = Clock((step.begin, step.end) for step in steps if step.kind == "wait").total
         return Trace(turns[::-1], turn, steps, waited, len(rows) > MAX_TURNS)
 
@@ -289,6 +290,24 @@ async def texts(conn, runs: Sequence[UUID]) -> list[tuple[UUID, str, str]]:
     values = {"ids": list(runs), "upkeep": list(UPKEEP)}
     cur = await conn.execute(f"{_TURN} where r.id = any(%(ids)s)", values)
     return [(row["id"], _asked(row), _answer(row)) for row in await cur.fetchall()]
+
+
+async def steps_of(conn, run_id: UUID) -> list[Step]:
+    """What happened in one run, and in those of the agents that it asked."""
+    runs = {row["id"]: row for row in await _with_asked(conn, run_id)}
+    cur = await conn.execute(
+        "select run_id, created_at, kind, detail, cost_usd from run_events "
+        "where run_id = any(%s) order by id",
+        (list(runs),),
+    )
+    for event in await cur.fetchall():
+        runs[event["run_id"]]["events"].append(event)
+    cur = await conn.execute(
+        "select id, preview, result, decided_by, note from actions where run_id = any(%s)",
+        (list(runs),),
+    )
+    actions = {str(row["id"]): row for row in await cur.fetchall()}
+    return _steps(runs, run_id, actions, datetime.now(UTC))
 
 
 async def _with_asked(conn, run_id: UUID) -> list[dict[str, Any]]:

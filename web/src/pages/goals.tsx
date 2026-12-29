@@ -144,9 +144,23 @@ export function GoalsPage({ data, isAdmin }: { data: Goals; isAdmin: boolean }) 
             </TableBody>
           </Table>
         ) : (
-          <Nothing icon={TargetIcon} title="No goals yet">
-            Set one to see each week whether an agent does its job.
-          </Nothing>
+          <>
+            <Nothing icon={TargetIcon} title="No goals yet">
+              A goal says what an agent has to achieve, such as few failures or answers in time.
+              loop then shows here whether it does. Begin with one of these, or write your own.
+            </Nothing>
+            <ul className="divide-y border-t">
+              {STARTERS.map((one) => (
+                <li key={one.title} className="flex items-center gap-4 px-6 py-3 max-md:px-4">
+                  <div className="min-w-0 flex-1 text-sm">
+                    <div className="font-medium">{one.title}</div>
+                    <div className="text-muted-foreground">{one.why}</div>
+                  </div>
+                  <NewGoal data={data} starter={one} />
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </Card>
       <div className="grid gap-3 md:grid-cols-3 md:gap-4">
@@ -192,10 +206,33 @@ export function GoalsPage({ data, isAdmin }: { data: Goals; isAdmin: boolean }) 
   )
 }
 
-function NewGoal({ data }: { data: Goals }) {
+/** All of these are counted, so they cost nothing. */
+const STARTERS = [
+  {
+    title: "At most 5% of runs fail",
+    why: "Shows when something that an agent needs has stopped working.",
+    measure: "failed",
+    target: "5",
+  },
+  {
+    title: "A run typically takes at most 60 seconds",
+    why: "Shows when people have to wait too long.",
+    measure: "time",
+    target: "60",
+  },
+  {
+    title: "Costs at most $5 in 7 days",
+    why: "Shows when an agent spends more than you expect.",
+    measure: "cost",
+    target: "5",
+  },
+]
+
+function NewGoal({ data, starter }: { data: Goals; starter?: (typeof STARTERS)[number] }) {
   const { busy } = useRouter()
-  const [open, setOpen] = React.useState(Boolean(data.problem))
-  const { form } = data
+  // What was wrong is shown once, with what they filled in.
+  const [open, setOpen] = React.useState(Boolean(data.problem) && !starter)
+  const form = starter ? { ...data.form, ...starter } : data.form
   const wasRead = form.measure === "read"
   const agent = (
     <Field label="Agent">
@@ -221,10 +258,16 @@ function NewGoal({ data }: { data: Goals }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button className="max-md:w-full">
-          <PlusIcon />
-          New goal
-        </Button>
+        {starter ? (
+          <Button variant="outline" size="sm" aria-label={`Set this goal: ${starter.title}`}>
+            Set it
+          </Button>
+        ) : (
+          <Button className="max-md:w-full">
+            <PlusIcon />
+            New goal
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>

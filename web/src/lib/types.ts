@@ -104,7 +104,6 @@ export type Conversation = {
   })[]
   has_more: boolean
   waited: string
-  chosen: number
   is_running: boolean
   steps: Step[]
 }
@@ -281,7 +280,7 @@ export type EvalResult = {
   problems: string[]
   met: number
   verdicts: { goal: string; met: boolean | null; reason: string; agrees: boolean | null }[]
-  turns: { said: string; is_text: boolean; answer: string; tools: string[] }[]
+  turns: { said: string; is_text: boolean; answer: string; steps: Step[] }[]
   /** Whether it passed the last time before this run. */
   was: boolean | null
 }

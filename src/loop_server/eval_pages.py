@@ -281,6 +281,13 @@ def add(
             run, one = await tests.run(visitor, id)
         except Refused as error:
             return refused(visitor, error)
+        there = await tests.there(one)
+        # One that was changed since does not say what was asked then.
+        same = {
+            name: kept.case
+            for name, kept in there.items()
+            if kept.changed_at is None or kept.changed_at < (run.started_at or run.asked_at)
+        }
         return page(
             "eval_run",
             visitor=visitor,
@@ -290,7 +297,8 @@ def add(
             before=await tests.scores.last(one.id, run.seq),
             ratings=await tests.scores.ratings(run.id, visitor.person),
             agreement=(await tests.scores.agreement(one.id)).get(run.judge),
-            there=set(await tests.there(one)),
+            there=set(there),
+            cases=same | await tests.scores.cases(run.id),
         )
 
     @app.post(f"{RUNS}/{{id}}")
