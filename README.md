@@ -32,13 +32,45 @@ safely, send the same `Idempotency-Key` header with it.
 
 | Request | What it does |
 |---|---|
-| `POST /runs` | Queue a message for the agent |
+| `GET /agents` | The agents, and whether each takes messages |
+| `POST /runs` | Queue a message for loop, or for the `agent` with this name |
 | `GET /runs/{id}` | Status and answer |
+| `GET /runs/{id}/stream` | [Follow a run](#following-an-answer), with the answer while it is written |
+| `GET /threads` | Conversations, the newest first, 50 at a time. `show` can be `failed` or `waiting`, and `agent` a name. For more, send `next` as `before` |
 | `GET /threads/{id}/runs` | Every run in a conversation |
+| `GET /waiting` | All that waits for a yes, with what exactly would happen |
 | `GET /runs/{id}/actions` | Tool calls that need, or needed, a person's yes, also those of an agent that loop asked |
 | `POST /runs/{id}/actions/{action_id}/decision` | `{"approve": true}`, or `false` with a `note` |
 | `POST /runs/{id}/stop` | Stop the run |
 | `GET /runs/{id}/events` | The run log: attempts, tool calls, decisions and model costs |
+
+A conversation stays with the agent that it began with. The agent's setup decides on the model, so a
+request cannot choose one.
+
+### Following an answer
+
+`POST /runs` with the header `Accept: text/event-stream` answers with server-sent events until the run
+is over. `GET /runs/{id}/stream` does the same for a run that is there already:
+
+```bash
+curl -N localhost:8000/runs -H "Authorization: Bearer <your LOOP_API_KEY>" \
+    -H "Content-Type: application/json" -H "Accept: text/event-stream" \
+    -d '{"message": "What time is it in Tokyo?"}'
+```
+
+| Event | What it holds |
+|---|---|
+| `status` | The run, at first and whenever its status changes |
+| `step` | A line of the run log, as in `GET /runs/{id}/events` |
+| `text` | The next piece of `text`. With `"new": true`, it replaces what came before, as when the model wrote something, used a tool and now writes its answer |
+| `waiting` | The `actions` that need a yes. The stream goes on once they are decided |
+| `done` | The run with its whole answer, which is the one that counts. It is the last event |
+
+- **After a lost connection**, ask for `GET /runs/{id}/stream` again, with the id of the last step as
+  `Last-Event-ID`. The steps go on from there, and the text begins anew.
+- The text comes about three times a second. An answer that loop passes on from another agent comes in
+  one piece, and so does the answer to a message that was sent in Slack.
+- Changing the settings ends open streams, as the API starts again.
 
 **Give each person a key of their own**, with
 `LOOP_API_KEYS=ann@example.com=<key>,ben@example.com=<key>`. They then see and decide only what is

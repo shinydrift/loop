@@ -31,6 +31,7 @@ from loop_server.custom import PREFIX
 from loop_server.db import insert_run
 from loop_server.evals import Case, evaluate
 from loop_server.guard import Access
+from loop_server.live import Writer
 from loop_server.models import make_model
 from loop_server.plan import PlanProblem, PlanSilent, PlanUsedUp, RelayAway, entries
 from loop_server.worker import Worker
@@ -62,7 +63,10 @@ with (here / "calls.jsonl").open("a") as log:
     log.write(json.dumps({{**call, "blocks": message["message"]["content"]}}) + "\\n")
 answers = plan["answers"]
 for event in answers.pop(0) if len(answers) > 1 else answers[0]:
-    print(json.dumps(event))
+    if event == "wait":
+        time.sleep(0.5)
+        continue
+    print(json.dumps(event), flush=True)
 (here / "plan.json").write_text(json.dumps(plan))
 """
 
@@ -153,7 +157,9 @@ def plan_settings(database_url, relay):
     )
 
 
-async def ask(queue, settings, message="What time is it?", person=OWNER, access=Access.ALLOW):
+async def ask(
+    queue, settings, message="What time is it?", person=OWNER, access=Access.ALLOW, is_live=False
+):
     agent = build_agent(
         make_model(settings),
         AsyncPostgresSaver(queue.pool),
@@ -161,7 +167,7 @@ async def ask(queue, settings, message="What time is it?", person=OWNER, access=
         [current_time],
         {"current_time": access},
     )
-    run = await queue.enqueue(message, requested_by=person)
+    run = await queue.enqueue("What time is it?", requested_by=person, is_live=is_live)
     async with serving(Worker(queue, agent, settings)):
         if access is Access.ASK:
             async with asyncio.timeout(10):
@@ -187,6 +193,76 @@ async def test_loop_runs_the_tools_and_claude_code_only_answers(queue, claude, p
     assert said[1]["calls"][0]["tool"] == "current_time" and said[2]["call"] == "toolu_1"
     # What was sent before stays the same, for the cache.
     assert second["blocks"][0] == first["blocks"][0]
+
+
+def piece(words, kind="text"):
+    delta = {"type": f"{kind}_delta", kind: words}
+    return {"type": "stream_event", "event": {"type": "content_block_delta", "delta": delta}}
+
+
+def in_pieces(*pieces, then):
+    """As with --include-partial-messages: the pieces come before the whole message."""
+    return [then[0], *pieces, *then[1:]]
+
+
+async def test_an_answer_comes_in_pieces(queue, claude, plan_settings, monkeypatch):
+    saved = []
+    save = Writer._save
+
+    async def keep(self):
+        saved.append(self.text)
+        await save(self)
+
+    monkeypatch.setattr(Writer, "_save", keep)
+    monkeypatch.setattr("loop_server.live.SECONDS", 0.01)
+    asks = answer(text("I will look."), tool("current_time", timezone="UTC"))
+    claude.plan(
+        in_pieces(piece("Hm", "thinking"), piece("I will "), piece("look."), then=asks),
+        [*in_pieces(piece("It is "), then=answer(text("It is noon.")))[:2], "wait"]
+        + answer(text("It is noon."))[1:],
+    )
+    run = await ask(queue, plan_settings, is_live=True)
+    assert (run.status, run.output) == ("succeeded", "It is noon.")
+    assert "--include-partial-messages" in claude.calls[0]["args"]
+    # The first was over before anyone looked, but the second took a while.
+    assert "It is " in saved and saved[-1] == "It is noon."
+    assert not any("Hm" in one for one in saved)
+    kinds = [event.kind for event in await queue.list_events(run.id)]
+    assert kinds.count("tool_finished") == 1 and kinds.count("model_call") == 2
+    assert str((await queue.spent(run.id))[0]) == "0.01124"
+
+
+async def test_pieces_are_not_an_answer(claude, plan_settings):
+    model = make_model(plan_settings)
+    until = time.time() + 3600
+    limit = {"status": "rejected", "resetsAt": until}
+    claude.plan(
+        in_pieces(piece("no"), then=failure("Overloaded", api_error_status=529)),
+        in_pieces(piece("no"), then=failure("Used up", limit=limit, api_error_status=429)),
+        in_pieces(piece("no"), then=answer(text("no"), start={"tools": ["Bash"]})),
+    )
+    with pytest.raises(ModelAPIError, match="Overloaded"):
+        [_ async for _ in model.astream("hi")]
+    with pytest.raises(PlanUsedUp):
+        [_ async for _ in model.astream("hi")]
+    said = []
+    with pytest.raises(PlanProblem, match="must not have"):
+        async for one in model.astream("hi"):
+            said.append(one.text)
+    assert not said
+
+
+async def test_a_relay_from_before_sends_the_answer_at_once(plan_settings):
+    async def reply(request):
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        return web.json_response({"content": [text("noon")], "usage": usage})
+
+    app = web.Application()
+    app.router.add_post("/", reply)
+    async with TestServer(app) as server:
+        there = plan_settings.model_copy(update={"claude_relay_url": str(server.make_url("/"))})
+        said = [one.text async for one in make_model(there).astream("hi")]
+    assert "".join(said) == "noon"
 
 
 async def test_a_tool_that_needs_a_yes_still_waits_for_it(queue, claude, plan_settings):

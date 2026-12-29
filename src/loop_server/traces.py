@@ -115,6 +115,9 @@ class Turn:
     person: str | None
     began: str
     outcome: str
+    # The same for programs, as it is in the queue.
+    status: str
+    waits: bool
     at: datetime
     asked: str
     answer: str
@@ -329,6 +332,8 @@ def _turn(row: dict[str, Any], seconds: float, cost: float) -> Turn:
         person=row["requested_by"],
         began=row["began"],
         outcome=_outcome(row),
+        status=row["status"],
+        waits=row["waits"],
         at=row["created_at"],
         asked=asked,
         answer=answer,

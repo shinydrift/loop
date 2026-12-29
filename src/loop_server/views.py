@@ -18,7 +18,7 @@ from loop_server.memory import Note
 from loop_server.office import OFF, Colleague, House, SkillRow
 from loop_server.office import Link as Connected
 from loop_server.personal import Account
-from loop_server.personal import Asked as Question
+from loop_server.questions import Asked as Question
 from loop_server.schedules import Schedule
 from loop_server.scores import EvalResult, EvalRun
 from loop_server.scores import Standing as Score

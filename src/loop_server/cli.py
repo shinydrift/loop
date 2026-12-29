@@ -331,7 +331,9 @@ def main() -> None:
     if args.command == "migrate":
         asyncio.run(migrate(Settings().database_url))
     elif args.command == "api":
-        uvicorn.run(create_app(ApiSettings()), host=args.host, port=args.port)
+        # Someone who follows a run would otherwise hold up a restart until the run is over.
+        app = create_app(ApiSettings())
+        uvicorn.run(app, host=args.host, port=args.port, timeout_graceful_shutdown=5)
     elif args.command == "ui":
         uvicorn.run(create_ui(UiSettings()), host=args.host, port=args.port)
     elif args.command == "slack":

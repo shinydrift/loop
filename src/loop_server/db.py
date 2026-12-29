@@ -67,6 +67,8 @@ class Run:
     notes: str | None
     outside_text: bool
     asked_by: UUID | None
+    # Whether its answer can be followed while it is written. See live.py.
+    is_live: bool
 
 
 @dataclass(frozen=True)
@@ -189,6 +191,7 @@ async def insert_run(
     requested_by: str | None = None,
     schedule_id: UUID | None = None,
     agent: str = "assistant",
+    is_live: bool = False,
 ) -> Run | None:
     """Add a run inside the caller's transaction. None means the key was already used."""
     # Updating the thread row locks it, so seq order is commit order in a thread.
@@ -200,12 +203,15 @@ async def insert_run(
     await cur.execute(
         f"""
         insert into runs (id, thread_id, message, idempotency_key, requested_by, schedule_id,
-                          agent)
-        values (%s, %s, %s, %s, %s, %s, %s)
+                          agent, is_live)
+        values (%s, %s, %s, %s, %s, %s, %s, %s)
         on conflict (idempotency_key) do nothing
         returning {RUN}
         """,
-        (uuid4(), thread_id, clean(message), idempotency_key, requested_by, schedule_id, agent),
+        (
+            *(uuid4(), thread_id, clean(message), idempotency_key, requested_by, schedule_id),
+            *(agent, is_live),
+        ),
     )
     return await cur.fetchone()
 
@@ -268,6 +274,7 @@ class RunQueue:
         requested_by: str | None = None,
         agent: str = "assistant",
         others_wrote: bool = False,
+        is_live: bool = False,
     ) -> Run:
         """Add a run. Repeating an idempotency key returns the first run.
 
@@ -276,7 +283,9 @@ class RunQueue:
         new_thread = thread_id or uuid4()
         async with self.pool.connection() as conn, conn.transaction():
             run = await insert_run(
-                conn, new_thread, message, idempotency_key, requested_by, agent=agent
+                *(conn, new_thread, message, idempotency_key, requested_by),
+                agent=agent,
+                is_live=is_live,
             )
             if run and others_wrote:
                 await note_outside_text(conn, run.id)

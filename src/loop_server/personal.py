@@ -13,7 +13,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx2
-from psycopg.rows import class_row, dict_row
+from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.connections import Connection, Connections, Unreachable
@@ -21,10 +21,9 @@ from loop_server.custom import CustomAgent, CustomAgents, Refused
 from loop_server.db import NotPending, RunQueue
 from loop_server.memory import BadNote, Memory, Note
 from loop_server.oauth import Failed
-from loop_server.questions import about_what, details_of, question_for
+from loop_server.questions import Asked, waiting
 from loop_server.schedules import SCHEDULE, Schedule
 from loop_server.signin import GITHUB, GMAIL, Code, SignInFailed, SignIns
-from loop_server.traces import ITSELF, NAME
 
 log = logging.getLogger(__name__)
 
@@ -44,20 +43,6 @@ class Account:
     connected_at: datetime | None = None
     # Why it cannot be connected on this server.
     problem: str = ""
-
-
-@dataclass(frozen=True)
-class Asked:
-    """Something that an agent may do only once this person says yes."""
-
-    id: UUID
-    run_id: UUID
-    agent: str
-    question: str
-    text: str
-    at: datetime
-    thread_id: UUID
-    turn: UUID
 
 
 @dataclass
@@ -267,49 +252,7 @@ class Personal:
     # What waits for them
 
     async def asked(self, person: str) -> list[Asked]:
-        """The same questions, with the same details, as in Slack."""
-        async with self.pool.connection() as conn:
-            cur = conn.cursor(row_factory=dict_row)
-            await cur.execute(
-                f"""
-                select w.id, w.run_id, w.tool, w.args, w.preview, w.created_at, r.requested_by,
-                       r.agent, {NAME.format("r")} as shown_agent, a.name, e.sender, e.subject,
-                       p.repository, p.number, p.title, e.id is not null as is_email,
-                       coalesce(asker.thread_id, r.thread_id) as thread_id,
-                       coalesce(asker.id, r.id) as turn
-                from actions w join runs r on r.id = w.run_id
-                               left join runs asker on asker.id = r.asked_by
-                               left join custom_agent_versions v on r.agent = 'custom:' || v.id
-                               left join custom_agents a on a.id = v.agent_id
-                               left join emails e on e.run_id = r.id
-                               left join pull_requests p on p.run_id = r.id
-                where w.status = 'pending' and r.requested_by = %s and r.finished_at is null
-                  and not r.stop_requested
-                order by w.created_at
-                """,
-                (person,),
-            )
-            rows = await cur.fetchall()
-        found = []
-        for row in rows:
-            # As in a direct message, since only they see it.
-            text = await details_of(self.pool, {**row, "channel": "D"})
-            if row["is_email"] or row["repository"]:
-                text = f"{about_what(row)}\n\n{text}"
-            question = question_for(row["tool"]).replace("`", "")
-            found.append(
-                Asked(
-                    id=row["id"],
-                    run_id=row["run_id"],
-                    agent=row["shown_agent"] or ITSELF,
-                    question=question[0].upper() + question[1:],
-                    text=text,
-                    at=row["created_at"],
-                    thread_id=row["thread_id"],
-                    turn=row["turn"],
-                )
-            )
-        return found
+        return await waiting(self.pool, person)
 
     async def answer(self, person: str, run_id: UUID, id: UUID, approve: bool) -> None:
         run = await self.queue.get(run_id)

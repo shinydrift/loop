@@ -514,6 +514,17 @@ class CustomAgents:
             return None
         return agent.name if agent.paused else None
 
+    async def names(self, keys: Sequence[str]) -> dict[str, str]:
+        """What the agents of runs are called now, also those that were removed since."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select 'custom:' || v.id as key, a.name from custom_agent_versions v "
+                "join custom_agents a on a.id = v.agent_id where 'custom:' || v.id = any(%s)",
+                (list(set(keys)),),
+            )
+            named = {row["key"]: row["name"] for row in await cur.fetchall()}
+        return {**named, "assistant": "loop"}
+
     async def _asked_by(self, by: By) -> tuple[str, str | None]:
         if isinstance(by, Person):
             return by.email, by.channel

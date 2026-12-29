@@ -27,7 +27,7 @@ async def queue(database_url):
     async with open_pool(database_url) as pool:
         async with pool.connection() as conn:
             await conn.execute(
-                "truncate runs, threads, actions, suggestions, findings, "
+                "truncate runs, live_answers, threads, actions, suggestions, findings, "
                 "eval_runs, eval_results, goals, goal_checks, "
                 "run_events, schedules, notes, emails, mailboxes, "
                 "slack_conversations, slack_channels, pull_requests, repositories, roles, "

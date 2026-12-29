@@ -9,7 +9,7 @@ keeps everyone but LOOP_CLAUDE_PERSON away from it.
 """
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,13 +23,14 @@ from langchain_core.exceptions import (
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
+    AIMessageChunk,
     AnyMessage,
     BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import SecretStr
 
@@ -37,6 +38,8 @@ from pydantic import SecretStr
 SECONDS = 300
 # What the relay answers when it gave up on Claude Code.
 TOO_LONG = 504
+# How it answers in pieces.
+LINES = "application/x-ndjson"
 SOONEST = timedelta(minutes=5)
 
 FORM = """
@@ -94,23 +97,60 @@ class ClaudePlan(BaseChatModel):
     async def _agenerate(
         self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any
     ) -> ChatResult:
-        system = "\n\n".join(m.text for m in messages if isinstance(m, SystemMessage))
-        question = {
-            "model": self.model,
-            "system": system + FORM,
-            "tools": kwargs.get("tools", []),
-            "blocks": list(entries(messages)),
-            "max_tokens": self.max_tokens,
-        }
+        question = self._question(messages, kwargs)
         return ChatResult(
             generations=[ChatGeneration(message=_message(await self._call("POST", question)))]
         )
+
+    async def _astream(
+        self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        """The text in pieces, and then the rest of the answer."""
+        question = {**self._question(messages, kwargs), "stream": True}
+        said = ""
+        async for piece in self._send("POST", question):
+            if isinstance(piece, str):
+                said += piece
+                yield ChatGenerationChunk(message=AIMessageChunk(piece))
+                continue
+            whole = _message(piece)
+            # All of the text, from a relay that sends no pieces.
+            left = whole.text.removeprefix(said) if whole.text.startswith(said) else ""
+            calls = [
+                {"name": c["name"], "args": json.dumps(c["args"]), "id": c["id"], "index": i}
+                for i, c in enumerate(whole.tool_calls)
+            ]
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    left,
+                    tool_call_chunks=calls,
+                    response_metadata=whole.response_metadata,
+                    usage_metadata=whole.usage_metadata,
+                )
+            )
+
+    def _question(self, messages: list[BaseMessage], options: dict[str, Any]) -> dict[str, Any]:
+        system = "\n\n".join(m.text for m in messages if isinstance(m, SystemMessage))
+        return {
+            "model": self.model,
+            "system": system + FORM,
+            "tools": options.get("tools", []),
+            "blocks": list(entries(messages)),
+            "max_tokens": self.max_tokens,
+        }
 
     async def check(self) -> None:
         """Raises PlanProblem if the relay cannot serve, and RelayAway if it is not there."""
         await self._call("GET")
 
     async def _call(self, method: str, question: dict[str, Any] | None = None) -> dict[str, Any]:
+        [body] = [body async for body in self._send(method, question)]
+        return body
+
+    async def _send(
+        self, method: str, question: dict[str, Any] | None = None
+    ) -> AsyncIterator[str | dict[str, Any]]:
+        """Pieces of the text, if the relay sends some, and at the end the whole answer."""
         headers = {"Authorization": f"Bearer {self.key.get_secret_value()}"}
         try:
             # Without the proxy from the environment, as the relay is next to the worker.
@@ -118,7 +158,21 @@ class ClaudePlan(BaseChatModel):
                 aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=SECONDS)) as session,
                 session.request(method, self.url, json=question, headers=headers) as response,
             ):
-                status, body = response.status, await response.json()
+                status, body = response.status, None
+                if response.content_type == LINES:
+                    # A line has at most a few words, but the last one has the whole answer.
+                    left = b""
+                    async for data in response.content.iter_any():
+                        *lines, left = (left + data).split(b"\n")
+                        for line in map(json.loads, lines):
+                            if "text" in line:
+                                yield line["text"]
+                            else:
+                                status, body = line["status"], line["body"]
+                    if body is None:
+                        raise ModelAPIError("The Claude relay stopped in the middle of an answer.")
+                else:
+                    body = await response.json()
         except TimeoutError as error:
             raise PlanSilent("The Claude relay took too long to answer.") from error
         except (aiohttp.ClientError, ValueError) as error:
@@ -127,7 +181,8 @@ class ClaudePlan(BaseChatModel):
                 "docker compose --profile claude up -d relay starts it."
             ) from error
         if status == 200:
-            return body
+            yield body
+            return
         text = body.get("error") or f"The Claude relay answered with status {status}."
         if status == TOO_LONG:
             raise PlanSilent(text)

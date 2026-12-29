@@ -1,29 +1,49 @@
-"""The HTTP API: queue a run, follow it, decide on its actions and stop it."""
+"""The HTTP API: send an agent a message, follow what it does, decide on its actions and stop it.
+
+Nobody chooses a model here. That is part of how an agent is set up.
+"""
 
 import logging
 import secrets
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from psycopg.errors import QueryCanceled
 from pydantic import BaseModel, ConfigDict, Field
 
+from loop_server.asking import can_be_asked
 from loop_server.config import ApiSettings
 from loop_server.connect import WithoutQuery, connection_router, gmail_router
 from loop_server.connections import make_connections
+from loop_server.custom import CustomAgents
 from loop_server.db import IdempotencyConflict, NotPending, Run, RunQueue, open_pool
+from loop_server.live import Follower
+from loop_server.questions import waiting
 from loop_server.signin import make_sign_ins
+from loop_server.traces import ITSELF, Traces
+from loop_server.visits import Visitor
+
+EVENTS = "text/event-stream"
 
 
 class NewRun(BaseModel):
+    # So that nobody thinks that something was heeded that does not exist, such as a model.
+    model_config = ConfigDict(extra="forbid")
+
     # Postgres text cannot hold a zero character.
     message: str = Field(min_length=1, max_length=100_000, pattern=r"^[^\x00]+$")
     # Leave out to start a new thread.
     thread_id: UUID | None = None
+    # The name of an agent, for a new thread. Leave out for loop itself.
+    agent: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[^\x00]+$")
 
 
 class RunView(BaseModel):
@@ -31,6 +51,8 @@ class RunView(BaseModel):
 
     id: UUID
     thread_id: UUID
+    # Its name, or "loop".
+    agent: str
     status: str
     message: str
     output: str | None
@@ -56,6 +78,57 @@ class ActionView(BaseModel):
     decided_at: datetime | None
 
 
+class AgentView(BaseModel):
+    name: str
+    owner: str | None
+    tools: list[str]
+    skills: list[str]
+    # What starts it by itself, if anything does.
+    starts_by: str | None
+    paused: bool
+    # Whether it can be sent a message now.
+    takes_messages: bool
+
+
+class ThreadView(BaseModel):
+    """A conversation, as its newest run shows it."""
+
+    thread_id: UUID
+    run_id: UUID
+    title: str
+    agent: str
+    person: str | None
+    began: str
+    status: str
+    # Whether it waits for a person's yes. A run can also wait for an agent that it asked.
+    needs_answer: bool
+    created_at: datetime
+    message: str
+    output: str
+    cost_usd: float
+
+
+class ThreadPage(BaseModel):
+    threads: list[ThreadView]
+    # Send it as "before" to get the ones after these. None if there are no more.
+    next: int | None
+
+
+class QuestionView(BaseModel):
+    """An action that waits for a yes. Decide with its run_id and id."""
+
+    id: UUID
+    run_id: UUID
+    # Of the conversation that it came up in, and the run there. That run may have asked another.
+    thread_id: UUID
+    asked_in: UUID
+    agent: str
+    person: str | None
+    question: str
+    text: str
+    created_at: datetime
+
+
 class Decision(BaseModel):
     approve: bool
     # Passed on to the agent when the answer is no.
@@ -75,6 +148,7 @@ def create_app(settings: ApiSettings) -> FastAPI:
     logging.getLogger("uvicorn.access").addFilter(WithoutQuery())
     pool = open_pool(settings.database_url)
     queue = RunQueue(pool)
+    agents, traces = CustomAgents(pool), Traces(pool)
     bearer = HTTPBearer(auto_error=False)
 
     @asynccontextmanager
@@ -105,6 +179,41 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     Allowed = Annotated[Run, Depends(allowed)]
 
+    async def shown(runs: Sequence[Run]) -> list[RunView]:
+        names = await agents.names([run.agent for run in runs])
+        return [_run_view(run, names) for run in runs]
+
+    async def show(run: Run) -> RunView:
+        return (await shown([run]))[0]
+
+    async def chosen(name: str, person: str | None) -> str:
+        """The key of the agent with this name, if this person can send it a message."""
+        if name == ITSELF:
+            return "assistant"
+        agent = await agents.named(name)
+        if agent is None or not agent.is_shown_to(person):
+            raise HTTPException(404, "No such agent")
+        if agent.paused:
+            raise HTTPException(409, "This agent is paused")
+        if not can_be_asked(agent):
+            raise HTTPException(409, f"This agent only starts by itself, with {agent.starts_by()}")
+        return agent.key
+
+    async def follow(run: Run, last_step: int = 0) -> StreamingResponse:
+        names = await agents.names([run.agent])
+        follower = Follower(
+            queue,
+            lambda run: _run_view(run, names),
+            EventView.model_validate,
+            ActionView.model_validate,
+        )
+        return StreamingResponse(
+            follower.follow(run.id, last_step),
+            media_type=EVENTS,
+            # The second keeps nginx from collecting the answer before it passes it on.
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
     app = FastAPI(title="loop", lifespan=lifespan)
 
     sign_ins = make_sign_ins(pool, settings)
@@ -119,12 +228,97 @@ def create_app(settings: ApiSettings) -> FastAPI:
             await conn.execute("select 1")
         return {"status": "ok"}
 
-    @app.post("/runs", status_code=202)
+    @app.get("/agents")
+    async def list_agents(person: Caller) -> list[AgentView]:
+        """Those that a message can be for, and those that work by themselves."""
+        itself = AgentView(
+            name=ITSELF,
+            owner=None,
+            tools=[],
+            skills=[],
+            starts_by=None,
+            paused=False,
+            takes_messages=True,
+        )
+        return [
+            itself,
+            *(
+                AgentView(
+                    name=one.name,
+                    owner=one.owner,
+                    tools=one.tools,
+                    skills=one.skills,
+                    starts_by=one.starts_by(),
+                    paused=one.paused,
+                    takes_messages=can_be_asked(one),
+                )
+                for one in await agents.all()
+                if one.is_shown_to(person)
+            ),
+        ]
+
+    @app.get("/waiting")
+    async def list_waiting(person: Caller) -> list[QuestionView]:
+        """All that waits for a yes, the oldest first."""
+        return [
+            QuestionView(
+                id=one.id,
+                run_id=one.run_id,
+                thread_id=one.thread_id,
+                asked_in=one.turn,
+                agent=one.agent,
+                person=one.person,
+                question=one.question,
+                text=one.text,
+                created_at=one.at,
+            )
+            for one in await waiting(pool, person)
+        ]
+
+    @app.get("/threads")
+    async def list_threads(
+        person: Caller,
+        show: Literal["all", "failed", "waiting"] = "all",
+        agent: str | None = None,
+        before: Annotated[int | None, Query(ge=0, lt=2**63)] = None,
+    ) -> ThreadPage:
+        """Conversations, the newest first, wherever they were begun."""
+        if agent and "\0" in agent:
+            raise HTTPException(404, "No such agent")
+        # The key that sees everything counts like an admin, but is nobody.
+        visitor = Visitor(person or "", ZoneInfo("UTC"), is_admin=person is None)
+        try:
+            turns, more = await traces.newest(visitor, show, agent, before)
+        except QueryCanceled:
+            raise HTTPException(503, "This took too long. Try another filter.") from None
+        found = [
+            ThreadView(
+                thread_id=one.thread_id,
+                run_id=one.id,
+                title=one.title,
+                agent=one.agent,
+                person=one.person,
+                began=one.began,
+                status=one.status,
+                needs_answer=one.waits,
+                created_at=one.at,
+                message=one.asked,
+                output=one.answer,
+                cost_usd=one.cost,
+            )
+            for one in turns
+        ]
+        return ThreadPage(threads=found, next=more)
+
+    @app.post("/runs", status_code=202, response_model=RunView)
     async def create_run(
         body: NewRun,
         person: Caller,
         idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
-    ) -> RunView:
+        accept: Annotated[str, Header()] = "",
+    ) -> Any:
+        """Queue a message. With "Accept: text/event-stream", the answer is what
+        /runs/{run_id}/stream sends."""
         agent = None
         if body.thread_id:
             if person and not any(
@@ -133,23 +327,43 @@ def create_app(settings: ApiSettings) -> FastAPI:
                 raise HTTPException(404, "No such thread")
             # Not the general one, as the conversation could hold text that it must not act on.
             agent = await queue.agent_of(body.thread_id)
+            if agent:
+                name = (await agents.names([agent])).get(agent, agent)
+                if body.agent and body.agent != name:
+                    raise HTTPException(409, f"This thread belongs to the agent {name}")
+                if paused := await agents.paused_name(agent):
+                    raise HTTPException(409, f"The agent {paused} is paused")
+        if agent is None and body.agent:
+            agent = await chosen(body.agent, person)
         if person and idempotency_key:
             idempotency_key = f"{person}:{idempotency_key}"
         try:
             run = await queue.enqueue(
-                body.message, body.thread_id, idempotency_key, person, agent or "assistant"
+                *(body.message, body.thread_id, idempotency_key, person, agent or "assistant"),
+                is_live=True,
             )
         except IdempotencyConflict:
             raise HTTPException(409, "Idempotency key was used for a different request") from None
-        return RunView.model_validate(run)
+        if EVENTS in accept:
+            return await follow(run)
+        return await show(run)
 
     @app.get("/runs/{run_id}")
     async def read_run(run: Allowed) -> RunView:
-        return RunView.model_validate(run)
+        return await show(run)
+
+    @app.get("/runs/{run_id}/stream", response_class=StreamingResponse)
+    async def stream_run(
+        run: Allowed,
+        last_event_id: Annotated[int, Header(ge=0, lt=2**63)] = 0,
+    ) -> Response:
+        """What happens in the run, as server-sent events, with the answer while it is written.
+        See Follower in live.py."""
+        return await follow(run, last_event_id)
 
     @app.post("/runs/{run_id}/stop")
     async def stop_run(run: Allowed) -> RunView:
-        return RunView.model_validate(await queue.stop(run.id))
+        return await show(await queue.stop(run.id))
 
     @app.get("/runs/{run_id}/actions")
     async def list_actions(run: Allowed) -> list[ActionView]:
@@ -176,10 +390,16 @@ def create_app(settings: ApiSettings) -> FastAPI:
 
     @app.get("/threads/{thread_id}/runs")
     async def list_runs(thread_id: UUID, person: Caller) -> list[RunView]:
-        return [
-            RunView.model_validate(run)
-            for run in await queue.list_thread(thread_id)
-            if run.purpose is None and (person is None or run.requested_by == person)
-        ]
+        return await shown(
+            [
+                run
+                for run in await queue.list_thread(thread_id)
+                if run.purpose is None and (person is None or run.requested_by == person)
+            ]
+        )
 
     return app
+
+
+def _run_view(run: Run, names: Mapping[str, str]) -> RunView:
+    return RunView.model_validate({**vars(run), "agent": names.get(run.agent, run.agent)})
