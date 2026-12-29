@@ -22,6 +22,7 @@ from psycopg.rows import dict_row
 
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue, clean, insert_run, note_outside_text
+from loop_server.formats import for_email
 from loop_server.guard import Access, current_run_id
 from loop_server.memory import learn_from
 
@@ -284,10 +285,12 @@ class EmailWatcher:
             likeness = None
             if sent is not None:
                 sent = own_words(sent, email["sender"], texts_in(email["message"]))
-                likeness = match(email["draft"], sent)
+                # As it looked in the mailbox, or its Markdown would count as edited away.
+                draft, _ = for_email(email["draft"])
+                likeness = match(draft, sent)
                 if sent and likeness < 1:
                     key = f"learn:{email['id']}"
-                    await learn_from(conn, self.person, email["draft"], sent, key)
+                    await learn_from(conn, self.person, draft, sent, key)
             await conn.execute(
                 "update emails set checked_at = now(), sent_match = %s where id = %s",
                 (likeness, email["id"]),
@@ -384,7 +387,9 @@ def email_tools(queue: RunQueue) -> list[BaseTool]:
         """Save the reply to this email as a draft for the owner to review. Sends nothing.
 
         Args:
-            body: The body of the reply, in plain text. The address and subject are added.
+            body: The body of the reply. Write it as people write emails. Markdown for a list, a
+                link or bold is shown as such, so use it only where it helps. The address and
+                subject are added.
         """
         if not body.strip():
             return "Not saved: the draft is empty."

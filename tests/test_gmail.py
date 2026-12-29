@@ -124,7 +124,10 @@ class FakeGmail:
             raw = base64.urlsafe_b64decode(message["raw"])
             parsed = message_from_bytes(raw, policy=policy.default)
             headers = {k.replace("-", "_"): v for k, v in parsed.items()}
-            self.add(parsed.get_content(), message["threadId"], ["DRAFT"], **headers)
+            self.formatted = parsed.get_body(["html"])
+            self.add(
+                parsed.get_body(["plain"]).get_content(), message["threadId"], ["DRAFT"], **headers
+            )
             return web.json_response({"id": "d1"})
         raise AssertionError(f"unexpected call: {request.method} {path}")
 
@@ -203,6 +206,15 @@ async def test_repeating_a_save_leaves_one_draft(fake, gmail):
     await gmail.save_draft("t1", email, "Hello\n\nMe")
     await gmail.save_draft("t1", email, "Hello\n\nMe")
     assert len(fake.drafts) == 1
+
+
+async def test_a_draft_with_a_list_looks_like_one(fake, gmail):
+    email = fake.add("Hi")
+    await gmail.save_draft("t1", email, "**Two** sizes:\n\n- small\n- large")
+    await gmail.save_draft("t1", email, "**Two** sizes:\n\n- small\n- large")
+    [draft] = fake.drafts
+    assert "**" not in gmail_module.body_text(draft["payload"])
+    assert "<li>small</li>" in fake.formatted.get_content()
 
 
 @pytest.mark.parametrize("label", ["DRAFT", "SENT"])

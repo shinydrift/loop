@@ -2,7 +2,8 @@ import * as React from "react"
 import { PlayIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react"
 
 import { Choose, Field, Form } from "@/components/form"
-import { PageHead, Problem, Said } from "@/components/parts"
+import { Markdown } from "@/components/markdown"
+import { PageHead, Problem } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -445,7 +446,7 @@ export function EvalPage({ data }: { data: Eval }) {
               <CardDescription>Only for you to read. The test does not use it.</CardDescription>
             </CardHeader>
             <CardContent>
-              <Said className="max-h-80 overflow-auto border-l-2 pl-4">{test.got}</Said>
+              <Markdown className="max-h-80 overflow-auto border-l-2 pl-4" text={test.got} />
             </CardContent>
           </Card>
         )}

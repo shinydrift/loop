@@ -18,6 +18,7 @@ from loop_server.custom import CustomAgent
 from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
 from loop_server.eval_pages import Tested
 from loop_server.evals import NOW, Case
+from loop_server.formats import from_slack
 from loop_server.goals import READ, Standing
 from loop_server.health import Health
 from loop_server.keys import DAYS, Key
@@ -185,8 +186,11 @@ def _conversation(
         "turns": [
             {
                 **_turn(visitor, one),
-                "asked": one.asked,
+                "asked": from_slack(one.asked) if one.asked_in == "slack" else one.asked,
                 "answer": one.answer,
+                "asked_is_text": one.asked_in == "text",
+                "answer_is_text": one.answer_in == "text",
+                "has_links": one.has_links,
                 "bad": marked.get(one.id, ""),
                 "can_test": one.agent in testable,
             }

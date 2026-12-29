@@ -49,7 +49,9 @@ AGENT = """left join custom_agent_versions {1} on {0}.agent = 'custom:' || {1}.i
 
 _TURN = f"""
     select r.id, r.seq, r.thread_id, r.purpose, r.status, r.message, r.output, r.error,
-           r.requested_by, r.created_at, r.finished_at, {NAME.format("r")} as agent,
+           r.requested_by, r.created_at, r.finished_at, r.outside_text,
+           coalesce(r.idempotency_key like 'slack:%%', false) as is_slack,
+           {NAME.format("r")} as agent,
            e.id as email, e.sender, e.subject, e.draft, e.skip_reason, p.repository,
            p.number, p.title as pull_title,
            (r.purpose is not null or r.agent = any(%(upkeep)s)) as is_background,
@@ -121,6 +123,12 @@ class Turn:
     at: datetime
     asked: str
     answer: str
+    # What they are written in: text, markdown or slack.
+    asked_in: str
+    answer_in: str
+    # Whether links can be opened. An agent that read what others wrote can be made to put
+    # something private into an address, as only_safe_links in pulls.py explains.
+    has_links: bool
     seconds: float = 0
     cost: float = 0
 
@@ -337,6 +345,9 @@ def _turn(row: dict[str, Any], seconds: float, cost: float) -> Turn:
         at=row["created_at"],
         asked=asked,
         answer=answer,
+        asked_in="text" if row["email"] else "slack" if row["is_slack"] else "markdown",
+        answer_in="text" if row["status"] == "failed" else "markdown",
+        has_links=not (row["outside_text"] or row["email"] or row["repository"]),
         seconds=seconds,
         cost=cost,
     )
