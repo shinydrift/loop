@@ -13,9 +13,10 @@ from test_knowledge import known  # noqa: F401
 from test_worker import finish, serving
 
 from loop_server.agents import CustomBuilder, build_agents
+from loop_server.cases import Cases
 from loop_server.cli import _cases, add_goals
 from loop_server.custom import Refused
-from loop_server.evals import load, load_goals
+from loop_server.evals import Case, load, load_goals
 from loop_server.goals import MOST_GOALS, PURPOSE, Goals, _checked_text
 from loop_server.memory import GOAL_CHECKER
 from loop_server.retention import delete_old
@@ -282,7 +283,17 @@ async def test_the_goals_that_come_with_the_tests(queue, agents, goals, settings
         await add_goals(settings, ADMIN)
     assert [one.text for one in await goals.of(None)] == shipped["loop"]
     assert [one.text for one in await goals.of(inbox.id)] == shipped["email"]
-    assert await goals.of((await agents.named("sales")).id) == []
+    sales = await agents.named("sales")
+    cases = Cases(queue.pool, folder())
+    assert (await goals.of(sales.id), await cases.all(sales.id)) == ([], {})
+    # And a copy of the tests for email, which check these goals. What was changed in one stays.
+    of_email = {name: one for name, one in load(folder()).items() if one.agent == "email"}
+    assert {name: one.case for name, one in (await cases.all(inbox.id)).items()} == of_email
+    changed = Case(message=None, email=of_email["email/receipt"].email, expect={"never": ["x"]})
+    receipt = {"name": "email/receipt", "was": "email/receipt", "person": ADMIN}
+    await cases.save(inbox, body=changed.model_dump_json(), **receipt)
+    await add_goals(settings, ADMIN)
+    assert (await cases.all(inbox.id))["email/receipt"].case == changed
     assert "sales" not in capsys.readouterr().out
     # What the shipped tests leave to these goals is checked without the application too.
     args = Namespace(folder=None, names=["slack/"])

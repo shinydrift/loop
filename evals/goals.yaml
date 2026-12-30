@@ -1,5 +1,6 @@
 # What many of these cases ask for, once. Each is a goal on the Goals page, and the cases do not
-# repeat it. `loop-server goals` adds them to the agents that they fit.
+# repeat it. `loop-server goals` adds them to the agents that they fit, and gives those for
+# email and pull requests a copy of the cases.
 
 # For loop itself. Its cases in slack/ and seller/ check all of these.
 loop:

@@ -1363,7 +1363,8 @@ What to know:
 - An agent has up to 10 goals. A goal that only somebody's own email agent has is theirs alone.
 - **loop's own tests come with goals** in [`evals/goals.yaml`](evals/goals.yaml): for loop itself, for agents that
   answer email and for those that sum up pull requests. This adds them to the agents that this person may
-  change, and can be run again without making them twice:
+  change, and can be run again without making them twice. Agents for email and pull requests also get a copy
+  of loop's tests for these, to run and change as their own:
 
   ```bash
   docker compose run --rm worker loop-server goals you@example.com

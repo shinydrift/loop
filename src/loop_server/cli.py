@@ -205,7 +205,8 @@ async def change_roles(settings: Settings, email: str | None, role: Role | None)
 
 
 async def add_goals(settings: Settings, email: str) -> None:
-    """Gives the agents of this person the goals that come with loop's tests, by what starts them.
+    """Gives the agents of this person the goals that come with loop's tests, by what starts them,
+    and those for email and pull requests a copy of the tests too.
 
     They pay for the weekly reading, as if they had switched the goals on themselves."""
     person = as_person(email)
@@ -214,17 +215,30 @@ async def add_goals(settings: Settings, email: str) -> None:
         may = await goals.subjects(person) if person else []
         if not may:
             sys.exit(f"{email} may not change any agent. See: loop-server roles")
-        kinds = {one.id: evals.kind_of(one) for one in await goals.agents.all()} | {None: ITSELF}
+        agents = {one.id: one for one in await goals.agents.all()}
+        kinds = {id: evals.kind_of(one) for id, one in agents.items()} | {None: ITSELF}
+        shipped, cases = evals.load(scores.folder()), Cases(pool, scores.folder())
         for kind, texts in evals.load_goals(scores.folder()).items():
             names = [one.name for one in may if kinds[one.id] == kind]
             if not names:
                 continue
+            fitting = {
+                name: case
+                for name, case in shipped.items()
+                if case.agent == kind and not name.startswith("private/")
+            }
             try:
                 for text in texts:
                     await goals.add(person, text, names)
+                for agent in [agents[one.id] for one in may if one.id and one.name in names]:
+                    there = await cases.all(agent.id)
+                    for name in fitting.keys() - there.keys():
+                        body = fitting[name].model_dump_json(exclude_defaults=True)
+                        await cases.save(agent, name, body, person)
             except Refused as error:
                 sys.exit(str(error))
-            print(f"{', '.join(names)}: {len(texts)} goals")
+            tests = f", {len(fitting)} tests" if fitting else ""
+            print(f"{', '.join(names)}: {len(texts)} goals{tests}")
 
 
 async def _cases(
@@ -375,7 +389,7 @@ def main() -> None:
     roles = commands.add_parser("roles", help="show or change who may add agents")
     roles.add_argument("email", nargs="?", help="the address of their Slack account")
     roles.add_argument("role", nargs="?", choices=ROLES)
-    aims = commands.add_parser("goals", help="add the goals that come with loop's tests")
+    aims = commands.add_parser("goals", help="give agents the goals and tests that come with loop")
     aims.add_argument("email", help="who switches them on, for the agents that they may change")
     run = commands.add_parser("eval", help="score the agents on the cases in evals/")
     run.add_argument("names", nargs="*", help="only cases with one of these in their name")
