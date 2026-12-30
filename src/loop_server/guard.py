@@ -64,6 +64,15 @@ def connection_of(tool: str) -> str | None:
     return found[1] if found else None
 
 
+def source_of(tool: str) -> str | None:
+    """Where the text comes from that a tool returns, if it is from another system."""
+    if tool.startswith("loom_"):
+        return "loom"
+    if tool in ("search_documents", "read_document"):
+        return "documents"
+    return connection_of(tool)
+
+
 class NotPossible(Exception):
     """The call would fail, so nobody should be asked. The message is meant for the agent."""
 
@@ -104,7 +113,7 @@ class ToolGuard(AgentMiddleware):
             return _reply(call, "This tool is not allowed.", error=True)
         if access is Access.ASK:
             return await self._ask(run_id, request, handler, self.refusal, self.preview)
-        own = connection_of(call["name"])
+        own = source_of(call["name"])
         if access is Access.CAREFUL and await self.queue.has_outside_text(run_id, besides=own):
             return await self._ask(run_id, request, handler)
         return await self._run(run_id, request, handler)

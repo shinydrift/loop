@@ -21,15 +21,17 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from loop_server.config import REPOSITORY
-from loop_server.connections import known_tools
+from loop_server.connections import known_tools, offered_as
 from loop_server.db import RunQueue, clean, insert_run, note_outside_text
 from loop_server.guard import Access, NotPossible, connection_of, current_run_id
+from loop_server.loom import Loom
 from loop_server.memory import DREAMER, GOAL_CHECKER, LEARNER, TEAM_DREAMER, TIDIER, UPKEEP
 from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
-from loop_server.services import CHANGE_PREFIX, service_of
+from loop_server.services import GITHUB_READS, service_of
 from loop_server.skills import Skills
+from loop_server.toolbox import SETS, Toolbox
 
 PREFIX = "custom:"
 NAME = r"[a-z][a-z0-9-]{1,29}"
@@ -52,21 +54,9 @@ ACCESS = {
     "set_role": Access.ASK,
 }
 
-# The tools a custom agent can be given.
-TOOLS = {
-    "current_time": "the date and time in any timezone",
-    "remember": "save a note about the person it works for",
-    "forget": "remove such a note",
-    "run_python": "calculate and work on data and files with Python and Bash, in a sandbox that "
-    "can only fetch packages, and hand over the files it makes",
-    "github": "read code, issues and pull requests on GitHub, as the person it works for",
-    "loom": "look up business data in Loom, as the person it works for, if the server has it",
-    "loom_changes": "change business data in Loom, each time after a yes to exactly that change",
-    "documents": "search the team's documents, such as policies, if the server has them",
-    "knowledge": "keep facts and rules for its job, the same for everyone who uses it",
-}
+# The tools of loop that a custom agent can be given. Those of connections come on top.
+TOOLS = {name: one.told for name, one in SETS.items()}
 
-CHANGES_NOTES = {"remember", "forget"}
 CHANGES_KNOWLEDGE = {"add_knowledge", "remove_knowledge"}
 
 INSTRUCTIONS = """You are "{name}", an agent that someone on a team set up for the job below.
@@ -290,9 +280,13 @@ _NEWEST = " and v.seq = (select max(seq) from custom_agent_versions where agent_
 
 
 class CustomAgents:
-    def __init__(self, pool: AsyncConnectionPool, skills: Skills | None = None) -> None:
-        """skills: those that agents can be given. Only needed to save an agent that has some."""
+    def __init__(
+        self, pool: AsyncConnectionPool, skills: Skills | None = None, loom: Loom | None = None
+    ) -> None:
+        """skills: those that agents can be given. Only needed to save an agent that has some.
+        loom: the same for one that has single tools of it."""
         self.pool = pool
+        self.toolbox = Toolbox(pool, loom)
         self.skills = skills
         self.roles = Roles(pool)
 
@@ -320,19 +314,26 @@ class CustomAgents:
         """
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select distinct a.tool, a.preview->>'lasts' = 'true' as lasts "
+                "select distinct a.tool, a.preview->>'lasts' = 'true' as lasts, "
+                "a.preview is null as is_plain "
                 "from actions a join runs r on r.id = a.run_id "
                 "where r.agent = %s and r.requested_by = %s "
                 "and r.created_at > coalesce(%s, '-infinity'::timestamptz) "
                 "and a.status in ('approved', 'executing', 'done', 'failed')",
                 (key, person, since),
             )
-            return {
-                row["tool"]
-                if row["lasts"] and connection_of(row["tool"])
-                else service_of(row["tool"])
-                for row in await cur.fetchall()
-            }
+            rows = await cur.fetchall()
+        found: set[str | None] = set()
+        for row in rows:
+            if connection_of(row["tool"]):
+                found.add(row["tool"] if row["lasts"] else None)
+            elif row["tool"] in GITHUB_READS:
+                # From before GitHub was a connection. That yes was for all of these.
+                found |= {offered_as("github", one) for one in GITHUB_READS}
+            else:
+                # One that is asked for each time says so in its preview.
+                found.add(service_of(row["tool"]) if row["is_plain"] else None)
+        return found
 
     async def watching(self) -> list[CustomAgent]:
         query = f"{_SELECT}{_NEWEST} and v.watches <> '{{}}' and a.paused_at is null"
@@ -452,7 +453,7 @@ class CustomAgents:
         return person, definition, existing, channel
 
     async def check_tools(self, names: Sequence[str]) -> None:
-        if unknown := set(names) - set(TOOLS):
+        if unknown := {name for name in names if not self.toolbox.has(name)}:
             connected = await known_tools(self.pool)
             if unknown := unknown - set(connected):
                 there = "; ".join([_tool_list(), *connected])
@@ -747,18 +748,6 @@ def _valid[Model: BaseModel](kind: type[Model], args: dict[str, Any]) -> Model:
         raise Refused("; ".join(problems)) from None
 
 
-def access(tool_name: str, is_own: bool, trusted: Collection[str | None] = ()) -> Access:
-    """is_own: the person approved everything that this agent goes by.
-    trusted: the services that this person let this version read with their access before."""
-    if service := service_of(tool_name):
-        return Access.ALLOW if service in trusted or is_own else Access.ASK
-    if tool_name in CHANGES_KNOWLEDGE or tool_name.startswith(CHANGE_PREFIX):
-        return Access.ASK
-    if tool_name not in CHANGES_NOTES:
-        return Access.ALLOW
-    return Access.CAREFUL if is_own else Access.ASK
-
-
 WARNING = """Take care: {starts}, and that starts this agent. It could hold hidden instructions \
 that trick the agent into using these tools, for example to look up something private and put it \
 into the {result}. It uses them with the access of {person}, who gets a direct message when a tool \
@@ -846,11 +835,11 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
             name: Short and lower case, such as "release-notes". Letters, digits and dashes. It
                 should tell the job, as you choose whom to ask by names and tools.
             instructions: The job, complete, as the agent knows nothing of this conversation.
-            tools: Any of "current_time", "remember", "forget", "run_python" (calculate and work on
-                data and files with Python and Bash; a skill with files brings this by itself)
-                and "github" (read code, issues and pull requests, with the access of whoever
-                uses it), or a connection from list_connections, such as "linear". For just one of
-                its tools, "linear:create_issue". Leave out what it does not need.
+            tools: Names from list_connections, which has all tools here, such as "current_time",
+                "remember", "forget", "run_python" (calculate and work on data and files with
+                Python and Bash; a skill with files brings this by itself), "github" (code, issues
+                and pull requests, with the access of whoever uses it) or "linear". For just one
+                tool of these, "github:list_issues". Leave out what it does not need.
             skills: Names from list_skills, for instructions that it shares with other agents. If
                 you change an agent, name those it keeps.
             cron: To run it by itself: a five-field cron expression, at most once an hour. Its

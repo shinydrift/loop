@@ -73,7 +73,7 @@ def document_tools(pool: AsyncConnectionPool, documents: Documents) -> list[Base
     async def begin(run_id: UUID) -> str | None:
         """Whom the run works for. What it reads may have been written by anyone."""
         async with pool.connection() as conn:
-            await note_outside_text(conn, run_id)
+            await note_outside_text(conn, run_id, "documents")
             cur = await conn.execute("select requested_by from runs where id = %s", (run_id,))
             return (await cur.fetchone())["requested_by"]
 

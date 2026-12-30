@@ -1,51 +1,46 @@
-"""Tools of other services, used with the access of the person the agent works for.
-
-The tools run on the service's own MCP server. Their descriptions are kept here, in
-github_tools.json, instead of being asked for each time: so only the tools in that file can be
-used, and nobody can change what the agent is told about them.
-"""
+"""What the tools of other systems have in common: whose access they use, and what is remembered
+about a conversation that holds what they returned."""
 
 import json
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.resources import files
-from typing import Any
 from uuid import UUID
 
 import httpx2
 from fastmcp import Client
-from fastmcp.client.auth import BearerAuth
 from langchain_core._api import suppress_langchain_beta_warning
-from langchain_core.tools import BaseTool, StructuredTool, ToolException
-from langgraph.config import get_config
+from langchain_core.tools import ToolException
 from mcp.types import Tool
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.db import note_outside_text
-from loop_server.guard import RUN_KEY, Access
-from loop_server.signin import NotConnected, SignIns
 
 with suppress_langchain_beta_warning():
-    from langchain.mcp import as_langchain_tool
+    pass
 
-GITHUB_URL = "https://api.githubcopilot.com/mcp/readonly"
-CALL_SECONDS = 60
 # Before the names of the tools from loom.py, so that they cannot be taken for others.
 LOOM_PREFIX = "loom_"
 # And before those that change something. Their approval is for one change, never for reading.
 CHANGE_PREFIX = "change_"
 
-GITHUB_TOOLS = [
-    Tool.model_validate(tool)
-    for tool in json.loads((files("loop_server") / "github_tools.json").read_text())
-]
-# They only read, so they may run at once.
-ACCESS = {tool.name: Access.ALLOW for tool in GITHUB_TOOLS}
+# The tools of GitHub that come with loop, which only read. See add_github in db.py.
+GITHUB_READS = frozenset(
+    tool["name"] for tool in json.loads((files("loop_server") / "github_tools.json").read_text())
+)
+# Whose names are not written as in a connection.
+TITLES = {"github": "GitHub"}
+
+
+def title_of(connection: str) -> str:
+    """What people call a connection."""
+    return TITLES.get(connection, connection)
 
 
 def service_of(tool: str) -> str | None:
     """The service that a tool reads with the access of the person the agent works for."""
-    if tool in ACCESS:
+    # GitHub is a connection now. The record still has its tools under these names.
+    if tool in GITHUB_READS:
         return "GitHub"
     return "Loom" if tool.startswith(LOOM_PREFIX) else None
 
@@ -112,42 +107,3 @@ class NotListed(Exception):
         # The library wraps what went wrong while connecting. Its text can hold an address or a key.
         found = error.__cause__ if isinstance(error.__cause__, httpx2.HTTPError) else error
         super().__init__(type(found).__name__)
-
-
-def github_tools(
-    pool: AsyncConnectionPool, sign_ins: SignIns | None, server: Any = GITHUB_URL
-) -> list[BaseTool]:
-    return [_personal(tool, pool, sign_ins, server) for tool in GITHUB_TOOLS]
-
-
-def _personal(
-    remote: Tool, pool: AsyncConnectionPool, sign_ins: SignIns | None, server: Any
-) -> BaseTool:
-    async def call(**arguments: Any) -> Any:
-        if sign_ins is None or sign_ins.github is None:
-            raise ToolException("GitHub sign-in is not set up on this server.")
-        run_id = UUID(get_config()["metadata"][RUN_KEY])
-        person = await person_of(pool, run_id)
-        try:
-            token = await sign_ins.token(person)
-        except NotConnected as error:
-            raise ToolException(str(error)) from None
-        await make_private(pool, run_id, person)
-        client = Client(server, auth=BearerAuth(token), timeout=CALL_SECONDS)
-        try:
-            async with listed(client):
-                # Called directly, so that its errors, which never repeat a token, count as errors
-                # here.
-                tool = await as_langchain_tool(remote, client)
-                content, _ = await tool.coroutine(**arguments)
-        except NotListed as error:
-            raise ToolException(f"GitHub did not answer as expected ({error}).") from None
-        return content
-
-    return StructuredTool(
-        name=remote.name,
-        description=f"GitHub: {remote.description}",
-        args_schema=remote.input_schema,
-        coroutine=call,
-        handle_tool_error=True,
-    )

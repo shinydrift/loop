@@ -99,7 +99,7 @@ class Personal:
             GITHUB: missing or ("" if ins.github else "Not set up on this server yet"),
         }
         for one in await self.connections.all():
-            if one.sign_in != "none":
+            if one.sign_in not in ("none", GITHUB):
                 how = "key" if one.sign_in == "key" else "link"
                 found.append((one.service, one.name, one.url, how))
                 problems[one.service] = missing

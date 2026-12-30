@@ -178,7 +178,7 @@ change is made at once, without another look at it. An unknown field is refused.
 | `GET`, `PUT` and `DELETE /skills/{name}/files/{path}` | One of its files, as it is |
 | `GET /people`, `PUT /people/{email}` | Who has which `role` |
 | `GET /settings`, `PATCH /settings/loop`, `PUT /settings/model`, `PATCH` and `DELETE /settings/limits` | What loop does for everyone, its model and the spending limits |
-| `GET` and `POST /connections`, `GET` and `DELETE /connections/{name}` | Other systems, with `name`, `url` and `links_to` |
+| `GET` and `POST /connections`, `GET` and `DELETE /connections/{name}` | [All tools](#how-tools-may-be-used), by set. Add another system with `name`, `url` and `links_to` |
 | `PATCH /connections/{name}/tools` | `{"tools": {"<tool>": "ask"}}`, or `at_once`, `always` or `off` |
 
 Signing in at another system needs a browser. Goals, suggestions, evals and health are only in the web
@@ -379,8 +379,8 @@ and need no Slack for it.
   choose when they run, in which Slack channel they answer, and as whom they run. Each can have an icon
   and a color, by which the pages show it.
 - **[Skills](#skills)**: the guides that agents share.
-- **[Connections](#connecting-other-systems)**: your own accounts, such as Gmail and GitHub, which nobody else
-  sees, and the other systems that agents can use, with a switch for each tool.
+- **[Tools](#how-tools-may-be-used)**: all that agents can use, by system, with how each one may be used. Also
+  your own accounts, such as Gmail and GitHub, which nobody else sees.
 - **Health**: what needs a look now, how many runs there were and how many failed, what was spent each
   day, how long each agent takes, and which tools fail or are slow. An agent needs a look when it has
   not succeeded since it last failed. So do runs that no worker takes, spending near the daily limit, and
@@ -594,7 +594,7 @@ question to the admin.
   is about. The draft or summary waits for the answer. After 4 hours without one, it is written without
   the tool.
 - A connected tool set to run at once asks as well, as the agent has read a stranger's text. Only one set
-  to always run at once does not. GitHub, Loom's data and documents are read without asking.
+  to always run at once does not. That is how GitHub, Loom's data and documents are set from the start.
 - The person can change the agent and take tools away, but only an admin can add them.
 - If a summary was made with someone's own access, others who ask about it in its Slack thread begin
   without it, as in any [conversation that used someone's access](#your-own-github-access).
@@ -769,8 +769,8 @@ To set it up, once per server:
 - **In a shared thread, it uses the access of whoever sent the message.** What it read for you is not
   passed on when someone else writes next, but people in the channel see the answers. So ask about
   private code in a direct message.
-- **An agent that someone else made asks before it uses your access**, once for each version, as it
-  follows their instructions. Ask loop to show you the agent if you are not sure.
+- **An agent that someone else made asks before it uses your access**, once for each tool and version, as
+  it follows their instructions. Ask loop to show you the agent if you are not sure.
 - **Have loop check whose account it is.** Someone could talk another person into entering their
   code, and get that person's access. To prevent that, give the GitHub App the account permission
   "Email addresses" (read-only) and set `LOOP_GITHUB_CHECK_EMAIL=true`. Then the GitHub account has
@@ -780,14 +780,40 @@ To set it up, once per server:
   except to GitHub. An agent on a schedule has nobody to ask, so it goes without. Send a
   new direct message to end this. The same holds after it looked up a conversation
   that others wrote in, or an agent that someone else saved.
-- **It can only read.** The tools run on GitHub's own [MCP
-  server](https://github.com/github/github-mcp-server), and only those listed in
-  [`github_tools.json`](src/loop_server/github_tools.json) can be used.
+- **It only reads, until an admin decides otherwise.** The tools run on GitHub's own [MCP
+  server](https://github.com/github/github-mcp-server), and GitHub is a [connection like any
+  other](#connecting-other-systems). The nine tools in
+  [`github_tools.json`](src/loop_server/github_tools.json) are on from the start, and all of them only read.
+  An admin can switch on others, such as one that writes. For that, the GitHub App also needs the
+  permission to write. Every agent with all of GitHub then has it. loop itself keeps to the nine.
 - **Sign-ins are encrypted in the database**, and the key is only in `.env`. Keep a copy of the key
   somewhere safe: without it, everyone has to connect again. To change it, put the new key in front
   of the old one with a comma between them, and remove the old one after six months.
 - The model never sees a code or a token. What an agent reads goes to the model provider, and is
   kept in the database like the rest of the conversation.
+
+## How tools may be used
+
+All tools follow the same rules: those of GitHub, those of loop itself, such as running code or saving
+notes, and those of [systems that you connect](#connecting-other-systems). They are in one list, under
+**Tools** in the [web application](#the-web-application). "Which tools are there?" shows it in Slack.
+
+An admin chooses how each tool may be used: there, with the API, or by asking loop, such as "Let run_bash ask
+each time" or "Switch off give_files". It counts from the next message on, for all agents and for loop itself.
+
+| A tool that | When it is used |
+|---|---|
+| asks each time | The person sees exactly what is sent, and approves it. An agent that runs on a schedule cannot use it, as nobody is there |
+| runs at once | Without asking, until the agent has read text from another system, such as a document. Then it asks |
+| always runs at once | Never asks because of that. loop warns the admin first |
+| is off | Never |
+
+- **An agent gets a whole set or a single tool**, by the same names everywhere: `github` or
+  `github:list_issues`, `run_python` or `run_python:run_bash`.
+- **Changing business data and an agent's knowledge always asks.** An admin can only switch that off.
+- **An agent that someone else had a hand in asks you first**, before it uses your accounts or changes your
+  notes, whatever is chosen here.
+- **What loop needs to manage agents, skills and settings is not in the list**, and works as before.
 
 ## Connecting other systems
 
@@ -802,13 +828,8 @@ tools, by asking loop in Slack. Nothing has to be installed or restarted.
 5. "Give the agent standup the tool linear", or only one of its tools: `linear:list_issues`. loop itself
    gets none, and asks an agent that has them.
 
-Everyone else sends `connect linear` once too. `disconnect linear` deletes the sign-in.
-
-| A tool that | When it is used |
-|---|---|
-| asks each time | The person sees exactly what is sent, and approves it. An agent that runs on a schedule cannot use it, as nobody is there |
-| runs at once | Without asking, until the agent has read text from another system, such as a document. Then it asks |
-| always runs at once | Never asks because of that. loop warns the admin first |
+Everyone else sends `connect linear` once too. `disconnect linear` deletes the sign-in. What "at once" and
+"asks" mean is under [How tools may be used](#how-tools-may-be-used).
 
 - **Agents use the account of the person they work for**, never one for the whole team. In an agent that
   someone else had a hand in, each tool asks you the first time.
@@ -1492,8 +1513,9 @@ plain environment variables and never restart by themselves.
 
 ## Guardrails
 
-- **Tools are blocked unless listed.** [`agent.py`](src/loop_server/agent.py) gives each tool
-  a rule. `ALLOW` runs at once, and may run twice after a crash. `ASK` waits for a person.
+- **Tools are blocked unless listed.** [`agent.py`](src/loop_server/agent.py) gives each tool of loop
+  itself a rule, and [`toolbox.py`](src/loop_server/toolbox.py) those that agents can be given, which [admins can
+  change](#how-tools-may-be-used). `ALLOW` runs at once, and may run twice after a crash. `ASK` waits for a person.
   `CAREFUL` runs at once until the conversation holds text from GitHub, from what others wrote in the
   Slack thread, from their earlier conversations or from their agents, and then waits like `ASK`. A new tool that brings in such text has to call
   `note_outside_text` first.

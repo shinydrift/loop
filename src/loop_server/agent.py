@@ -17,6 +17,7 @@ from loop_server import (
     asking,
     connection_admin,
     custom,
+    loom,
     manage,
     offers,
     sandbox,
@@ -96,8 +97,9 @@ def make_tools(
     admins: "admin.Admin | None" = None,
     connecting: "connection_admin.ConnectionAdmin | None" = None,
     tuned: "tuning.TuningAdmin | None" = None,
+    business: loom.Loom | None = None,
 ) -> list[BaseTool]:
-    agents = custom.CustomAgents(pool, shared)
+    agents = custom.CustomAgents(pool, shared, business)
     return [
         current_time,
         *schedule_tools(Schedules(pool)),

@@ -1,7 +1,7 @@
 """Every agent of the server, each with its own instructions and tools."""
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -28,6 +28,7 @@ from loop_server import (
     services,
     skills,
     suggestions,
+    toolbox,
 )
 from loop_server.admin import Admin, Rules
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
@@ -45,8 +46,10 @@ from loop_server.loom import Loom
 from loop_server.models import Models
 from loop_server.signin import SignIns
 from loop_server.skills import Skills
+from loop_server.standins import Offered
 from loop_server.suggestions import Suggestions
 from loop_server.tuning import Tuning, TuningAdmin
+from loop_server.wording import lines
 
 log = logging.getLogger(__name__)
 
@@ -75,18 +78,63 @@ def build_agents(
     connected: Connections | None = None,
     assistant_skills: Sequence[str] = (),
     models: Models | None = None,
-    stand_in: Callable[[Sequence[BaseTool]], list[BaseTool]] | None = None,
+    github: Sequence[tuple[BaseTool, Access]] = (),
+    modes: Mapping[str, str] | None = None,
 ) -> dict[str, CompiledStateGraph]:
-    """stand_in: gives the assistant GitHub tools that reach nothing, for a test."""
+    """github: what the assistant itself has of it.
+    modes: how admins want the tools of loop to be used, for the assistant."""
     saver = AsyncPostgresSaver(queue.pool)
-    # Without sign-in or the sandbox set up, the assistant would only waste words on their tools.
-    ready = stand_in or sign_ins and sign_ins.github
-    github = services.github_tools(queue.pool, sign_ins) if ready else []
-    if stand_in:
-        github = stand_in(github)
+    itself = build_itself(
+        *(model, queue, sign_ins, sandbox_folder, business, known, written, shared, connected),
+        *(assistant_skills, models, github, modes),
+    )
+    agents = {"assistant": itself}
+    for name, access, instructions in (
+        (memory.LEARNER, memory.LEARN_ACCESS, memory.LEARN_INSTRUCTIONS),
+        (memory.TIDIER, memory.TIDY_ACCESS, memory.TIDY_INSTRUCTIONS),
+    ):
+        tools = memory.note_tools(memory.Memory(queue.pool))
+        tools = [tool for tool in tools if tool.name in access]
+        agents[name] = build_agent(model, saver, queue, tools, access, instructions)
+    admins = Admin(queue.pool, shared, assistant_skills) if shared and shared.pool else None
+    tools = suggestions.suggestion_tools(Suggestions(queue.pool, admins, known))
+    for name, access, instructions in (
+        (memory.DREAMER, suggestions.ACCESS, DREAM_INSTRUCTIONS),
+        (memory.TEAM_DREAMER, suggestions.TEAM_ACCESS, TEAM_INSTRUCTIONS),
+    ):
+        some = [tool for tool in tools if tool.name in access]
+        agents[name] = build_agent(model, saver, queue, some, access, instructions)
+    agents[memory.GOAL_CHECKER] = build_agent(
+        model, saver, queue, goals.goal_tools(Goals(queue.pool)), goals.ACCESS, goals.INSTRUCTIONS
+    )
+    return agents
+
+
+async def its_github(connected: Connections | Offered) -> list[tuple[BaseTool, Access]]:
+    """The tools of GitHub that the assistant itself has: those that come with loop, as far as they
+    are on. Not what else an admin switches on, as an agent has to be made for that."""
+    return await connected.tools_for([f"github:{name}" for name in sorted(services.GITHUB_READS)])
+
+
+def build_itself(
+    model: BaseChatModel,
+    queue: RunQueue,
+    sign_ins: SignIns | None = None,
+    sandbox_folder: str = "",
+    business: Loom | None = None,
+    known: Knowledge | None = None,
+    written: Documents | None = None,
+    shared: Skills | None = None,
+    connected: Connections | None = None,
+    assistant_skills: Sequence[str] = (),
+    models: Models | None = None,
+    github: Sequence[tuple[BaseTool, Access]] = (),
+    modes: Mapping[str, str] | None = None,
+) -> CompiledStateGraph:
+    """The assistant, as it is now. See build_agents."""
+    saver = AsyncPostgresSaver(queue.pool)
+    # Without the sandbox set up, the assistant would only waste words on its tools.
     instructions = INSTRUCTIONS
-    if sandbox_folder:
-        instructions += sandbox.INSTRUCTIONS
     if github:
         instructions += GITHUB_INSTRUCTIONS
     if sign_ins and sign_ins.gmail:
@@ -114,43 +162,39 @@ def build_agents(
             opening = [skills.open_tool(having)]
     attach = skills.attach(having) if having else None
     code = sandbox.sandbox_tools(sandbox_folder, queue.pool, attach) if sandbox_folder else []
+    code = [tool for tool in code if toolbox.access(tool.name, True, modes=modes)]
+    if code:
+        instructions += sandbox.INSTRUCTIONS
     connecting = None
     if connected:
         instructions += connection_admin.ABOUT
-        connecting = ConnectionAdmin(connected, CustomAgents(queue.pool))
+        connecting = ConnectionAdmin(connected, CustomAgents(queue.pool, loom=business))
     tuned = TuningAdmin(Tuning(queue.pool), CustomAgents(queue.pool), models) if models else None
-    rules = Rules(CustomAgents(queue.pool, shared), admins, connecting, tuned)
-    agents = {
-        "assistant": build_agent(
-            model,
-            saver,
-            queue,
-            [*make_tools(queue.pool, shared, admins, connecting, tuned), *opening, *code, *github],
-            {**ACCESS, **services.ACCESS} if github else ACCESS,
-            instructions,
-            refusal=rules.refusal,
-            preview=rules.preview,
-            having=having,
-        ),
+    rules = Rules(CustomAgents(queue.pool, shared, business), admins, connecting, tuned)
+    own = [*make_tools(queue.pool, shared, admins, connecting, tuned, business), *opening, *code]
+    # What an admin decided about a tool holds for the assistant too.
+    allowed = {
+        name: toolbox.access(name, True, modes=modes) if name in toolbox.NAMES else usual
+        for name, usual in ACCESS.items()
     }
-    for name, access, instructions in (
-        (memory.LEARNER, memory.LEARN_ACCESS, memory.LEARN_INSTRUCTIONS),
-        (memory.TIDIER, memory.TIDY_ACCESS, memory.TIDY_INSTRUCTIONS),
-    ):
-        tools = memory.note_tools(memory.Memory(queue.pool))
-        tools = [tool for tool in tools if tool.name in access]
-        agents[name] = build_agent(model, saver, queue, tools, access, instructions)
-    tools = suggestions.suggestion_tools(Suggestions(queue.pool, admins, known))
-    for name, access, instructions in (
-        (memory.DREAMER, suggestions.ACCESS, DREAM_INSTRUCTIONS),
-        (memory.TEAM_DREAMER, suggestions.TEAM_ACCESS, TEAM_INSTRUCTIONS),
-    ):
-        some = [tool for tool in tools if tool.name in access]
-        agents[name] = build_agent(model, saver, queue, some, access, instructions)
-    agents[memory.GOAL_CHECKER] = build_agent(
-        model, saver, queue, goals.goal_tools(Goals(queue.pool)), goals.ACCESS, goals.INSTRUCTIONS
+    allowed = {name: usual for name, usual in allowed.items() if usual}
+
+    async def preview(run_id: UUID, name: str, args: dict[str, Any]) -> dict[str, Any] | None:
+        if connected and connection_of(name):
+            return await connected.preview(run_id, name, args)
+        return await rules.preview(run_id, name, args)
+
+    return build_agent(
+        model,
+        saver,
+        queue,
+        [*(tool for tool in own if tool.name in allowed), *(tool for tool, _ in github)],
+        {**allowed, **{tool.name: usual for tool, usual in github}},
+        instructions,
+        refusal=rules.refusal,
+        preview=preview,
+        having=having,
     )
-    return agents
 
 
 @dataclass(frozen=True)
@@ -197,17 +241,16 @@ class CustomBuilder:
         self.model = model
         self.queue = queue
         self.sandbox_folder = sandbox_folder
-        self.agents = CustomAgents(queue.pool)
+        self.agents = CustomAgents(queue.pool, loom=business)
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
         self.tools["run_python"] = sandbox.sandbox_tools(sandbox_folder, queue.pool)
-        self.tools["github"] = services.github_tools(queue.pool, sign_ins)
         self.tools["loom"] = loom.loom_tools(queue.pool, business) if business else []
         self.edits = edits.Edits(queue, business) if business else None
         self.tools["loom_changes"] = edits.edit_tools(self.edits) if self.edits else []
         self.tools["documents"] = documents.document_tools(queue.pool, written) if written else []
         self.known = known
         self.shared = shared
-        self.connected = connected
+        self.connected = connected or Connections(queue.pool, sign_ins)
         self.changes = Changes(queue.pool, known) if known else None
         self.tools["knowledge"] = knowledge.knowledge_tools(self.changes) if self.changes else []
 
@@ -216,7 +259,16 @@ class CustomBuilder:
     ) -> dict[str, Any] | None:
         if self.connected and connection_of(tool_name):
             return await self.connected.preview(run_id, tool_name, args)
-        return await self.edits.preview(run_id, tool_name, args) if self.edits else None
+        change = await self.edits.preview(run_id, tool_name, args) if self.edits else None
+        if change is None and services.service_of(tool_name):
+            # Else the person would be told that their yes holds from now on.
+            if toolbox.mode_of(tool_name, await self._modes()) == "ask":
+                return {"text": lines(args) or "Without any details."}
+        return change
+
+    async def _modes(self) -> Mapping[str, str]:
+        """How admins want the tools of loop to be used."""
+        return await self.agents.toolbox.modes()
 
     async def _agent(self, key: str, person: str | None) -> CustomAgent:
         return await self.agents.of_run(key)
@@ -235,9 +287,14 @@ class CustomBuilder:
         """
         agent = await self._agent(key, person)
         # Only from the list for custom agents, whatever the database says.
-        chosen = agent.tools
-        names = [name for name in chosen if name in custom.TOOLS]
-        tools = [tool for name in names for tool in self.tools[name]]
+        chosen, modes = agent.tools, await self._modes()
+        names = {one.partition(":")[0] for one in chosen} & set(custom.TOOLS)
+        has = {
+            call
+            for name in names
+            for call in toolbox.picked(chosen, name, [tool.name for tool in self.tools[name]])
+        }
+        tools = [tool for name in sorted(names) for tool in self.tools[name] if tool.name in has]
         instructions = _instructions(agent)
         if agent.reads_strangers and chosen:
             instructions += custom.STRANGERS_TOOLS
@@ -281,8 +338,14 @@ class CustomBuilder:
             code = sandbox.sandbox_tools(
                 self.sandbox_folder, self.queue.pool, skills.attach(having) if having else None
             )
-            tools = [tool for tool in tools if tool.name not in sandbox.ACCESS] + code
-        allowed = {tool.name: custom.access(tool.name, is_own, trusted) for tool in tools}
+            tools = [tool for tool in tools if tool.name not in sandbox.ACCESS]
+            tools += [tool for tool in code if brings or tool.name in has]
+        allowed = {
+            tool.name: usual
+            for tool in tools
+            if (usual := toolbox.access(tool.name, is_own, trusted, modes))
+        }
+        tools = [tool for tool in tools if tool.name in allowed]
         connected = await self.connected.tools_for(chosen) if self.connected else []
         if connected:
             instructions += connections.INSTRUCTIONS

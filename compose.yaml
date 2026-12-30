@@ -80,6 +80,7 @@ services:
     environment: &managing
       <<: *environment
       LOOP_LOOM_KEY_FILE: /run/loom-key/private.pem
+      LOOP_LOOM_TOOLS: /config/loom/tools.json
       LOOP_SKILLS_PATH: /skills
     volumes: &setup
       - ".:/config:ro"

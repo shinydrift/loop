@@ -105,7 +105,7 @@ async def test_an_agent_of_someone_is_tested_as_it_is_and_as_it_would_be(queue, 
     told = "\n".join(model.seen)
     assert "Mugs cost 9 euros." in told and "Be brief." in told and "Be kind." in told
     assert "From Sam Lee (sam@acme.example, timezone Asia/Kolkata):\nReport" in told
-    assert "add_knowledge" in model.offered or "list_issues" in model.offered
+    assert "add_knowledge" in model.offered or "github__list_issues" in model.offered
     # The model that stands in knows what the system holds, and what was asked of it.
     [asked] = played.seen
     assert "project SHOP" in asked[0].text and "Broken mug" in asked[1].text

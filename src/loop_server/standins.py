@@ -19,7 +19,7 @@ from langgraph.config import get_config
 from loop_server.config import Settings
 from loop_server.connections import Connections
 from loop_server.db import RunQueue, note_outside_text
-from loop_server.guard import PASSING, RUN_KEY, Access, SpendMeter, connection_of
+from loop_server.guard import PASSING, RUN_KEY, Access, SpendMeter, source_of
 from loop_server.knowledge import Entry
 
 # How much of what was looked up before the stand-in gets to see, so that it stays consistent.
@@ -75,7 +75,7 @@ class StandIn:
         run = await self.queue.get(run_id)
         async with self.queue.pool.connection() as conn:
             # As with the real one, which can hold what anyone wrote.
-            await note_outside_text(conn, run_id, connection_of(tool.name) or "other")
+            await note_outside_text(conn, run_id, source_of(tool.name) or "other")
         holds, books = self.holds[run.requested_by]
         before = self.before[run.requested_by]
         call = {"tool": tool.name, "arguments": arguments}

@@ -22,15 +22,16 @@ from loop_server.connections import (
     Connection,
     Connections,
     Unreachable,
+    is_of,
     is_usable,
     kept,
-    of_connection,
 )
-from loop_server.custom import TOOLS, By, CustomAgents, Refused
+from loop_server.custom import By, CustomAgents, Refused
 from loop_server.db import RunQueue, clean, note_outside_text
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.oauth import Failed
-from loop_server.signin import NotConnected
+from loop_server.signin import GITHUB, NotConnected
+from loop_server.toolbox import OFF, SETS, OwnTool
 from loop_server.wording import changed_lines, value
 
 ACCESS = {
@@ -46,10 +47,15 @@ CHANGES = {name for name, access in ACCESS.items() if access is Access.ASK}
 MAX_SHOWN = 24_000
 # Of a tool that is off, in a list.
 SHOWN_CHARACTERS = 200
-RESERVED = {*TOOLS, "gmail", "loop"}
+RESERVED = {*SETS, "github", "gmail", "loop"}
 
 # For the assistant.
 ABOUT = """
+
+All tools that agents can have are in list_connections: those of connected systems, such as github,
+and those of loop itself, such as run_python. An admin chooses with switch_connection_tools how
+each one may be used. That is the same for all of them, but the tools that change business data or
+an agent's knowledge always ask.
 
 Admins can connect other systems that have an MCP server, with add_connection. Use the address they
 give, or look for the official one if you can, and never guess it. All its tools are off at first.
@@ -87,12 +93,19 @@ class ConnectionAdmin:
         if await self.agents.roles.of(person) != "admin":
             raise Refused(await self.agents.who_can("Only an admin can change connections."))
         name = str(args.get("name", ""))
+        if name in SETS and tool_name != "add_connection":
+            if tool_name == "remove_connection":
+                raise Refused("That is a part of loop. Its tools can be switched off instead.")
+            await self._check_own(name, _wanted(args))
+            return person, None
         there = await self.connections.named(name)
         if tool_name != "add_connection":
             if there is None:
                 raise Refused(f"There is no connection {name}.")
             if tool_name == "switch_connection_tools":
                 _wanted(args)
+            elif there.sign_in == GITHUB:
+                raise Refused("GitHub came with loop. Its tools can be switched off instead.")
             return person, there
         if not re.fullmatch(NAME, name):
             raise Refused("A name has 2 to 20 lower-case letters and digits.")
@@ -108,21 +121,45 @@ class ConnectionAdmin:
             raise Refused('links_to has to be the name of one site, such as "linear.app", or "*".')
         return person, None
 
+    async def _check_own(self, name: str, wanted: dict[str, str | None]) -> None:
+        """Tools that loop brings."""
+        there = {one.name for one in await self.agents.toolbox.tools(name)}
+        for one, mode in wanted.items():
+            if one not in there:
+                known = ", ".join(sorted(there)) or "none"
+                raise Refused(f"{name} has no tool {one}. There are: {known}")
+            if mode and mode not in SETS[name].modes:
+                raise Refused(f"{one} asks each time, whoever uses it. It can only be off.")
+
+    async def _switching_own(self, name: str, wanted: dict[str, str | None]) -> str:
+        before = {one.name: one for one in await self.agents.toolbox.tools(name)}
+        shown = [f"{SETS[name].title} ({name}), a part of loop"]
+        for one, mode in wanted.items():
+            now = MODES.get(before[one].mode, OFF)
+            shown.append(f"{value(one)}: {MODES[mode] if mode else OFF} (it was: {now})")
+            if mode and (warning := own_warning(before[one], mode)):
+                shown.append(f"Careful: {warning}")
+        return "\n".join(shown)
+
     async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
             person, connection = await self._check(by, tool_name, args)
             if tool_name == "add_connection":
                 return {"text": _about_adding(args)}
+            if connection is None:
+                name = args["name"]
+                text = await self._switching_own(name, _wanted(args))
+                return {"text": f"{text}\n\n{await self._who_has(name)}", "own": name}
             if tool_name == "remove_connection":
                 text = (
                     f"{connection.name}, {connection.url}\nIts tools and everyone's sign-ins for "
-                    f"it are gone then.\n\n{await self._who_has(connection)}"
+                    f"it are gone then.\n\n{await self._who_has(connection.name)}"
                 )
                 return {"text": text, "id": str(connection.id)}
             text, tools = await self._switching(connection, person, args)
         except Refused as error:
             raise NotPossible(str(error)) from None
-        text += f"\n\n{await self._who_has(connection)}"
+        text += f"\n\n{await self._who_has(connection.name)}"
         if len(text) > MAX_SHOWN:
             raise NotPossible(
                 "These tools have too much text for one question. Switch on fewer at a time."
@@ -159,11 +196,11 @@ class ConnectionAdmin:
         except (NotConnected, Unreachable) as error:
             raise Refused(str(error)) from None
 
-    async def _who_has(self, connection: Connection) -> str:
+    async def _who_has(self, name: str) -> str:
         found = [
             agent.name
             for agent in await self.agents.all()
-            if any(of_connection(one, connection) for one in agent.tools)
+            if any(is_of(one, name) for one in agent.tools)
         ]
         return f"Agents that have it: {', '.join(found) or 'none yet'}"
 
@@ -183,7 +220,11 @@ class ConnectionAdmin:
             except Failed as error:
                 raise Refused(str(error)) from None
             return _what_next(made)
-        if shown["id"] != str(connection.id):
+        if connection is None:
+            wanted = {one: mode or OFF for one, mode in _wanted(args).items()}
+            await self.agents.toolbox.switch(args["name"], wanted, person)
+            return "Saved. It counts from the next message on."
+        if shown.get("id") != str(connection.id):
             raise Refused("It was changed since they were asked. Look at it again.")
         if tool_name == "remove_connection":
             await self.connections.remove(connection)
@@ -192,6 +233,13 @@ class ConnectionAdmin:
         return "Saved. It counts from the next message on."
 
     async def show(self, run_id: UUID, name: str) -> str:
+        if name in SETS:
+            lines = [f"{name}: {SETS[name].told}. A part of loop"]
+            lines += [
+                f"- {one.name} ({MODES.get(one.mode, OFF)}): {_short(one.about)}"
+                for one in await self.agents.toolbox.tools(name)
+            ]
+            return "\n".join(lines)
         connection = await self.connections.named(name)
         if connection is None:
             raise Refused(f"There is no connection {name}.")
@@ -283,6 +331,11 @@ def _warning(offered: Tool, mode: str) -> str:
     return " ".join([*found, *([WARNINGS["always"]] if mode == "always" else [])])
 
 
+def own_warning(own: OwnTool, mode: str) -> str:
+    """What an admin should know before a tool that loop brings may be used like this."""
+    return WARNINGS["always"] if mode == "always" and not own.only_reads else ""
+
+
 def _short(text: str | None) -> str:
     line = " ".join((text or "no description").split())
     return line if len(line) <= SHOWN_CHARACTERS else f"{line[:SHOWN_CHARACTERS]}…"
@@ -290,6 +343,7 @@ def _short(text: str | None) -> str:
 
 SIGN_INS = {
     "none": "needs no sign-in",
+    "github": 'each person signs in, with "connect {name}"',
     "account": 'each person signs in, with "connect {name}"',
     "key": 'each person gives their own key in a form, after "connect {name}"',
 }
@@ -319,16 +373,21 @@ def connection_tools(admin: ConnectionAdmin) -> list[BaseTool]:
 
     @tool
     async def list_connections() -> str:
-        """List the systems that admins connected, for agents to use."""
+        """List all tools that agents can be given: those of systems that are connected, and those
+        that loop brings."""
         lines = []
+        for name, tools in (await admin.agents.toolbox.all()).items():
+            on = [one.name for one in tools if one.mode != OFF]
+            lines.append(f"- {name}: {SETS[name].told}. Tools on: {', '.join(on) or 'none'}")
         for connection in await admin.connections.all():
             on = [one.name for one in await admin.connections.approved(connection)]
             lines.append(f"- {_describe(connection)}. Tools on: {', '.join(on) or 'none'}")
-        return "\n".join(lines) or "There are none."
+        return "\n".join(lines)
 
     @tool
     async def show_connection(name: str, runtime: ToolRuntime) -> str:
-        """Show the tools of a connection that are on. Admins also see those that are off."""
+        """Show the tools of one entry of list_connections that are on, and how each may be used.
+        Admins also see those that are off."""
         try:
             return clean(await admin.show(current_run_id(runtime), name))
         except Refused as error:
@@ -364,11 +423,12 @@ def connection_tools(admin: ConnectionAdmin) -> list[BaseTool]:
         always: Sequence[str] = (),
         off: Sequence[str] = (),
     ) -> str:
-        """Switch tools of a connection on or off, or on again after the service changed them. Only
-        admins can, and they approve it. Tools that you do not name stay as they are.
+        """Switch tools on or off, change how they may be used, or switch them on again after the
+        service changed them. Only admins can, and they approve it. Tools that you do not name stay
+        as they are.
 
         Args:
-            name: The connection.
+            name: The entry of list_connections that they belong to, such as "github" or "loom".
             ask: Tools that ask the person before each use. The right choice unless they want
                 something else, above all for tools that change something.
             at_once: Tools that run without asking, for those that only read. They still ask once

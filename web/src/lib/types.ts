@@ -147,7 +147,15 @@ export type Agents = {
 
 export type Change = { what: string; now: string; then: string; lines: string[] }
 
-export type Pick = { name: string; title: string; about: string; rule: string; is_on: boolean }
+export type Pick = {
+  name: string
+  title: string
+  about: string
+  rule: string
+  is_on: boolean
+  /** The system that a tool is listed under. Empty for skills. */
+  group: string
+}
 
 export type Agent = AgentRow & {
   tab: string
@@ -388,12 +396,21 @@ export type Settings = {
   new_key: string
 }
 
+/** A connection to another system, or a set of tools that loop brings. */
 export type ConnectionRow = {
   name: string
+  title: string
+  about: string
+  group: string
+  /** loop brings these tools. */
+  is_own: boolean
+  can_go: boolean
+  /** This server has what they need, such as a Loom. */
+  is_ready: boolean
   url: string
   links_to: string
   added_by: string
-  how: "none" | "account" | "key"
+  how: "none" | "account" | "key" | "github" | "built_in"
   sign_in: string
   agents: string[]
   on: number
@@ -418,6 +435,7 @@ export type Connection = ConnectionRow & {
   warnings: { at_once: string; always: string }
   tools: {
     name: string
+    title: string
     about: string
     mode: string
     set_by: string

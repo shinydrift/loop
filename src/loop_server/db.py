@@ -1,13 +1,14 @@
 """The Postgres run queue. Every state change of a run or an action happens in this file."""
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime
 from decimal import Decimal
 from importlib.resources import files
 from typing import Any
-from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
+from uuid import NAMESPACE_OID, NAMESPACE_URL, UUID, uuid4, uuid5
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import AsyncConnection
@@ -26,6 +27,10 @@ MIGRATION_LOCK = 5_066_700
 LOCK_SECONDS = 3
 LOCK_TRIES = 20
 LOCK_PAUSE = 2
+
+GITHUB_URL = "https://api.githubcopilot.com/mcp/"
+# In place of a person, for what came with loop.
+SHIPPED = "loop"
 
 
 class IdempotencyConflict(Exception):
@@ -136,17 +141,41 @@ async def migrate(database_url: str) -> None:
         for script in scripts:
             if not script.name.endswith(".sql") or script.name in applied:
                 continue
-            await _apply(conn, script.name, script.read_text())
+            await _apply(conn, script.name, script.read_text(), AFTER.get(script.name))
         await AsyncPostgresSaver(conn).setup()
 
 
-async def _apply(conn: AsyncConnection, name: str, script: str) -> None:
+async def add_github(conn: AsyncConnection) -> None:
+    """The connection that every server has from the start, with the tools that agents may use there
+    until an admin decides otherwise. All of them only read."""
+    id = uuid5(NAMESPACE_URL, GITHUB_URL)
+    await conn.execute(
+        "insert into connections (id, name, url, sign_in, added_by) "
+        "values (%s, 'github', %s, 'github', %s)",
+        (id, GITHUB_URL, SHIPPED),
+    )
+    tools = json.loads(files("loop_server").joinpath("github_tools.json").read_text())
+    for tool in tools:
+        await conn.execute(
+            "insert into connection_tools (connection_id, name, tool, mode, set_by) "
+            "values (%s, %s, %s, 'always', %s)",
+            (id, tool["name"], Json(tool), SHIPPED),
+        )
+
+
+# What a file cannot do by itself, in the same transaction.
+AFTER: dict[str, Step] = {"045_tool_modes.sql": add_github}
+
+
+async def _apply(conn: AsyncConnection, name: str, script: str, after: Step | None = None) -> None:
     for tries_left in reversed(range(LOCK_TRIES)):
         try:
             async with conn.transaction():
                 await conn.execute(f"set local lock_timeout = '{LOCK_SECONDS}s'")
                 # A file holds several statements, which a prepared statement cannot.
                 await conn.execute(script, prepare=False)
+                if after:
+                    await after(conn)
                 await conn.execute("insert into migrations values (%s)", (name,))
             return
         except LockNotAvailable:

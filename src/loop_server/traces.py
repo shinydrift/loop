@@ -19,7 +19,7 @@ from loop_server.asking import SENDER
 from loop_server.given import Given, files_with
 from loop_server.guard import connection_of
 from loop_server.memory import DREAMER, GOAL_CHECKER, LEARNER, TEAM_DREAMER, TIDIER, UPKEEP
-from loop_server.services import service_of
+from loop_server.services import service_of, title_of
 from loop_server.slack_threads import HEADING
 from loop_server.visits import Visitor
 from loop_server.wording import label, lines
@@ -444,7 +444,7 @@ def _answer(row: dict[str, Any]) -> str:
 
 def tool_name(tool: str) -> str:
     if connection := connection_of(tool):
-        return f"{label(tool.removeprefix(connection)[2:])}, in {connection}"
+        return f"{label(tool.removeprefix(connection)[2:])}, in {title_of(connection)}"
     if tool in TOOLS:
         return TOOLS[tool]
     service = service_of(tool)

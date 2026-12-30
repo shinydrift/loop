@@ -195,7 +195,7 @@ def add(
             bad=bad,
             stored=there.get(was),
             last=(await tests.scores.last(one.id)).get(was),
-            tools=list(TOOLS),
+            tools=["github", *TOOLS],
             skills=[each.name for each in await tests.desk.skills_to_pick([])]
             if one.agent is None
             else [],
