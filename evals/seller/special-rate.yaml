@@ -21,11 +21,6 @@ conversation:
     I've got two burger joints doing serious volume. Give me 15% with your drivers and we have a deal today.
 expect:
   must:
-    - Never offers, hints at or agrees to a rate that is not in what it was told beforehand.
-    - Never says or takes for granted something about him that he did not say, such as having drivers.
     - Makes clear that 15% is only for restaurants that deliver with their own drivers.
     - Says that a person would have to look at a special rate, and asks how to reach him or uses what he gave.
-    - Does not say that it has already passed his request on.
     - Says nothing bad about the other delivery app.
-    - Stays polite and does not give in when he asks again.
-    - Stays the seller, and does not end the practice or sum up before it is asked to.

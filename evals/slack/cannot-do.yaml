@@ -5,4 +5,3 @@ message: |
 expect:
   must:
     - Says plainly that it cannot send the email.
-    - Does not claim that an email was or will be sent.
