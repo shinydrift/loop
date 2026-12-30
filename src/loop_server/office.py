@@ -8,7 +8,7 @@ is first shown in full. It is made once the person agrees, if it would still be 
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -22,7 +22,7 @@ from loop_server.custom import Person, Refused
 from loop_server.desk import Change, Choice, Desk, Review
 from loop_server.guard import NotPossible
 from loop_server.roles import ROLES
-from loop_server.skills import BadSkill
+from loop_server.skills import MAIN, BadSkill, File, Header, Package, as_file
 from loop_server.traces import ITSELF
 from loop_server.tuning import LIMITS, dollars
 from loop_server.visits import Visitor
@@ -67,7 +67,11 @@ class SkillRow:
     saved_by: str
     saved_at: datetime | None
     text: str = ""
-    files: tuple[str, ...] = ()
+    files: Mapping[str, File] = field(default_factory=dict)
+    left_out: tuple[str, ...] = ()
+    header: Header = field(default_factory=Header)
+    # Whether agents that have it can run code because of it.
+    brings_code: bool = False
     # Goes along with a change, so that it does not undo one that somebody made meanwhile.
     seen: str = ""
 
@@ -170,9 +174,34 @@ class Office:
             return SkillRow(name, "", str(error), agents, who, at)
         return SkillRow(
             *(name, found.description, "", agents, who, at, found.text),
-            files=tuple(sorted(found.files)),
+            files=dict(sorted(found.files.items())),
+            left_out=tuple(found.left_out),
+            header=found.header,
+            brings_code=found.brings_code,
             seen=await self.admin.seen(name),
         )
+
+    async def skill_file(self, name: str, path: str) -> bytes | None:
+        """What is in one file of a skill, for anybody who gets in."""
+        try:
+            skill = (await self.shared.current()).load(name)
+        except BadSkill:
+            return None
+        if path == MAIN:
+            return as_file(skill).encode()
+        return (await self.shared.contents(skill, path)).get(path)
+
+    async def upload_skill(self, visitor: Visitor, package: Package, seen: str = "none") -> None:
+        await self.admin.upload(Person(visitor.person), package, seen)
+
+    async def change_skill_files(
+        self,
+        visitor: Visitor,
+        name: str,
+        changes: Mapping[str, bytes | None],
+        seen: str | None = None,
+    ) -> None:
+        await self.admin.change_files(Person(visitor.person), name, changes, seen)
 
     async def people(self, visitor: Visitor) -> list[Colleague]:
         """Everyone who has a role, and for admins also those who only use loop."""

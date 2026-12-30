@@ -3,6 +3,7 @@ import { GraduationCapIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { AutoForm } from "@/components/auto-form"
 import { Field, Form } from "@/components/form"
 import { Nothing, PageHead, Problem, Said } from "@/components/parts"
+import { SkillFiles, UploadSkill } from "@/components/skill-files"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -22,12 +23,15 @@ export function SkillsPage({ data, isAdmin }: { data: { skills: Skill[] }; isAdm
         title="Skills"
         actions={
           isAdmin && (
-            <Button asChild className="max-md:w-full">
-              <a href={NEW}>
-                <PlusIcon />
-                New skill
-              </a>
-            </Button>
+            <>
+              <UploadSkill />
+              <Button asChild className="max-md:flex-1">
+                <a href={NEW}>
+                  <PlusIcon />
+                  New skill
+                </a>
+              </Button>
+            </>
           )
         }
       >
@@ -114,7 +118,7 @@ function Fields({ data, isNew = false }: { data?: Skill; isNew?: boolean }) {
               id={id}
               name="text"
               required
-              maxLength={20000}
+              maxLength={40000}
               className="max-h-[60svh] min-h-64 leading-relaxed"
               defaultValue={data?.text}
             />
@@ -158,14 +162,18 @@ export function SkillPage({ data, isAdmin }: { data: Skill; isAdmin: boolean }) 
         title={data.name}
         above={{ title: "Skills", path: "/skills" }}
         actions={
-          isAdmin &&
-          data.saved_by && (
-            <Form action="/skills" hidden={{ do: "remove", name: data.name }}>
-              <Button variant="outline" size="sm" disabled={busy}>
-                <Trash2Icon />
-                Remove
-              </Button>
-            </Form>
+          isAdmin && (
+            <>
+              <UploadSkill replaces={data} />
+              {data.saved_by && (
+                <Form action="/skills" hidden={{ do: "remove", name: data.name }}>
+                  <Button variant="outline" size="sm" disabled={busy}>
+                    <Trash2Icon />
+                    Remove
+                  </Button>
+                </Form>
+              )}
+            </>
           )
         }
       >
@@ -174,21 +182,57 @@ export function SkillPage({ data, isAdmin }: { data: Skill; isAdmin: boolean }) 
           : "From the server's folder of skills. What an admin saves here takes its place."}{" "}
         {data.agents.length ? `Used by ${data.agents.join(", ")}.` : "No agent has it yet."}
         {isAdmin && " Changes save by themselves."}
-        {data.files.length > 0 && ` It also has these files: ${data.files.join(", ")}.`}
       </PageHead>
       {data.problem && <Problem>{data.problem}</Problem>}
-      {isAdmin ? (
-        <Fields data={data} />
-      ) : (
-        <Card>
-          <CardHeader>
-            <CardTitle>{data.description}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Said>{data.text}</Said>
-          </CardContent>
-        </Card>
-      )}
+      <div className="grid gap-6">
+        {isAdmin ? (
+          <Fields data={data} />
+        ) : (
+          <Card>
+            <CardHeader>
+              <CardTitle>{data.description}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <Said>{data.text}</Said>
+            </CardContent>
+          </Card>
+        )}
+        {!data.problem && <SkillFiles data={data} isAdmin={isAdmin} />}
+        <About data={data} />
+      </div>
     </>
+  )
+}
+
+/** What else the header of its SKILL.md says. */
+function About({ data }: { data: Skill }) {
+  const said = [
+    { name: "What it needs", value: data.compatibility },
+    { name: "License", value: data.license },
+    { name: "Tools that it names", value: data.allowed_tools.join(" ") },
+    ...data.metadata,
+  ].filter((one) => one.value)
+  if (!said.length) return null
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>What its author says</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-3 text-sm">
+        <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[12rem_1fr]">
+          {said.map((one) => (
+            <div key={one.name} className="contents">
+              <dt className="text-muted-foreground">{one.name}</dt>
+              <dd className="min-w-0 break-words max-sm:mb-2">{one.value}</dd>
+            </div>
+          ))}
+        </dl>
+        {data.allowed_tools.length > 0 && (
+          <p className="text-muted-foreground">
+            Naming a tool gives no access to it. What needs a yes in loop still does.
+          </p>
+        )}
+      </CardContent>
+    </Card>
   )
 }

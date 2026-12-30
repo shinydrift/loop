@@ -193,6 +193,10 @@ def _conversation(
                 "asked_is_text": one.asked_in == "text",
                 "answer_is_text": one.answer_in == "text",
                 "has_links": one.has_links,
+                "files": [
+                    {"id": str(file.id), "name": file.short, "size": _size(file.size)}
+                    for file in one.files
+                ],
                 "bad": marked.get(one.id, ""),
                 "can_test": one.agent in testable,
             }
@@ -655,12 +659,25 @@ def _skill(visitor: Visitor, row: SkillRow) -> Data:
         "saved_at": when(row.saved_at, visitor) if row.saved_at else "",
         "text": row.text,
         "seen": row.seen,
-        "files": list(row.files),
+        "files": [{"path": path, "size": _size(one.size)} for path, one in row.files.items()],
+        "left_out": list(row.left_out),
+        "license": row.header.license,
+        "compatibility": row.header.compatibility,
+        "metadata": [{"name": k, "value": v} for k, v in row.header.metadata.items()],
+        "allowed_tools": list(row.header.allowed_tools),
+        "brings_code": row.brings_code,
     }
 
 
+def _size(of: int) -> str:
+    if of < 1_000:
+        return f"{of} B"
+    return f"{of / 1_000:.0f} KB" if of < 1_000_000 else f"{of / 1_000_000:.1f} MB"
+
+
 def _skills(visitor: Visitor, rows: Sequence[SkillRow]) -> Data:
-    return {"skills": [{**_skill(visitor, row), "text": "", "files": []} for row in rows]}
+    left_out = {"text": "", "files": [], "left_out": [], "metadata": []}
+    return {"skills": [{**_skill(visitor, row), **left_out} for row in rows]}
 
 
 def _people(visitor: Visitor, people: Sequence[Colleague], roles: Mapping[str, str]) -> Data:

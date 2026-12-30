@@ -2,9 +2,11 @@ import asyncio
 import base64
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -59,50 +61,97 @@ async def ask(queue, settings, model, folder, text="go", thread=None):
     return run.thread_id, results, state.values.get("files") or {}
 
 
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
 async def test_the_agent_runs_code_on_its_files_and_keeps_what_it_makes(queue, settings, fake):
+    made = {"out/sum.csv": b"sum\n42\n", "chart.png": b"\x89PNG\0\xff"}
+    tricks = {"../../etc/passwd": b"x", "/abs": b"x", "skills/a/SKILL.md": b"x"}
     fake.answer = {
         "status": "finished",
         "output": "42\0\n",
-        "files": {"out/sum.csv": "sum\n42\n", "../../etc/passwd": "x", "/abs": "x"},
-        "left_out": ["chart.png"],
+        "files": {name: b64(data) for name, data in {**made, **tricks}.items()},
+        "left_out": ["huge.bin"],
     }
     model = ScriptedModel(
         steps=["write_file", "write_file", "run_python"],
         args_of={
             "write_file": {"file_path": "/data/a.csv", "content": "x\n42\n"},
-            "run_python": {"code": "print(42)", "files": ["/data/a.csv"]},
+            "run_python": {"code": "print(42)"},
         },
     )
     _, results, files = await ask(queue, settings, model, fake.folder)
     assert "run_python" in model.offered
     [request] = fake.requests
     assert request["code"] == "print(42)"
-    # Only what it named, and nothing about loop.
-    assert request.keys() == {"code", "files"}
+    # Its own files, and nothing about loop.
+    assert request.keys() == {"code", "language", "files", "skills"}
+    assert (request["language"], request["skills"]) == ("python", {})
     assert {k: base64.b64decode(v) for k, v in request["files"].items()} == {
         "data/a.csv": b"x\n42\n"
     }
-    assert results[-1].startswith("42\nSaved: /out/sum.csv\nNot saved")
-    assert "chart.png" in results[-1] and "etc/passwd" in results[-1]
-    assert set(files) == {"/data/a.csv", "/out/sum.csv"}
+    assert results[-1].startswith("42\nSaved: /out/sum.csv, /chart.png\nPeople get none")
+    for name in ("huge.bin", "etc/passwd", "/abs", "skills/a"):
+        assert name in results[-1]
+    assert set(files) == {"/data/a.csv", "/out/sum.csv", "/chart.png"}
+    assert base64.b64decode(files["/chart.png"]["content"]) == made["chart.png"]
 
 
-async def test_files_that_are_not_there_are_not_asked_for(queue, settings, fake):
-    for path in ["/nope.csv", "/config/.env", "../.env"]:
-        model = ScriptedModel(steps=["run_python"], args={"code": "1", "files": [path]})
-        _, [result], _ = await ask(queue, settings, model, fake.folder)
-        assert result.startswith("Not run: there is no file")
-    assert not fake.requests
+async def test_a_command_changes_and_removes_files_for_the_next_one(queue, settings, tmp_path):
+    async with local_sandbox(tmp_path) as folder:
+        model = ScriptedModel(
+            steps=["write_file", "run_bash", "run_python", "read_file"],
+            args_of={
+                "write_file": {"file_path": "/old.txt", "content": "one\n"},
+                "run_bash": {"command": "cat old.txt; mv old.txt new.txt; printf 'a\\0b' > odd"},
+                "run_python": {
+                    "code": "import os; print(sorted(os.listdir()), open('odd').read())"
+                },
+                "read_file": {"file_path": "/odd"},
+            },
+        )
+        _, results, files = await ask(queue, settings, model, folder)
+    assert "run_bash" in model.offered
+    assert results[1] == (
+        "one\nSaved: /new.txt, /odd\n"
+        "People get none of these until you hand them over with give_files.\nRemoved: /old.txt"
+    )
+    assert results[2] == "['new.txt', 'odd'] ab"
+    assert set(files) == {"/new.txt", "/odd"} and "a" in results[3]
 
 
-async def test_a_conversation_cannot_name_the_files_of_another(queue, settings, fake):
+async def test_a_conversation_does_not_get_the_files_of_another(queue, settings, fake):
     write = {"file_path": "/mine.csv", "content": "private"}
     model = ScriptedModel(steps=["write_file"], args=write)
     await ask(queue, settings, model, fake.folder)
-    model = ScriptedModel(steps=["run_python"], args={"code": "1", "files": ["/mine.csv"]})
-    _, [result], _ = await ask(queue, settings, model, fake.folder)
-    assert "there is no file /mine.csv" in result
-    assert not fake.requests
+    model = ScriptedModel(steps=["run_python"], args={"code": "1"})
+    await ask(queue, settings, model, fake.folder)
+    assert [request["files"] for request in fake.requests] == [{}]
+
+
+async def test_what_is_too_large_stays_behind_and_is_named(queue, settings, fake, monkeypatch):
+    monkeypatch.setattr(sandbox, "WORK_BYTES", 10)
+    fake.answer = {"status": "finished", "files": {"b": b64(b"x" * 9), "c": b64(b"x")}}
+    args = {"file_path": "/a", "content": "1234"}
+    more = {"file_path": "/large", "content": "x" * 11}
+    model = ScriptedModel(steps=["write_file", "run_python"], args=args, args_of={})
+    model.args_of["run_python"] = {"code": "1"}
+    thread, _, _ = await ask(queue, settings, model, fake.folder)
+    model.args_of["write_file"] = more
+    _, results, files = await ask(queue, settings, model, fake.folder, thread=thread)
+    assert set(files) == {"/a", "/c", "/large"}
+    assert "Not saved" in results[1] and "'b'" in results[1]
+    assert fake.requests[1]["files"].keys() == {"a", "c"}
+    assert "Not there for the code, as all is too large together: '/large'" in results[-1]
+
+
+def test_skills_that_the_code_names_go_first(monkeypatch):
+    monkeypatch.setattr(sandbox, "SKILL_BYTES", 10)
+    files = {"one/SKILL.md": b"x" * 6, "two/SKILL.md": b"x" * 5, "two/a": b"x"}
+    assert sandbox._fitting(files, "ls") == ({"one/SKILL.md": b"x" * 6}, ["two"])
+    fitting, without = sandbox._fitting(files, "ls /skills/two")
+    assert (fitting.keys(), without) == ({"two/SKILL.md", "two/a"}, ["one"])
 
 
 async def test_without_the_sandbox_the_rest_goes_on(queue, settings, tmp_path):
@@ -122,6 +171,7 @@ async def test_agents_that_read_strangers_text_cannot_run_code(queue, fake):
     for name in agents.keys() - {"assistant"}:
         tools = agents[name].get_graph().nodes.get("tools")
         assert tools is None or "run_python" not in tools.data.tools_by_name, name
+        assert tools is None or "run_bash" not in tools.data.tools_by_name, name
     assert "run_python" in agents["assistant"].get_graph().nodes["tools"].data.tools_by_name
     assert "run_python" in CustomBuilder(model, queue, None, fake.folder).tools
 
@@ -134,8 +184,10 @@ async def test_agents_that_read_strangers_text_cannot_run_code(queue, fake):
         b"[" * 100_000,
         {"status": "hacked"},
         {"status": "finished", "output": "x" * 30_000},
-        {"status": "finished", "files": {f"{i}": "" for i in range(21)}},
+        {"status": "finished", "files": {f"{i}": "" for i in range(101)}},
         {"status": "finished", "files": {"a": {"b": "c"}}},
+        {"status": "finished", "files": {"a": "not base64"}},
+        {"status": "finished", "gone": "a"},
         {"status": "busy"},
         b"x" * (sandbox.ANSWER_BYTES + 1),
     ],
@@ -175,7 +227,7 @@ async def test_sockets_of_sandboxes_that_are_gone_are_passed_over(fake, tmp_path
 
 
 async def test_too_much_is_not_sent(fake):
-    with pytest.raises(SandboxError, match="larger"):
+    with pytest.raises(SandboxError, match="too large"):
         await run_code(fake.folder, "1", {"a": b"x" * sandbox.SENT_BYTES})
     assert not fake.requests
 
@@ -186,19 +238,27 @@ def test_names_of_files_that_come_back():
         assert safe_path(name) is None, name
 
 
-def run_inside(tmp_path, code: str, files: dict[str, bytes] | None = None, seconds=10) -> dict:
-    work, scratch = tmp_path / "work", tmp_path / "scratch"
-    work.mkdir()
-    scratch.mkdir()
-    sent = {name: base64.b64encode(data).decode() for name, data in (files or {}).items()}
+def run_inside(
+    tmp_path, code: str, files: dict[str, bytes] | None = None, seconds=10, **more
+) -> dict:
+    sent = {name: b64(data) for name, data in (files or {}).items()}
+    return run_request(tmp_path, {"code": code, "files": sent, **more}, seconds)
+
+
+def run_request(tmp_path, request: dict, seconds=10) -> dict:
+    work, scratch, skills = tmp_path / "work", tmp_path / "scratch", tmp_path / "skills-there"
+    for folder in (work, scratch, skills):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
     places = {
         "SANDBOX_WORK": str(work),
         "SANDBOX_SCRATCH": str(scratch),
+        "SANDBOX_SKILLS": str(skills),
         "SANDBOX_SECONDS": str(seconds),
     }
     done = subprocess.run(
         [sys.executable, INSIDE],
-        input=json.dumps({"code": code, "files": sent}).encode(),
+        input=json.dumps(request).encode(),
         capture_output=True,
         env={"PATH": os.environ["PATH"], **places},
         check=True,
@@ -206,14 +266,44 @@ def run_inside(tmp_path, code: str, files: dict[str, bytes] | None = None, secon
     return json.loads(done.stdout)
 
 
-def test_inside_returns_only_new_and_changed_text_files(tmp_path):
+@asynccontextmanager
+async def local_sandbox(tmp_path):
+    """Runs the code for real, but on this computer. Only for the code of tests."""
+
+    async def serve(reader, writer):
+        request = json.loads(await reader.read())
+        writer.write(json.dumps(await asyncio.to_thread(run_request, tmp_path, request)).encode())
+        writer.close()
+
+    folder = tmp_path / "sockets"
+    folder.mkdir()
+    async with await asyncio.start_unix_server(serve, folder / "one.sock"):
+        yield str(folder)
+
+
+def test_inside_runs_scripts_of_skills_and_leaves_them_out(tmp_path):
+    script = b'#!/bin/bash\necho "$1" > made.txt; echo x > "$SANDBOX_SKILLS/new"\n'
+    code = 'rm a; "$SANDBOX_SKILLS/up/scripts/go.sh" hello; exit 3'
+    skills = {"up/scripts/go.sh": b64(script)}
+    result = run_inside(tmp_path, code, {"a": b"1", "b": b""}, language="bash", skills=skills)
+    assert result == {
+        "status": "failed",
+        "output": "",
+        "files": {"made.txt": b64(b"hello\n")},
+        "left_out": [],
+        "gone": ["a"],
+    }
+
+
+def test_inside_returns_only_new_and_changed_files(tmp_path):
     code = """
 import os
 print(open("in/a").read())
 open("in/b", "w").write("changed")
 open("new", "w").write("new")
 open("picture", "wb").write(b"\\xff\\xfe")
-open("big", "w").write("x" * 1_000_001)
+open("big", "w").write("x" * 10_000_001)
+open("empty", "w")
 os.symlink("/etc/passwd", "link")
 os.mkfifo("pipe")
 """
@@ -221,8 +311,14 @@ os.mkfifo("pipe")
     assert result == {
         "status": "finished",
         "output": "hello\n",
-        "files": {"in/b": "changed", "new": "new"},
-        "left_out": ["big", "picture"],
+        "files": {
+            "empty": "",
+            "in/b": b64(b"changed"),
+            "new": b64(b"new"),
+            "picture": b64(b"\xff\xfe"),
+        },
+        "left_out": ["big"],
+        "gone": [],
     }
 
 

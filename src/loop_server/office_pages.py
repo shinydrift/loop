@@ -1,8 +1,11 @@
 """The pages of the web application on what is the same for the whole team. See office.py."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import FastAPI, Request
@@ -10,10 +13,11 @@ from fastapi.responses import RedirectResponse, Response
 
 from loop_server.connect import HEADERS
 from loop_server.custom import Refused
-from loop_server.forms import Form, first, reader
+from loop_server.forms import BadForm, Form, first, read_upload, reader
 from loop_server.keys import Keys
 from loop_server.office import MAY, Office
 from loop_server.personal import Personal, shown_code
+from loop_server.skills import BadSkill, package, unzip
 from loop_server.traces import ITSELF
 from loop_server.tuning import LIMITS
 from loop_server.visits import Visitor
@@ -89,6 +93,44 @@ def add(
         if first(form, "do") == "add" and await office.skill(visitor, name):
             return refused(visitor, "There is a skill with that name. Choose another one.")
         return await change(visitor, form, SKILLS, "save_skill", args, f"{SKILLS}/{name}")
+
+    @app.post(f"{SKILLS}/files")
+    async def upload_skill(request: Request) -> Response:
+        """A whole skill, or changes to the files of one. Made at once: a new skill is not in use
+        yet, and for the others the page asks first."""
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        try:
+            # Before all of it is read.
+            if not visitor.is_admin:
+                raise BadForm("Only an admin can change this.", 403)
+            sent = await read_upload(request, visitor)
+            name = sent.name
+            if sent.do == "files":
+                changes = {**sent.files, **dict.fromkeys(sent.remove)}
+                await office.change_skill_files(visitor, name, changes, sent.seen)
+            else:
+                found = package(await _unpacked(sent.files))
+                if sent.do == "replace" and found.name != name:
+                    raise Refused(f"This one is called {found.name}, not {name}.")
+                seen = sent.seen if sent.do == "replace" else "none"
+                await office.upload_skill(visitor, found, seen)
+                name = found.name
+        except BadForm as error:
+            return refused(visitor, str(error), error.status)
+        except (Refused, BadSkill) as error:
+            return refused(visitor, str(error))
+        return RedirectResponse(f"{SKILLS}/{name}", 303, HEADERS)
+
+    @app.get(f"{SKILLS}/{{name}}/files/{{path:path}}")
+    async def skill_file(request: Request, name: str, path: str) -> Response:
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        if (data := await office.skill_file(name, path)) is None:
+            return refused(visitor, "There is no such file.", 404)
+        return download(data, path)
 
     # People
 
@@ -241,6 +283,26 @@ def add(
             raise Refused("There is no such change.")
         except Refused as error:
             return refused(visitor, error)
+
+
+async def _unpacked(files: dict[str, bytes]) -> dict[str, bytes]:
+    """Those in a zip file, if that is all there is."""
+    if len(files) == 1:
+        [(path, data)] = files.items()
+        if PurePosixPath(path).suffix.lower() in (".zip", ".skill"):
+            return await asyncio.to_thread(unzip, data)
+    return files
+
+
+def download(data: bytes, path: str) -> Response:
+    """To save, never to show: it could be a page with a script."""
+    name = quote(PurePosixPath(path).name)
+    headers = {
+        **HEADERS,
+        "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+        "X-Content-Type-Options": "nosniff",
+    }
+    return Response(data, media_type="application/octet-stream", headers=headers)
 
 
 def to_you(text: str) -> str:

@@ -30,6 +30,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg import AsyncConnection
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import class_row
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import Field, ValidationError, model_validator
 
@@ -818,7 +819,9 @@ async def evaluate(
     """
     person_settings, reach = person_settings or settings, reach or Reach()
     # As they are now, and apart from the live database.
-    shared = replace(reach.skills, pool=None) if reach.skills else make_skills(settings)
+    shared = make_skills(settings)
+    if reach.skills:
+        shared = replace(reach.skills, pool=None, kept=reach.skills.pool)
     _check(cases, shared, subject, reach)
     # The relay starts a Claude Code for each answer, and also has to serve the live server.
     on_plan = any(used.uses_plan for used in (settings, judge_settings, person_settings))
@@ -925,9 +928,12 @@ async def _copy_skills(pool: AsyncConnectionPool, shared: Skills) -> None:
     async with pool.connection() as conn:
         for one in shared.written.values():
             await conn.execute(
-                "insert into skill_versions (name, description, text, is_removed, saved_by) "
-                "values (%s, %s, %s, %s, %s)",
-                (one.name, one.description, one.text, one.is_removed, one.saved_by),
+                "insert into skill_versions (name, description, text, is_removed, saved_by, "
+                "header, files) values (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    *(one.name, one.description, one.text, one.is_removed, one.saved_by),
+                    *(Jsonb(one.header), None if one.files is None else Jsonb(one.files)),
+                ),
             )
 
 

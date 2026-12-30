@@ -2,6 +2,7 @@
 
 The sandbox is gVisor: a kernel written in Go that stands between the code and the real kernel.
 The code sees no network, no secrets, nothing of other runs, and only the files sent with it.
+Its one way out is a socket through which it can ask for packages. See packages/server.py.
 This part holds none of loop's code or settings either, so there is little to find for code that
 breaks out. It needs nothing but Python itself.
 
@@ -28,14 +29,26 @@ FOLDER = Path("/run/sandbox")
 SOCKET = FOLDER / f"{socket.gethostname()}.sock"
 BUNDLE = Path("/tmp/bundle")
 STATE = Path("/tmp/runsc")
+# Empty if the part that fetches packages does not run.
+PACKAGES = "/run/packages"
+# inside.py listens there.
+REGISTRY = "http://127.0.0.1:3141"
 
-# inside.py ends the code after 30 seconds. This is for when the code stops inside.py from that.
-RUN_SECONDS = 45
+# inside.py ends the code after 120 seconds. This is for when the code stops inside.py from that.
+RUN_SECONDS = 140
 READ_SECONDS = 10
-REQUEST_BYTES = 8_000_000
-RESPONSE_BYTES = 4_000_000
+REQUEST_BYTES = 40_000_000
+RESPONSE_BYTES = 16_000_000
 
 MB = 1024 * 1024
+LIMITS = {
+    # Python and all else stop here, with an error that the agent can read. Node reserves much more
+    # than it uses, so node.sh raises the limit for it. Above that, only the container's counts.
+    "RLIMIT_AS": (1536 * MB, 8192 * MB),
+    "RLIMIT_NPROC": (64, 64),
+    "RLIMIT_NOFILE": (256, 256),
+    "RLIMIT_CORE": (0, 0),
+}
 CONFIG = {
     "ociVersion": "1.0.0",
     "process": {
@@ -43,24 +56,37 @@ CONFIG = {
         "args": ["python3", "-I", "/opt/inside.py"],
         # Exactly these. Nothing is passed on from this server's own environment.
         "env": [
-            "PATH=/usr/local/bin:/usr/bin:/bin",
+            # First what the code installed.
+            "PATH=/tmp/.local/bin:/usr/local/bin:/usr/bin:/bin",
             "HOME=/tmp",
-            "PYTHONPATH=/work:/opt/packages",
+            "PYTHONPATH=/work",
             "PYTHONDONTWRITEBYTECODE=1",
             "PYTHONUNBUFFERED=1",
             "OPENBLAS_NUM_THREADS=1",
+            "MPLCONFIGDIR=/tmp/matplotlib",
+            "LANG=C.UTF-8",
+            f"PIP_INDEX_URL={REGISTRY}/pypi/simple/",
+            "PIP_DISABLE_PIP_VERSION_CHECK=1",
+            "PIP_NO_CACHE_DIR=1",
+            "PIP_RETRIES=1",
+            f"UV_DEFAULT_INDEX={REGISTRY}/pypi/simple/",
+            "UV_PYTHON_DOWNLOADS=never",
+            "UV_CONCURRENT_DOWNLOADS=8",
+            f"NPM_CONFIG_REGISTRY={REGISTRY}/npm/",
+            # So that "npm install -g" works, and what it installs is found.
+            "NPM_CONFIG_PREFIX=/tmp/.local",
+            "NODE_PATH=/tmp/.local/lib/node_modules",
+            "NPM_CONFIG_AUDIT=false",
+            "NPM_CONFIG_FUND=false",
+            "NPM_CONFIG_UPDATE_NOTIFIER=false",
+            "NPM_CONFIG_FETCH_RETRIES=1",
+            "NPM_CONFIG_MAXSOCKETS=8",
         ],
         "cwd": "/work",
         "capabilities": {},
         "noNewPrivileges": True,
         "rlimits": [
-            {"type": kind, "hard": limit, "soft": limit}
-            for kind, limit in {
-                "RLIMIT_AS": 768 * MB,
-                "RLIMIT_NPROC": 64,
-                "RLIMIT_NOFILE": 256,
-                "RLIMIT_CORE": 0,
-            }.items()
+            {"type": kind, "soft": soft, "hard": hard} for kind, (soft, hard) in LIMITS.items()
         ],
     },
     "root": {"path": "/rootfs", "readonly": True},
@@ -72,10 +98,17 @@ CONFIG = {
                 "destination": path,
                 "type": "tmpfs",
                 "source": "tmpfs",
-                "options": ["nosuid", "nodev", "mode=1777", "size=64m"],
+                "options": ["nosuid", "nodev", "mode=1777", f"size={size}m"],
             }
-            for path in ("/tmp", "/work")
+            # Packages go to the first, or with npm to the second.
+            for path, size in (("/tmp", 400), ("/work", 256), ("/skills", 64))
         ),
+        {
+            "destination": PACKAGES,
+            "type": "bind",
+            "source": PACKAGES,
+            "options": ["bind", "ro", "nosuid", "nodev", "noexec"],
+        },
     ],
     "linux": {"namespaces": [{"type": t} for t in ("pid", "mount", "ipc", "network", "uts")]},
 }
@@ -88,6 +121,8 @@ RUNSC = [
     "--ignore-cgroups",
     # Files are opened by a separate process, so gVisor's kernel itself has no access to any.
     "--directfs=false",
+    # Lets the code connect to the socket for packages, the only one that it can see.
+    "--host-uds=open",
 ]
 
 log = logging.getLogger("sandbox")

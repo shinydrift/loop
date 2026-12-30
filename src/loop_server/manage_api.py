@@ -5,21 +5,25 @@ It goes by the same rules as the web application, for the person whose key it is
 at once, as whoever sends it knows what is in it. Signing in at other systems stays in the browser.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from loop_server.asking import can_be_asked
 from loop_server.custom import CustomAgent, Person, Refused
 from loop_server.desk import Desk, differences
+from loop_server.forms import BadForm, body_of
 from loop_server.manage import to_save
 from loop_server.office import Link, Office, SkillRow
-from loop_server.office_pages import to_you
+from loop_server.office_pages import download, to_you
 from loop_server.roles import Role
+from loop_server.skills import MAX_BYTES, BadSkill, package, unzip
 from loop_server.traces import ITSELF
 from loop_server.visits import Visitor
 
@@ -141,6 +145,13 @@ class SkillView(BaseModel):
     saved_by: str
     saved_at: datetime | None
     text: str
+    license: str
+    compatibility: str
+    metadata: dict[str, str]
+    # The tools that its author wants to run without a question. loop goes by its own rules.
+    allowed_tools: list[str]
+    # The size of each other file, by its path.
+    files: dict[str, int]
 
 
 class PersonView(BaseModel):
@@ -393,6 +404,46 @@ def manage_router(
         await shown_skill(visitor, name)
         await change(visitor, "remove_skill", {"name": name})
 
+    async def sent_file(request: Request) -> bytes:
+        try:
+            return bytes(await body_of(request, MAX_BYTES, "This file is too large."))
+        except BadForm as error:
+            raise HTTPException(error.status, str(error)) from None
+
+    zipped = {"requestBody": {"content": {"application/zip": {}}, "required": True}}
+    any_file = {"requestBody": {"content": {"application/octet-stream": {}}, "required": True}}
+
+    @router.post("/skills", status_code=201, openapi_extra=zipped)
+    async def upload_skill(visitor: Admin, request: Request, replace: bool = False) -> SkillView:
+        """Add a whole skill: a zip file with a SKILL.md and all its other files. With replace, it
+        takes the place of the one with the same name."""
+        try:
+            found = package(await asyncio.to_thread(unzip, await sent_file(request)))
+        except BadSkill as error:
+            raise Refused(str(error)) from None
+        seen = await office.admin.seen(found.name) if replace else "none"
+        await office.upload_skill(visitor, found, seen)
+        return await shown_skill(visitor, found.name)
+
+    @router.get("/skills/{name}/files/{path:path}")
+    async def read_skill_file(visitor: Reader, name: str, path: str) -> Response:
+        """What is in one of its files. SKILL.md has all but those."""
+        if (data := await office.skill_file(name, path)) is None:
+            raise HTTPException(404, "No such file")
+        return download(data, path)
+
+    @router.put("/skills/{name}/files/{path:path}", openapi_extra=any_file)
+    async def save_skill_file(visitor: Admin, name: str, path: str, request: Request) -> SkillView:
+        """Add a file, or replace the one at this path."""
+        await shown_skill(visitor, name)
+        await office.change_skill_files(visitor, name, {path: await sent_file(request)})
+        return await shown_skill(visitor, name)
+
+    @router.delete("/skills/{name}/files/{path:path}", status_code=204)
+    async def remove_skill_file(visitor: Admin, name: str, path: str) -> None:
+        await shown_skill(visitor, name)
+        await office.change_skill_files(visitor, name, {path: None})
+
     # People
 
     @router.get("/people")
@@ -495,7 +546,10 @@ def manage_router(
 
 
 def _skill(row: SkillRow) -> SkillView:
-    return SkillView(**{name: getattr(row, name) for name in SkillView.model_fields})
+    fields = {name: getattr(row, name) for name in SkillView.model_fields if hasattr(row, name)}
+    fields |= asdict(row.header)
+    fields["files"] = {path: one.size for path, one in row.files.items()}
+    return SkillView(**fields)
 
 
 def _connection(link: Link) -> ConnectionView:

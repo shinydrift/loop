@@ -262,6 +262,8 @@ class SlackSettings(Settings):
     slack_bot_token: SecretStr
     # An app-level token with connections:write: starts with "xapp-".
     slack_app_token: SecretStr
+    # The web application, for links to it. See UiSettings.
+    ui_url: str = ""
 
 
 class GitHubSettings(Settings):

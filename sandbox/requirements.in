@@ -1,2 +1,19 @@
+# What the code can import. To add a package, name it here, run the command at the top of
+# requirements.txt, and build the sandbox again.
+beautifulsoup4
+defusedxml
+jinja2
+lxml
+markdown
+matplotlib
 numpy
+openpyxl
 pandas
+pillow
+pypdf
+python-docx
+python-pptx
+pyyaml
+reportlab
+# Runs scripts that name their packages themselves.
+uv

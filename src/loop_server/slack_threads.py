@@ -19,6 +19,9 @@ from psycopg_pool import AsyncConnectionPool
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
+from loop_server.received import plain_name
+from loop_server.slack_files import name_of
+
 log = logging.getLogger(__name__)
 
 PAGE = 200
@@ -54,6 +57,8 @@ class Unread:
     by_others: bool = False
     # Whether it need not be read again.
     is_read: bool = True
+    # What was attached there, the newest first.
+    files: tuple[dict[str, Any], ...] = ()
 
 
 class SlackThreads:
@@ -104,7 +109,8 @@ class SlackThreads:
             shown.insert(1, f"({count} messages in between are left out, as the thread is long.)")
         authors = {message.get("user") for message in kept}
         text = "\n".join([HEADING, *shown])
-        return Unread(text, by_others=bool(authors - {event["user"], me}))
+        files = tuple(file for one in reversed(kept) for file in one.get("files") or ())
+        return Unread(text, by_others=bool(authors - {event["user"], me}), files=files)
 
     async def _fetch(
         self, event: dict[str, Any], after: Decimal
@@ -158,7 +164,7 @@ def text_of(message: dict[str, Any]) -> str:
         text = "\n".join(p.get("text") or p.get("fallback") or "" for p in parts)
     text = html.unescape(text).strip()
     if files := message.get("files"):
-        text += f"\n[{len(files)} attached file(s), which you cannot open]"
+        text += f"\n[Attached: {', '.join(plain_name(name_of(file)) for file in files)}]"
     return text.strip()
 
 

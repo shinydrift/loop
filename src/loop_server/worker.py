@@ -15,7 +15,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 from psycopg import AsyncConnection
 
-from loop_server import pulls
+from loop_server import pulls, received
 from loop_server.admin import Admin
 from loop_server.agents import Built
 from loop_server.asking import ASKED, whom_to_ask
@@ -96,8 +96,15 @@ async def execute(
                 text = f"Earlier in this conversation:\n{part.handover}\n\nNow:\n{text}"
             message = HumanMessage(text, id=str(run.id))
             new_input = {"messages": [*without_old_notes(earlier), message]}
+            files = state.values.get("files") or {}
             if part.carries_files and not earlier:
-                new_input["files"] = await _files_before(agent, run, part)
+                files = new_input["files"] = await _files_before(agent, run, part)
+            async with conversations.pool.connection() as conn:
+                came = await received.with_run(conn, run.id)
+            if came:
+                placed, told = received.place(came, files)
+                message.content = f"{text}\n\n{told}"
+                new_input["files"] = {**new_input.get("files", {}), **placed}
         # "sync" saves each step before the next one begins.
         if run.is_live:
             async with Writer(conversations.pool, run.id) as writer:
@@ -289,6 +296,9 @@ class Worker:
             meter.use(self.models.settings_for(chosen))
         if self.build_custom and run.agent.startswith(PREFIX):
             others = {"model": self.models.get(chosen)} if chosen else {}
+            async with self.queue.pool.connection() as conn:
+                if await received.came_to(conn, run.thread_id):
+                    others["with_files"] = True
             built = await self.build_custom(run.agent, run.requested_by, **others)
             agent, is_own, knows = built.graph, built.is_own, built.knows
             without_notes = built.without_notes

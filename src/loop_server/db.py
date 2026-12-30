@@ -275,10 +275,12 @@ class RunQueue:
         agent: str = "assistant",
         others_wrote: bool = False,
         is_live: bool = False,
+        also: Callable[[AsyncConnection, UUID], Awaitable[None]] | None = None,
     ) -> Run:
         """Add a run. Repeating an idempotency key returns the first run.
 
         others_wrote says that the message quotes people who did not ask for anything.
+        also: saves what belongs to a new run before a worker can take it.
         """
         new_thread = thread_id or uuid4()
         async with self.pool.connection() as conn, conn.transaction():
@@ -289,6 +291,8 @@ class RunQueue:
             )
             if run and others_wrote:
                 await note_outside_text(conn, run.id)
+            if run and also:
+                await also(conn, run.id)
             if run:
                 return run
             cur = conn.cursor(row_factory=class_row(Run))

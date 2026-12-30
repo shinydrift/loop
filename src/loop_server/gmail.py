@@ -23,9 +23,10 @@ from aiohttp import web
 
 from loop_server.config import GmailClientSettings
 from loop_server.db import RunQueue
-from loop_server.email import Email, EmailWatcher, OwnerIsAnswering
+from loop_server.email import Attachment, Email, EmailWatcher, OwnerIsAnswering
 from loop_server.formats import for_email
 from loop_server.google import TOKEN_URL, GoogleSignIn
+from loop_server.received import NotFetched
 from loop_server.signin import SignIns
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ API = "https://gmail.googleapis.com/gmail/v1/users/me"
 BATCH = 20
 # Gmail limits the calls per minute, so these add up to more than one.
 WAITS = (5, 10, 20, 30)
+# A picture that is shown in the text of an email and smaller than this says nothing.
+LOGO_BYTES = 20_000
 
 
 class GmailError(Exception):
@@ -144,7 +147,18 @@ class Gmail:
             body=body_text(message["payload"]),
             earlier="\n\n".join(before),
             headers=[(h["name"], h["value"]) for h in message["payload"].get("headers", [])],
+            attachments=attachments(message["payload"]),
         )
+
+    async def attachment(self, message_id: str, attachment: Attachment) -> bytes:
+        if attachment.data is not None:
+            return attachment.data
+        try:
+            found = await self._call("GET", f"messages/{message_id}/attachments/{attachment.id}")
+            return as_bytes(found["data"])
+        except (GmailError, KeyError, ValueError) as error:
+            log.warning("could not fetch an attachment: %s", error)
+            raise NotFetched("Gmail did not give it out") from None
 
     async def save_draft(self, conversation: str, message_id: str, body: str) -> None:
         thread = await self._thread(conversation)
@@ -357,8 +371,36 @@ def body_text(payload: dict[str, Any]) -> str:
     return html_text("\n".join(found["text/html"]))
 
 
+def attachments(payload: dict[str, Any]) -> list[Attachment]:
+    """The files of a message, but not the small pictures in the signatures of companies."""
+    found: list[Attachment] = []
+
+    def walk(part: dict[str, Any]) -> None:
+        body = part.get("body", {})
+        names = {header["name"].lower() for header in part.get("headers", [])}
+        size = body.get("size") or 0
+        is_logo = (
+            part.get("mimeType", "").startswith("image/")
+            and "content-id" in names
+            and size < LOGO_BYTES
+        )
+        if part.get("filename") and not is_logo:
+            data = as_bytes(body["data"]) if body.get("data") else None
+            if data is not None or body.get("attachmentId"):
+                found.append(Attachment(part["filename"], size, body.get("attachmentId", ""), data))
+        for child in part.get("parts", []):
+            walk(child)
+
+    walk(payload)
+    return found
+
+
+def as_bytes(data: str) -> bytes:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+
+
 def decode(data: str) -> str:
-    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode(errors="replace")
+    return as_bytes(data).decode(errors="replace")
 
 
 class _Text(HTMLParser):

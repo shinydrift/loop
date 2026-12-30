@@ -84,9 +84,8 @@ def build_agents(
     github = services.github_tools(queue.pool, sign_ins) if ready else []
     if stand_in:
         github = stand_in(github)
-    code = sandbox.sandbox_tools(sandbox_folder) if sandbox_folder else []
     instructions = INSTRUCTIONS
-    if code:
+    if sandbox_folder:
         instructions += sandbox.INSTRUCTIONS
     if github:
         instructions += GITHUB_INSTRUCTIONS
@@ -101,7 +100,7 @@ def build_agents(
         instructions += knowledge.ABOUT
     if written:
         instructions += documents.ABOUT
-    opening, admins = [], None
+    opening, admins, having = [], None, None
     if shared:
         instructions += skills.ABOUT
         # Admins can change both while this runs. Without a database for skills, as when scoring,
@@ -113,6 +112,8 @@ def build_agents(
             instructions += skills.INSTRUCTIONS
             having = admins.having if admins else skills.has(shared, assistant_skills)
             opening = [skills.open_tool(having)]
+    attach = skills.attach(having) if having else None
+    code = sandbox.sandbox_tools(sandbox_folder, queue.pool, attach) if sandbox_folder else []
     connecting = None
     if connected:
         instructions += connection_admin.ABOUT
@@ -129,6 +130,7 @@ def build_agents(
             instructions,
             refusal=rules.refusal,
             preview=rules.preview,
+            having=having,
         ),
     }
     for name, access, instructions in (
@@ -143,8 +145,8 @@ def build_agents(
         (memory.DREAMER, suggestions.ACCESS, DREAM_INSTRUCTIONS),
         (memory.TEAM_DREAMER, suggestions.TEAM_ACCESS, TEAM_INSTRUCTIONS),
     ):
-        having = [tool for tool in tools if tool.name in access]
-        agents[name] = build_agent(model, saver, queue, having, access, instructions)
+        some = [tool for tool in tools if tool.name in access]
+        agents[name] = build_agent(model, saver, queue, some, access, instructions)
     agents[memory.GOAL_CHECKER] = build_agent(
         model, saver, queue, goals.goal_tools(Goals(queue.pool)), goals.ACCESS, goals.INSTRUCTIONS
     )
@@ -194,9 +196,10 @@ class CustomBuilder:
     ) -> None:
         self.model = model
         self.queue = queue
+        self.sandbox_folder = sandbox_folder
         self.agents = CustomAgents(queue.pool)
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
-        self.tools["run_python"] = sandbox.sandbox_tools(sandbox_folder)
+        self.tools["run_python"] = sandbox.sandbox_tools(sandbox_folder, queue.pool)
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
         self.tools["loom"] = loom.loom_tools(queue.pool, business) if business else []
         self.edits = edits.Edits(queue, business) if business else None
@@ -219,11 +222,16 @@ class CustomBuilder:
         return await self.agents.of_run(key)
 
     async def build(
-        self, key: str, person: str | None, model: BaseChatModel | None = None
+        self,
+        key: str,
+        person: str | None,
+        model: BaseChatModel | None = None,
+        with_files: bool = False,
     ) -> Built:
         """The agent, with the access it has when it works for this person.
 
         model: one that an admin chose for it.
+        with_files: whether files came with a message, so that it needs something to open them with.
         """
         agent = await self._agent(key, person)
         # Only from the list for custom agents, whatever the database says.
@@ -246,6 +254,7 @@ class CustomBuilder:
                 log.warning("agent %s: could not load what it knows: %s", agent.name, error)
                 entries = None
         now = await self.shared.current() if self.shared and agent.skills else None
+        having = skills.has(now, agent.skills) if now else None
         # A skill that another admin wrote steers it as well. Those in the folder come from whoever
         # runs the server.
         written = [found for name in agent.skills if now and (found := now.by_admin(name))]
@@ -262,8 +271,17 @@ class CustomBuilder:
             instructions += skills.INSTRUCTIONS
             if agent.reads_strangers:
                 instructions += skills.STRANGERS
-            tools.append(skills.open_tool(skills.has(now, agent.skills)))
+            tools.append(skills.open_tool(having))
             knows += now.as_text(agent.skills)
+        # A file needs the sandbox, whether it is a skill's or came with a message. The sandbox
+        # reaches only packages. But where strangers start the agent, only an admin gives it tools.
+        brings = with_files or (now and now.bring_code(agent.skills))
+        brings = brings and self.sandbox_folder and not agent.reads_strangers
+        if "run_python" in names or brings:
+            code = sandbox.sandbox_tools(
+                self.sandbox_folder, self.queue.pool, skills.attach(having) if having else None
+            )
+            tools = [tool for tool in tools if tool.name not in sandbox.ACCESS] + code
         allowed = {tool.name: custom.access(tool.name, is_own, trusted) for tool in tools}
         connected = await self.connected.tools_for(chosen) if self.connected else []
         if connected:
@@ -271,8 +289,8 @@ class CustomBuilder:
         for tool, usual in connected:
             tools.append(tool)
             allowed[tool.name] = usual if is_own or tool.name in trusted else Access.ASK
-        if tools or not agent.reads_strangers:
-            # Long answers of tools, and what comes with a skill, are kept as files.
+        if tools or with_files or not agent.reads_strangers:
+            # Long answers of tools, and what comes with a skill or a message, are kept as files.
             allowed |= FILE_ACCESS
         if agent.watches_inbox:
             tools += email.email_tools(self.queue)
@@ -288,5 +306,6 @@ class CustomBuilder:
             instructions,
             refusal=self.changes and self.changes.refusal,
             preview=self._preview,
+            having=having,
         )
         return Built(graph, is_own, knows, agent.without_notes)

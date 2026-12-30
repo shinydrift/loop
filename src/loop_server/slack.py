@@ -6,7 +6,7 @@ It connects out to Slack (Socket Mode), so it needs no public address.
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -21,7 +21,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetryHandler
 from slack_sdk.web.async_client import AsyncWebClient
 
-from loop_server import email, leavers, pulls
+from loop_server import email, leavers, pulls, received
 from loop_server.asking import TOLD, can_be_asked
 from loop_server.config import SlackSettings
 from loop_server.connections import (
@@ -49,6 +49,7 @@ from loop_server.db import (
     log_event,
 )
 from loop_server.formats import pieces
+from loop_server.given import Given, contents, files_with
 from loop_server.oauth import Failed
 from loop_server.people import as_person
 from loop_server.plan import PlanUsedUp
@@ -62,6 +63,7 @@ from loop_server.signin import (
     SignIns,
     make_sign_ins,
 )
+from loop_server.slack_files import wanted
 from loop_server.slack_threads import SlackThreads, Unread, text_of
 from loop_server.suggestions import DAYS, SUGGESTED, Suggestion, decide, of_night
 from loop_server.tuning import LIMITS, Tuning, amount, dollars
@@ -127,6 +129,8 @@ LINK_SITES = """array(select links_to from connections
                        where p.thread_id = r.thread_id)) as found_links"""
 
 # Slack errors worth another try. Any other means the message can never be posted.
+CAREFUL = "The agent read what others wrote, so open files with care."
+
 PASSING_ERRORS = {
     "fatal_error",
     "internal_error",
@@ -162,6 +166,7 @@ async def run_slack(queue: RunQueue, settings: SlackSettings, stop: asyncio.Even
         await Delivery(
             queue,
             client,
+            settings.ui_url,
         ).serve(stop, settings.poll_seconds)
     finally:
         for task in watching:
@@ -605,6 +610,10 @@ def make_app(
                     thread_id, event, my_id, Authors(members, my_id).describe
                 )
             request = f"{sender_line(user, person)}\n{text}"
+            # Its own first, as there is not room for everything.
+            files = await received.fetch_all(
+                wanted(client, [*(event.get("files") or ()), *unread.files])
+            )
             # Slack can deliver an event twice. The key makes the second one do nothing.
             run = await queue.enqueue(
                 f"{request}\n\n{unread.text}" if unread.text else request,
@@ -613,6 +622,7 @@ def make_app(
                 person,
                 agent,
                 others_wrote=unread.by_others,
+                also=lambda conn, run_id: received.save(conn, run_id, files),
             )
             if in_thread and unread.is_read:
                 await threads.mark_read(thread_id, ts)
@@ -912,9 +922,10 @@ class Delivery:
     A crash between posting and noting it posts the message twice, which beats losing it.
     """
 
-    def __init__(self, queue: RunQueue, client: AsyncWebClient) -> None:
+    def __init__(self, queue: RunQueue, client: AsyncWebClient, ui_url: str = "") -> None:
         self.queue = queue
         self.client = client
+        self.ui_url = ui_url
 
     async def serve(self, stop: asyncio.Event, poll_seconds: float) -> None:
         while not stop.is_set():
@@ -1023,8 +1034,8 @@ class Delivery:
     async def deliver_run(self) -> bool:
         run = await self._post_next(
             f"""
-            select r.id, r.id as run_id, r.agent, r.status, r.output, r.error, r.outside_text,
-                   r.idempotency_key, c.channel, c.thread_ts, {LINK_SITES},
+            select r.id, r.id as run_id, r.thread_id, r.agent, r.status, r.output, r.error,
+                   r.outside_text, r.idempotency_key, c.channel, c.thread_ts, {LINK_SITES},
                    exists (select 1 from pull_requests p join runs f on f.id = p.run_id
                            where f.thread_id = r.thread_id) as about_pull_request
             from runs r join slack_conversations c on c.thread_id = r.thread_id
@@ -1033,6 +1044,7 @@ class Delivery:
             """,
             "update runs set delivered_at = now() where id = %s",
             self._answer,
+            self._post_files,
         )
         # Only once the answer is noted as delivered, as receive() checks that after it reacts.
         key = (run and run["idempotency_key"]) or ""
@@ -1077,11 +1089,47 @@ class Delivery:
                 log.error("Slack refused the answer of run %s: %s", row["run_id"], reason)
                 await log_event(conn, row["run_id"], "slack_refused", error=reason)
             else:
+                await self._post_files(conn, row, sent["channel"], sent["ts"])
                 await self._begin_conversation(conn, row, sent)
             await conn.execute(
                 "update runs set delivered_at = now() where id = %s", (row["run_id"],)
             )
             return True
+
+    async def _post_files(
+        self, conn, run: dict[str, Any], channel: str, thread: str | None
+    ) -> None:
+        """What was handed over with the answer, or where to get it.
+
+        The answer is posted by now, so nothing here may fail and have it posted again.
+        """
+        files = (await files_with(conn, [run["run_id"]])).get(run["run_id"])
+        if not files:
+            return
+        place = {"thread_ts": thread} if thread else {}
+        data = await contents(conn, files)
+        uploads = [{"filename": one.short, "file": data[one.id]} for one in files]
+        # Like a link in an answer, a file could send something on once it is opened.
+        about = CAREFUL if reads_others(run) else None
+        try:
+            await self.client.files_upload_v2(
+                file_uploads=uploads, channel=channel, initial_comment=about, **place
+            )
+            return
+        except Exception as error:
+            reason = error.response["error"] if isinstance(error, SlackApiError) else repr(error)
+            # "missing_scope" until an admin of Slack lets the app write files. See the README.
+            log.warning("could not upload the files of run %s: %s", run["run_id"], reason)
+        try:
+            await self.client.chat_postMessage(
+                channel=channel,
+                markdown_text=where_files_are(files, run, self.ui_url),
+                unfurl_links=False,
+                unfurl_media=False,
+                **place,
+            )
+        except Exception:
+            log.warning("could not tell where the files are", exc_info=True)
 
     async def _begin_conversation(self, conn, row: dict[str, Any], sent: Any) -> None:
         await conn.execute(
@@ -1136,6 +1184,7 @@ class Delivery:
             await conn.execute(
                 "update runs set delivered_at = now() where id = %s", (row["run_id"],)
             )
+            await self._post_files(conn, row, sent["channel"], sent["ts"])
             await self._begin_conversation(conn, row, sent)
             return True
 
@@ -1480,8 +1529,9 @@ class Delivery:
         find: str,
         mark: str,
         compose: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
+        then: Callable[..., Awaitable[None]] | None = None,
     ) -> dict[str, Any] | None:
-        """Post what is next, and return it."""
+        """Post what is next, and return it. After it is posted comes "then"."""
         async with self.queue.pool.connection() as conn, conn.transaction():
             row = await (await conn.cursor(row_factory=dict_row).execute(find)).fetchone()
             if row is None:
@@ -1504,6 +1554,9 @@ class Delivery:
                 reason = error.response["error"]
                 # On this connection, because another one would wait for the row locked here.
                 await log_event(conn, row["run_id"], "slack_refused", error=reason)
+            else:
+                if then:
+                    await then(conn, row, row["channel"], row["thread_ts"])
             await conn.execute(mark, (row["id"],))
             return row
 
@@ -1511,6 +1564,20 @@ class Delivery:
 def how_to_stop(channel: str) -> str:
     in_dm = channel.startswith("D")
     return 'say "stop" in this thread' if in_dm else 'mention me with "stop" in this thread'
+
+
+def reads_others(run: Mapping[str, Any]) -> bool:
+    return bool(run.get("outside_text") or run.get("about_pull_request"))
+
+
+def where_files_are(files: Sequence[Given], run: Mapping[str, Any], ui_url: str) -> str:
+    # Names come from the agent, so they are shown as they are and not as formatting.
+    names = ", ".join(f"`{one.short.replace('`', '')}`" for one in files)
+    place = "loop's web application"
+    if ui_url:
+        place = f"[{place}]({ui_url}/conversations/{run['thread_id']}?run={run['run_id']})"
+    careful = f" {CAREFUL}" if reads_others(run) else ""
+    return f"Files to download in {place}: {names}.{careful}"
 
 
 def result_messages(run: dict[str, Any]) -> list[dict[str, Any]]:

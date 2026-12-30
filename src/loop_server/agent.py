@@ -158,11 +158,13 @@ def build_agent(
     instructions: str = INSTRUCTIONS,
     refusal: Refusal | None = None,
     preview: Preview | None = None,
+    having: skills.Having | None = None,
 ) -> CompiledStateGraph:
+    """having: finds the skills whose files it can read."""
     if unlisted := {tool.name for tool in tools} - set(access):
         raise ValueError(f"Tools without an access rule: {', '.join(sorted(unlisted))}")
-    # The default file backend keeps the agent's files inside its saved state. It has no shell, and
-    # must not get one here, next to the secrets. Code runs in the sandbox part: see sandbox.py.
+    # The agent's files are inside its saved state. This has no shell, and must not get one here,
+    # next to the secrets. Code runs in the sandbox part: see sandbox.py.
     return create_deep_agent(
         model=model,
         tools=tools,
@@ -174,4 +176,5 @@ def build_agent(
             Context(queue.pool),
         ],
         checkpointer=checkpointer,
+        backend=skills.backend(having),
     )

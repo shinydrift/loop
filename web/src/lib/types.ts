@@ -100,6 +100,9 @@ export type Step = {
   facts: { what: string; text: string }[]
 }
 
+/** What an agent handed over with its answer. */
+export type GivenFile = { id: string; name: string; size: string }
+
 export type Conversation = {
   turn: Turn
   turns: (Turn & {
@@ -109,6 +112,7 @@ export type Conversation = {
     asked_is_text: boolean
     answer_is_text: boolean
     has_links: boolean
+    files: GivenFile[]
     bad: string
     can_test: boolean
   })[]
@@ -341,7 +345,17 @@ export type Skill = {
   text: string
   /** Goes along with a change, so that it undoes nobody else's. */
   seen: string
-  files: string[]
+  files: { path: string; size: string }[]
+  /** Files that cannot be used. */
+  left_out: string[]
+  license: string
+  /** What it says that it needs. */
+  compatibility: string
+  metadata: { name: string; value: string }[]
+  /** The tools that its author wants to run without a question. loop only shows them. */
+  allowed_tools: string[]
+  /** Whether agents that have it can run code because of it. */
+  brings_code: boolean
 }
 
 export type People = {

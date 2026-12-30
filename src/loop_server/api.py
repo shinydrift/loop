@@ -27,13 +27,14 @@ from loop_server.connections import make_connections
 from loop_server.custom import CustomAgents, Refused
 from loop_server.db import IdempotencyConflict, NotPending, Run, RunQueue, open_pool
 from loop_server.desk import Desk
+from loop_server.given import Given, contents, files_with
 from loop_server.keys import Keys
 from loop_server.knowledge import make_knowledge
 from loop_server.live import Follower
 from loop_server.manage_api import manage_router
 from loop_server.models import Models
 from loop_server.office import Office
-from loop_server.office_pages import to_you
+from loop_server.office_pages import download, to_you
 from loop_server.questions import waiting
 from loop_server.signin import make_sign_ins
 from loop_server.skills import make_skills
@@ -70,6 +71,16 @@ class RunView(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     stop_requested: bool
+
+
+class FileView(BaseModel):
+    """A file that came with the answer. Download it from /runs/{run_id}/files/{id}."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    size: int
 
 
 class ActionView(BaseModel):
@@ -441,6 +452,27 @@ def create_app(settings: ApiSettings, models: Models | None = None) -> FastAPI:
         if action is None:
             raise HTTPException(404, "No such action")
         return ActionView.model_validate(action)
+
+    async def files_of(run: Allowed) -> list[Given]:
+        async with pool.connection() as conn:
+            return (await files_with(conn, [run.id])).get(run.id, [])
+
+    Files = Annotated[list[Given], Depends(files_of)]
+
+    @app.get("/runs/{run_id}/files")
+    async def list_files(files: Files) -> list[FileView]:
+        """What the agent handed over with its answer, for people to download."""
+        return [FileView.model_validate(one) for one in files]
+
+    @app.get("/runs/{run_id}/files/{file_id}")
+    async def read_file(file_id: UUID, files: Files) -> Response:
+        for one in files:
+            if one.id == file_id:
+                async with pool.connection() as conn:
+                    data = (await contents(conn, [one])).get(one.id)
+                if data is not None:
+                    return download(data, one.name)
+        raise HTTPException(404, "No such file")
 
     @app.get("/runs/{run_id}/events")
     async def list_events(run: Allowed) -> list[EventView]:
