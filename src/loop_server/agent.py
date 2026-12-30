@@ -23,6 +23,7 @@ from loop_server import (
     sandbox,
     skills,
     tuning,
+    work,
 )
 from loop_server.context import Context
 from loop_server.conversations import Conversations, conversation_tools
@@ -110,6 +111,7 @@ def make_tools(
         *manage.manage_tools(manage.Manage(agents)),
         *offers.offer_tools(offers.Offers(agents)),
         *asking.asking_tools(RunQueue(pool), agents),
+        *work.work_tools(work.Work(pool)),
         *([skills.list_tool(shared)] if shared else []),
         *(admin.admin_tools(admins) if admins else []),
         *(connection_admin.connection_tools(connecting) if connecting else []),
@@ -146,6 +148,7 @@ ACCESS: dict[str, Access] = {
     **tuning.ACCESS,
     **asking.ACCESS,
     **sandbox.ACCESS,
+    **work.ACCESS,
     **skills.ACCESS,
     **FILE_ACCESS,
 }

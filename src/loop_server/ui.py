@@ -25,6 +25,7 @@ from loop_server import (
     office_pages,
     personal_pages,
     shell,
+    work_pages,
 )
 from loop_server.config import LOCAL_HOSTS, UiSettings
 from loop_server.connect import HEADERS, WithoutQuery
@@ -45,6 +46,7 @@ from loop_server.skills import make_skills
 from loop_server.traces import SHOWS, Traces
 from loop_server.views import payload
 from loop_server.visits import VISIT_DAYS, Visitor, Visits
+from loop_server.work import Work
 
 log = logging.getLogger(__name__)
 
@@ -321,6 +323,7 @@ def create_ui(
     agent_pages.add(app, desk, page, visitor_of, signed_out, tests)
     eval_pages.add(app, tests, traces, page, visitor_of, signed_out)
     goal_pages.add(app, watch.goals, settings, page, visitor_of, signed_out)
+    work_pages.add(app, Work(pool), page, visitor_of, signed_out)
     improve_pages.add(app, pool, page, visitor_of, signed_out)
     office_pages.add(app, office, personal, page, visitor_of, signed_out)
     personal_pages.add(app, office, personal, page, visitor_of, signed_out)
@@ -331,7 +334,7 @@ def create_ui(
 def _own_path(path: str) -> str:
     """Where to go after signing in. Never to another site."""
     pages = LIST_PATH, agent_pages.PATH, goal_pages.PATH, *improve_pages.PATHS
-    pages += (eval_pages.PATH,)
+    pages += (eval_pages.PATH, work_pages.PATH)
     pages += (*office_pages.PATHS, *personal_pages.PATHS)
     begins = f"{HEALTH}?", *(f"{one}{sign}" for one in pages for sign in "/?")
     is_own = path in (HEALTH, *pages) or path.startswith(begins) and len(path) < 1_000

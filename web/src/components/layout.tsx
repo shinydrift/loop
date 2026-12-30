@@ -9,6 +9,7 @@ import {
   InboxIcon,
   InfinityIcon,
   LightbulbIcon,
+  ListChecksIcon,
   LogOutIcon,
   MessagesSquareIcon,
   MonitorIcon,
@@ -57,6 +58,7 @@ const GROUPS = [
     pages: [
       { title: "Conversations", path: "/conversations", icon: MessagesSquareIcon },
       { title: "Waiting for you", path: "/waiting", icon: InboxIcon },
+      { title: "Work items", path: "/work", icon: ListChecksIcon },
     ],
   },
   {

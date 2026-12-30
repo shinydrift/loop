@@ -56,12 +56,14 @@ async def person_of(pool: AsyncConnectionPool, run_id: UUID) -> str:
 
 
 async def make_private(
-    pool: AsyncConnectionPool, run_id: UUID, person: str, source: str = "other"
+    pool: AsyncConnectionPool, run_id: UUID, person: str, source: str | None = "other"
 ) -> None:
     """This part of the conversation becomes this person's alone: it will hold what they can read.
 
     When someone else goes on with the conversation, Conversations.enter begins a new part. The same
     goes for the one that the question came from, if the assistant asked, as the answer goes there.
+
+    source: where text from others comes from, or None if there is none in it.
     """
     async with pool.connection() as conn, conn.transaction():
         # Not an asker that was stopped, as someone else may be going on there by now.
@@ -81,7 +83,8 @@ async def make_private(
             # enter() prevents this. Better no answer than one that mixes two people's access.
             raise ToolException("This conversation holds what someone else's access could read.")
         # Before the call, so that a crash cannot leave the text without the mark.
-        await note_outside_text(conn, run_id, source)
+        if source:
+            await note_outside_text(conn, run_id, source)
 
 
 @asynccontextmanager

@@ -42,6 +42,8 @@ async def delete_old(pool: AsyncConnectionPool, days: int) -> int:
             "delete from bad_answers where marked_at < now() - make_interval(days => %s)",
             "update goal_checks c set reason = '' from runs r where r.id = c.run_id "
             "and c.reason <> '' and r.finished_at < now() - make_interval(days => %s)",
+            # An open one keeps what happened so far, however long it takes.
+            "delete from work_items where closed_at < now() - make_interval(days => %s)",
             "delete from findings where created_at < now() - make_interval(days => %s)",
             "update schedules set task = '' "
             "where task <> '' and ended_at < now() - make_interval(days => %s)",

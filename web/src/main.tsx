@@ -23,6 +23,7 @@ import { SettingsPage } from "@/pages/settings"
 import { SkillPage, SkillsPage } from "@/pages/skills"
 import { SuggestionsPage } from "@/pages/suggestions"
 import { WaitingPage } from "@/pages/waiting"
+import { WorkItemPage, WorkPage } from "@/pages/work"
 import "@/index.css"
 
 function Page({ payload }: { payload: Payload }) {
@@ -68,6 +69,10 @@ function Page({ payload }: { payload: Payload }) {
       return <ConnectionPage key={visitId} data={payload.data} isAdmin={isAdmin} />
     case "waiting":
       return <WaitingPage data={payload.data} />
+    case "work":
+      return <WorkPage data={payload.data} isAdmin={isAdmin} />
+    case "work_item":
+      return <WorkItemPage key={payload.data.number} data={payload.data} />
     case "note":
       return <NotePage {...payload.data} />
     case "sign_in":

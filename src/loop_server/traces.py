@@ -104,6 +104,10 @@ TOOLS = {
     "remember": "Remember a note",
     "forget": "Forget a note",
     "search_documents": "Search documents",
+    "open_work_item": "Open a work item",
+    "find_work_items": "Look up work items",
+    "update_work_item": "Update a work item",
+    "close_work_item": "Close a work item",
     "look_up_activity": "Look up what was done",
 }
 

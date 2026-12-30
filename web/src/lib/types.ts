@@ -515,6 +515,34 @@ export type Waiting = {
   offer: { text: string; seen: string } | null
 }
 
+export type WorkItem = {
+  number: number
+  objective: string
+  agent: string
+  owner: string
+  about: string
+  state: "open" | "waiting" | "done" | "dropped"
+  is_overdue: boolean
+  waiting_for: string | null
+  due: string | null
+  closed_at: string | null
+}
+
+export type WorkItems = { items: WorkItem[]; closed: boolean }
+
+export type WorkItemPage = WorkItem & {
+  done_when: string[]
+  created_at: string
+  history: {
+    what: string
+    at: string
+    by: string
+    text: string
+    waiting_for: string | null
+    link: string | null
+  }[]
+}
+
 export type Pages = {
   health: Health
   conversations: Conversations
@@ -536,6 +564,8 @@ export type Pages = {
   connections: Connections
   connection: Connection
   waiting: Waiting
+  work: WorkItems
+  work_item: WorkItemPage
   leave: { link: string }
   note: { title: string; text: string }
   sign_in: { text: string; link: string }
