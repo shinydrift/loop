@@ -69,10 +69,8 @@ DAYS = {
 }
 AS_IT_IS = "as-it-is"
 DIRECT = "Your direct messages with loop"
-# In place of days, for an agent that begins when a pull request opens.
-WATCH = "watch"
-# And for one that begins with each new email to its owner.
-INBOX = "inbox"
+# What can start an agent, besides a question: a time, a new pull request, or an email to its owner.
+SCHEDULE, PULLS, INBOX = "schedule", "pulls", "inbox"
 CHANGED_MEANWHILE = "Someone changed this agent since you opened the page. Look at it again."
 
 _RUNS = f"""
@@ -145,6 +143,7 @@ class Page:
     args: dict[str, Any]
     tools: list[Choice]
     skills: list[Choice]
+    triggers: list[str]
     days: str
     time: str
     timezone: str
@@ -271,7 +270,8 @@ class Desk:
         row = self._row(agent, visitor, role, model, runs.get(agent.id, (0, 0)))
         args = to_save(agent, visitor.person)
         days, time = _split(agent.cron)
-        days = WATCH if agent.watches else INBOX if agent.watches_inbox else days
+        on = {SCHEDULE: agent.cron, PULLS: agent.watches, INBOX: agent.watches_inbox}
+        triggers = [name for name, is_on in on.items() if is_on]
         repositories = "\n".join(agent.watches)
         runs_as = agent.runner if agent.cron or agent.watches else visitor.person
         channel = agent.channel or ""
@@ -280,6 +280,7 @@ class Desk:
             args |= {name: form.get(name, []) for name in ("tools", "skills")}
             args["instructions"] = _one(form, "instructions")
             args["without_notes"] = _one(form, "notes", _notes(args)) == "no"
+            triggers = form.get("triggers", triggers)
             days, time = _one(form, "days", days), _one(form, "time", time)
             timezone = _one(form, "timezone", timezone)
             repositories = _one(form, "repositories", repositories)
@@ -295,6 +296,7 @@ class Desk:
             args=args,
             tools=await self.tools(args["tools"], only),
             skills=await self.skills_to_pick(args["skills"]),
+            triggers=triggers,
             days=days,
             time=time,
             timezone=timezone,
@@ -439,23 +441,10 @@ class Desk:
             # A form cannot tell none from not there.
             if part in ("", one):
                 args[one] = form.get(one, [])
-        days = _one(form, "days", AS_IT_IS)
-        if days != AS_IT_IS:
-            args["cron"], args["timezone"], args["watch_repositories"] = None, "UTC", []
-            args["watch_inbox"] = days == INBOX
-        if days == WATCH:
-            names = re.split(r"[\s,]+", _one(form, "repositories"))
-            args["watch_repositories"] = [name for name in names if name]
-            if not args["watch_repositories"]:
-                raise Refused("Say which repositories, each as owner/name.")
-        elif days and days not in (AS_IT_IS, INBOX):
-            time = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", _one(form, "time"))
-            if days not in DAYS or not time:
-                raise Refused("Give the time as hours and minutes, such as 09:00.")
-            args["cron"] = f"{int(time[2])} {int(time[1])} * * {days}"
-            args["timezone"] = _one(form, "timezone").strip()
+        if part == "starts" or not part and "triggers" in form:
+            args |= _triggers(agent, form)
         args["without_notes"] = _one(form, "notes", _notes(args)) == "no"
-        if not days or args["watch_inbox"]:
+        if not (args["cron"] or args["watch_repositories"]):
             args.pop("runs_as", None)
         elif "runs_as" in form:
             given = _one(form, "runs_as").strip()
@@ -470,7 +459,8 @@ class Desk:
     ) -> Person:
         """Who saves it, with the channel that they chose if it is another one."""
         channel = _one(form, "channel")
-        if not channel or channel == agent.channel or _one(form, "days", AS_IT_IS) in ("", INBOX):
+        needs_one = {SCHEDULE, PULLS} & set(form.get("triggers", []))
+        if not channel or channel == agent.channel or not needs_one:
             return Person(visitor.person)
         if channel not in {one.channel for one in await self.places(visitor.person)}:
             raise Refused("Choose a channel in which you wrote to loop before.")
@@ -494,6 +484,11 @@ class Desk:
         notes = [warning(args, visitor.person).strip()]
         if runner := args.get("runs_as"):
             notes.append(f"{runner} has to agree before it runs by itself.")
+        if args["watch_inbox"] and not agent.watches_inbox:
+            notes.append(
+                "From then on only you see it, nothing but your email starts it, and it stays that "
+                "way. For anything else you make another agent."
+            )
         count = "1 change" if len(changes) == 1 else f"{len(changes)} changes"
         return Review(
             f"{count} to {agent.name}, not saved yet",
@@ -667,11 +662,16 @@ def differences(
         ("Tools", _titles(old.tools), _titles(new["tools"])),
         ("Skills", ", ".join(sorted(old.skills)), ", ".join(sorted(new["skills"]))),
         (
-            "Runs by itself",
-            schedule(old.cron, old.timezone, old.watches_inbox),
-            schedule(new["cron"], new["timezone"], new["watch_inbox"]),
+            "Schedule",
+            schedule(old.cron, old.timezone) if old.cron else "",
+            schedule(new["cron"], new["timezone"]) if new["cron"] else "",
         ),
-        ("Repositories", ", ".join(old.watches), ", ".join(new["watch_repositories"])),
+        (
+            "New email",
+            "Starts it" if old.watches_inbox else "",
+            "Starts it" if new["watch_inbox"] else "",
+        ),
+        ("Pull requests", ", ".join(old.watches), ", ".join(new["watch_repositories"])),
         (
             "Sees the notes about a person",
             "No" if old.without_notes else "Yes",
@@ -679,7 +679,7 @@ def differences(
         ),
     ]
     # An agent that somebody else saves would else use their access without a word about it.
-    if old.cron or old.watches or new["cron"]:
+    if old.cron or old.watches or new["cron"] or new["watch_repositories"]:
         now = old.runner if old.cron or old.watches else ""
         then = new_runner if new["cron"] or new["watch_repositories"] else ""
         pairs.append(("Runs as", now, then))
@@ -705,11 +705,31 @@ def _titles(tools: list[str]) -> str:
     return ", ".join([*known, *sorted(name for name in tools if name not in TOOLS)])
 
 
-def schedule(cron: str | None, timezone: str, watches_inbox: bool = False) -> str:
-    if watches_inbox:
-        return "With each new email"
-    if not cron:
-        return "Only when asked"
+def _triggers(agent: CustomAgent, form: Mapping[str, list[str]]) -> dict[str, Any]:
+    """What starts the agent, as in the form. Whether these fit together is for the agents to say.
+    Raises Refused."""
+    on = set(form.get("triggers", []))
+    if on - {SCHEDULE, PULLS, INBOX}:
+        raise Refused("Choose what starts it from the list.")
+    args = {"cron": None, "timezone": "UTC", "watch_repositories": [], "watch_inbox": INBOX in on}
+    if PULLS in on:
+        names = re.split(r"[\s,]+", _one(form, "repositories"))
+        args["watch_repositories"] = [name for name in names if name]
+        if not args["watch_repositories"]:
+            raise Refused("Say which repositories, each as owner/name.")
+    if SCHEDULE not in on:
+        return args
+    days = _one(form, "days")
+    if days == AS_IT_IS and agent.cron:
+        return {**args, "cron": agent.cron, "timezone": agent.timezone}
+    time = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", _one(form, "time"))
+    if days not in DAYS or not time:
+        raise Refused("Give the time as hours and minutes, such as 09:00.")
+    cron = f"{int(time[2])} {int(time[1])} * * {days}"
+    return {**args, "cron": cron, "timezone": _one(form, "timezone").strip()}
+
+
+def schedule(cron: str, timezone: str) -> str:
     days, time = _split(cron)
     return f"{cron} ({timezone})" if days == AS_IT_IS else f"{DAYS[days]} at {time} ({timezone})"
 
@@ -717,7 +737,7 @@ def schedule(cron: str | None, timezone: str, watches_inbox: bool = False) -> st
 def _split(cron: str | None) -> tuple[str, str]:
     """The days and the time that the form has for it."""
     if not cron:
-        return "", "09:00"
+        return "1-5", "09:00"
     found = re.fullmatch(r"(\d{1,2}) (\d{1,2}) \* \* (\S+)", cron)
     if not found or found[3] not in DAYS:
         return AS_IT_IS, "09:00"
@@ -743,9 +763,10 @@ def _does(agent: CustomAgent) -> str:
 def _starts(agent: CustomAgent) -> str:
     if agent.watches_inbox:
         return "A new email"
+    found = [schedule(agent.cron, agent.timezone)] if agent.cron else []
     if agent.watches:
-        return f"A new pull request in {', '.join(agent.watches)}"
-    return schedule(agent.cron, agent.timezone)
+        found.append(f"{'a' if found else 'A'} new pull request in {', '.join(agent.watches)}")
+    return ", and ".join(found) or "Only when asked"
 
 
 def _one(form: Mapping[str, list[str]], name: str, otherwise: str = "") -> str:

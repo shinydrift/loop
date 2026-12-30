@@ -62,7 +62,7 @@ export function PageHead({
             )}
           >
             {icon}
-            {edit ?? title}
+            {edit || title}
           </h1>
           {children && (
             <div className="max-w-3xl text-sm text-pretty text-muted-foreground">{children}</div>

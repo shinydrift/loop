@@ -149,6 +149,8 @@ export type Agent = AgentRow & {
   tab: string
   problem: string
   text: string
+  triggers: string[]
+  is_yours: boolean
   watches_inbox: boolean
   reads_strangers: boolean
   runs_as: string

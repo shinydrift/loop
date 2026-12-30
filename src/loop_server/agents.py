@@ -169,6 +169,8 @@ def _instructions(agent: CustomAgent) -> str:
         text = email.INSTRUCTIONS
     else:
         text = pulls.INSTRUCTIONS if agent.watches else custom.INSTRUCTIONS
+        if agent.watches and agent.cron:
+            text += pulls.SCHEDULED
     return text.format(name=agent.name, job=agent.instructions)
 
 
