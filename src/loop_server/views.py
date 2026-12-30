@@ -39,6 +39,8 @@ from loop_server.suggestions import SUGGESTED, Finding, Made
 from loop_server.traces import ITSELF, Trace, Turn
 from loop_server.visits import Visitor
 from loop_server.wording import show_hidden
+from loop_server.work import Event as WorkEvent
+from loop_server.work import Item as WorkItem
 
 type Data = dict[str, Any]
 
@@ -968,6 +970,61 @@ def _waiting(
     }
 
 
+def _work_item(visitor: Visitor, item: WorkItem) -> Data:
+    return {
+        "number": item.number,
+        "objective": item.objective,
+        "agent": item.agent or ITSELF,
+        "owner": item.owner,
+        "about": item.about,
+        "state": item.state,
+        "is_overdue": item.is_overdue,
+        "waiting_for": item.waiting_for,
+        "due": when(item.due_at, visitor) if item.due_at else None,
+        "closed_at": when(item.closed_at, visitor) if item.closed_at else None,
+    }
+
+
+def _work(visitor: Visitor, items: Sequence[WorkItem], closed: bool) -> Data:
+    return {"items": [_work_item(visitor, one) for one in items], "closed": closed}
+
+
+# What an entry in the history of a work item is called.
+HAPPENED = {
+    "opened": "Opened",
+    "asked_again": "Asked for again",
+    "noted": "Noted",
+    "done": "Closed as done",
+    "dropped": "Given up",
+    "reopened": "Opened again",
+}
+
+
+def _one_work_item(visitor: Visitor, item: WorkItem, history: Sequence[WorkEvent]) -> Data:
+    def by(one: WorkEvent) -> str:
+        agent = (one.agent or ITSELF) if one.is_run else ""
+        if agent and one.person:
+            return f"{agent}, confirmed by {one.person}"
+        return agent or one.person or ""
+
+    return {
+        **_work_item(visitor, item),
+        "done_when": item.done_when,
+        "created_at": when(item.created_at, visitor),
+        "history": [
+            {
+                "what": HAPPENED[one.kind],
+                "at": when(one.at, visitor),
+                "by": by(one),
+                "text": one.text,
+                "waiting_for": one.waiting_for,
+                "link": f"/conversations/{one.thread_id}?run={one.turn}" if one.turn else None,
+            }
+            for one in reversed(history)
+        ],
+    }
+
+
 def _leave(visitor: Visitor, link: str) -> Data:
     return {"link": link}
 
@@ -1001,6 +1058,8 @@ VIEWS: dict[str, Callable[..., Data]] = {
     "connections": _connections,
     "connection": _connection,
     "waiting": _waiting,
+    "work": _work,
+    "work_item": _one_work_item,
     "leave": _leave,
     "note": _note,
     "sign_in": _sign_in,

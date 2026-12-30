@@ -134,6 +134,27 @@ SETS = {
             needs="knowledge_url",
         ),
         ToolSet(
+            name="work_items",
+            title="Keep work items",
+            group="Work items",
+            about="Jobs that stay open until they are really done",
+            told="keep a job open over many conversations, with what happened so far",
+            tools={
+                "open_work_item": "Opens one, or finds the open one for the same job",
+                "find_work_items": "Lists them, or shows one with its history",
+                "update_work_item": "Writes down what happened and what it waits for",
+            },
+        ),
+        ToolSet(
+            name="close_work_items",
+            title="Close work items",
+            group="Work items",
+            about="Each time after a person confirms it",
+            told="close such a job, each time after the person confirms that it is done",
+            tools={"close_work_item": "Closes one as done or given up"},
+            is_fixed=True,
+        ),
+        ToolSet(
             name="current_time",
             title="Tell the time",
             group="Time",

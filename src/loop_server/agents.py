@@ -29,6 +29,7 @@ from loop_server import (
     skills,
     suggestions,
     toolbox,
+    work,
 )
 from loop_server.admin import Admin, Rules
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
@@ -139,6 +140,8 @@ def build_itself(
         instructions += GITHUB_INSTRUCTIONS
     if sign_ins and sign_ins.gmail:
         instructions += GMAIL_INSTRUCTIONS
+    if any(toolbox.access(name, True, modes=modes) for name in work.ACCESS):
+        instructions += work.INSTRUCTIONS
     if business:
         # Its many tools cost with every message, so only agents made for it get them.
         instructions += loom.INSTRUCTIONS.format(kinds=", ".join(business.kinds))
@@ -179,7 +182,11 @@ def build_itself(
     }
     allowed = {name: usual for name, usual in allowed.items() if usual}
 
+    jobs = work.Work(queue.pool)
+
     async def preview(run_id: UUID, name: str, args: dict[str, Any]) -> dict[str, Any] | None:
+        if name == "close_work_item":
+            return await jobs.preview(run_id, args)
         if connected and connection_of(name):
             return await connected.preview(run_id, name, args)
         return await rules.preview(run_id, name, args)
@@ -248,6 +255,10 @@ class CustomBuilder:
         self.edits = edits.Edits(queue, business) if business else None
         self.tools["loom_changes"] = edits.edit_tools(self.edits) if self.edits else []
         self.tools["documents"] = documents.document_tools(queue.pool, written) if written else []
+        self.work = work.Work(queue.pool)
+        for name in ("work_items", "close_work_items"):
+            offered = work.work_tools(self.work)
+            self.tools[name] = [one for one in offered if one.name in toolbox.SETS[name].tools]
         self.known = known
         self.shared = shared
         self.connected = connected or Connections(queue.pool, sign_ins)
@@ -259,6 +270,8 @@ class CustomBuilder:
     ) -> dict[str, Any] | None:
         if self.connected and connection_of(tool_name):
             return await self.connected.preview(run_id, tool_name, args)
+        if tool_name == "close_work_item":
+            return await self.work.preview(run_id, args)
         change = await self.edits.preview(run_id, tool_name, args) if self.edits else None
         if change is None and services.service_of(tool_name):
             # Else the person would be told that their yes holds from now on.
@@ -302,6 +315,8 @@ class CustomBuilder:
             instructions += documents.INSTRUCTIONS
         if self.tools["loom_changes"] and "loom_changes" in names:
             instructions += edits.INSTRUCTIONS
+        if names & {"work_items", "close_work_items"}:
+            instructions += work.INSTRUCTIONS
         is_own, trusted, entries = agent.is_own(person), set(), []
         if self.known and "knowledge" in names:
             instructions += knowledge.INSTRUCTIONS

@@ -23,6 +23,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Look and decide | The [web application](#the-web-application): conversations, approvals, health, agents and settings |
 | Have agents | [Made by asking loop](#your-own-agents) or in the browser, with versions, roles, shared [skills](#skills) and a [model each](#models-and-spending-limits) |
 | Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
+| Follow a job through | [Work items](#work-items) stay open over many conversations, until a person agrees that the job is done |
 | Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in [Loom](https://github.com/shinydrift/loom-ontology), which it can also [change after a yes](#changing-business-data) |
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
 | Calculate and work with files | [Files that you send](#files-that-you-send) in Slack or by email, [Python, Bash and JavaScript in a sandbox](#running-code) that reaches only packages, and [files to download](#files-to-download) |
@@ -39,7 +40,7 @@ it was on 29 December 2026. All of the above is built, but not all of it has bee
   schedule, reading GitHub, searching the web, running code, the nightly rereading of conversations, and the
   web application, with Gemini and Claude models.
 - **Built, but not yet seen working with real models or services**: tests started in the web application,
-  goals that a model reads, answers streamed through the API, changes to business data, and the
+  goals that a model reads, [work items](#work-items), answers streamed through the API, changes to business data, and the
   suggestions for admins from what a team ran into. The automated tests use stand-ins for these.
 - **Not tried**: a team of several people, a cluster such as EKS, and a company's own business data, as only
   made-up examples come with loop. Many people at once were only tried in load tests, with stand-in models.
@@ -373,6 +374,7 @@ and need no Slack for it.
   background" is what loop does for itself, such as [dreaming](#dreaming).
 - **Waiting for you**: what agents may do only once you say yes. Answer there or in Slack; the first
   answer counts.
+- **[Work items](#work-items)**: jobs that are still open, what each one waits for, and what is overdue.
 - **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
   agent's page are its schedule and model, instructions, tools, skills, its earlier versions, and
   [what it knows](#what-an-agent-knows). People can add, change, rename and hand over agents there, and
@@ -499,7 +501,7 @@ instructions, shows exactly what it will save, and saves it after you press Appr
   summaries](#pull-request-summaries).
 - It can get these tools: the time, saving and removing notes, running Python code, reading GitHub,
   looking up [business data](#business-data), searching [documents](#documents), keeping
-  [knowledge](#what-an-agent-knows), and those of [other systems](#connecting-other-systems). None can make or change agents. Several agents can share
+  [knowledge](#what-an-agent-knows), keeping [work items](#work-items), and those of [other systems](#connecting-other-systems). None can make or change agents. Several agents can share
   [skills](#skills).
 
 | Role | What it adds |
@@ -810,7 +812,8 @@ each time" or "Switch off give_files". It counts from the next message on, for a
 
 - **An agent gets a whole set or a single tool**, by the same names everywhere: `github` or
   `github:list_issues`, `run_python` or `run_python:run_bash`.
-- **Changing business data and an agent's knowledge always asks.** An admin can only switch that off.
+- **Changing business data, an agent's knowledge and closing a work item always ask.** An admin can only
+  switch that off.
 - **An agent that someone else had a hand in asks you first**, before it uses your accounts or changes your
   notes, whatever is chosen here.
 - **What loop needs to manage agents, skills and settings is not in the list**, and works as before.
@@ -1336,6 +1339,29 @@ reason, a link to the conversation and two buttons. **Nothing changes until they
   [your own Claude plan](#your-own-claude-plan), it uses some of the plan, and only for you. Nobody else can
   then use loop, so there are no notes from the team either.
 
+## Work items
+
+An answer ends a run, but often not the job. A work item keeps a job open until it is really done, however many
+conversations that takes: "Follow ticket t3 through until the customer has an answer". It has a goal, what has
+to be true before it is done, a due date if somebody named one, what it waits for, and all that happened, with a
+link to each conversation.
+
+- **loop opens one only for a job that has to be followed through**, or if an agent's job says so. Other
+  conversations stay as they are.
+- **A second request for the same job joins the open item.** The same means the same record, such as ticket t3,
+  or without one the same words. That is for each person and agent. loop itself also joins what one of your agents
+  has open.
+- **Only a person closes one.** An agent says how it knows that the job is done, and you see that next to what
+  the item needs. loop does not check it itself yet. On its page you can close an item, give it up, or open it
+  again.
+- **It is yours.** Others do not see it, except admins, who can also close it. An agent finds only the items that
+  it works on itself, and loop finds all of yours. Text that strangers wrote stays marked in it, so that [what an
+  agent may do after reading it](#guardrails) stays the same.
+- **To give an agent work items**, add the tools `work_items` and `close_work_items`. loop itself has both.
+- **Nothing looks at an item again by itself yet.** A due date that has passed shows on the page, but nobody gets
+  a message.
+- With `LOOP_KEEP_DAYS`, a closed item is deleted that long after it was closed. An open one keeps its history.
+
 ## Goals
 
 A goal is one sentence that should be true of an agent's answers, such as "Gives the order number". Write it
@@ -1561,7 +1587,7 @@ plain environment variables and never restart by themselves.
 - **The run log holds tool arguments and results**, shortened. Treat the database as private.
 - **Nothing is deleted unless you say so.** With `LOOP_KEEP_DAYS=90`, conversations, emails and tool
   results are deleted 90 days after the last message in their part of a conversation. Notes,
-  agents and what the model cost stay. This cannot be undone, except from a [backup](#backups).
+  agents, what the model cost and open [work items](#work-items) stay. This cannot be undone, except from a [backup](#backups).
 
 All settings are in [`config.py`](src/loop_server/config.py).
 

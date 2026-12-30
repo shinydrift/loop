@@ -32,6 +32,7 @@ QUESTIONS = {
     "run_agent_as_me": "is this right?",
     "schedule_task": "shall I book this?",
     "cancel_schedule": "shall I cancel this?",
+    "close_work_item": "can I close this work item?",
     "remember": "shall I remember this about you?",
     "forget": "shall I forget this about you?",
     "add_knowledge": "shall I save this for everyone who uses it?",
