@@ -8,7 +8,7 @@ ENV RELEASE=20261226.0 \
 COPY fetch_gvisor.py /
 RUN python /fetch_gvisor.py "$TARGETARCH" /gvisor
 COPY requirements.txt /
-RUN pip install --no-cache-dir --require-hashes --only-binary :all: --target /packages \
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: --prefix /packages \
     -r /requirements.txt
 
 FROM node:22-bookworm-slim AS node
@@ -17,10 +17,13 @@ FROM node:22-bookworm-slim AS node
 FROM python:3.13-slim-bookworm AS inside
 RUN apt-get update && apt-get install -y --no-install-recommends file jq unzip zip \
     && rm -rf /var/lib/apt/lists/*
-RUN mkdir /work /skills
-COPY --from=build /packages /opt/packages
+RUN mkdir /work /skills /run/packages
+COPY --from=build /packages /usr/local
 # For scripts in JavaScript.
 COPY --from=node /usr/local/bin/node /opt/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 COPY --chmod=755 node.sh /usr/local/bin/node
 COPY inside.py /opt/inside.py
 
@@ -29,6 +32,7 @@ COPY --from=build /gvisor /usr/local/bin
 COPY --from=inside / /rootfs
 COPY server.py /
 # Not the user of the other parts.
-RUN mkdir /run/sandbox && chown 1001:1001 /run/sandbox
+RUN mkdir /run/sandbox /run/packages && chown 1001:1001 /run/sandbox \
+    && chown 1002:1002 /run/packages
 USER 1001:1001
 CMD ["python", "-I", "/server.py"]

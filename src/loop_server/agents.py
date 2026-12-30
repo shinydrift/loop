@@ -113,7 +113,7 @@ def build_agents(
             having = admins.having if admins else skills.has(shared, assistant_skills)
             opening = [skills.open_tool(having)]
     attach = skills.attach(having) if having else None
-    code = sandbox.sandbox_tools(sandbox_folder, attach) if sandbox_folder else []
+    code = sandbox.sandbox_tools(sandbox_folder, queue.pool, attach) if sandbox_folder else []
     connecting = None
     if connected:
         instructions += connection_admin.ABOUT
@@ -199,7 +199,7 @@ class CustomBuilder:
         self.sandbox_folder = sandbox_folder
         self.agents = CustomAgents(queue.pool)
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
-        self.tools["run_python"] = sandbox.sandbox_tools(sandbox_folder)
+        self.tools["run_python"] = sandbox.sandbox_tools(sandbox_folder, queue.pool)
         self.tools["github"] = services.github_tools(queue.pool, sign_ins)
         self.tools["loom"] = loom.loom_tools(queue.pool, business) if business else []
         self.edits = edits.Edits(queue, business) if business else None
@@ -267,11 +267,13 @@ class CustomBuilder:
             if agent.reads_strangers:
                 instructions += skills.STRANGERS
             tools.append(skills.open_tool(having))
-            # A skill with files needs the sandbox, which reaches nothing. But where strangers
+            # A skill with files needs the sandbox, which reaches only packages. But where strangers
             # start the agent, only an admin gives it tools.
             brings = self.sandbox_folder and now.bring_code(agent.skills)
             if "run_python" in names or (brings and not agent.reads_strangers):
-                code = sandbox.sandbox_tools(self.sandbox_folder, skills.attach(having))
+                code = sandbox.sandbox_tools(
+                    self.sandbox_folder, self.queue.pool, skills.attach(having)
+                )
                 tools = [tool for tool in tools if tool.name not in sandbox.ACCESS] + code
             knows += now.as_text(agent.skills)
         allowed = {tool.name: custom.access(tool.name, is_own, trusted) for tool in tools}

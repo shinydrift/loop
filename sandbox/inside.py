@@ -7,9 +7,12 @@ The ones that protect loop are in server.py and in the worker.
 import base64
 import json
 import os
+import select
 import signal
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 # The files of the conversation. What the code changes here goes back.
@@ -17,11 +20,16 @@ WORK = Path(os.environ.get("SANDBOX_WORK", "/work"))
 # What comes with the agent's skills. It is there afresh each time, and nothing goes back.
 SKILLS = Path(os.environ.get("SANDBOX_SKILLS", "/skills"))
 SCRATCH = Path(os.environ.get("SANDBOX_SCRATCH", "/tmp"))
-CODE_SECONDS = float(os.environ.get("SANDBOX_SECONDS", 30))
+CODE_SECONDS = float(os.environ.get("SANDBOX_SECONDS", 120))
 # Of the output, this much from the start and as much from the end.
 OUTPUT_BYTES = 10_000
 MAX_FILES = 100
 MAX_FILE_BYTES = 10_000_000
+# Installed packages and the like, which are no work of the code.
+NOT_WORK = ("__pycache__", ".git", "node_modules", ".venv")
+# Where packages come from. See packages/server.py. server.py sets pip, uv and npm to this port.
+PACKAGES = "/run/packages/packages.sock"
+PACKAGES_PORT = 3141
 
 
 def main() -> None:
@@ -31,6 +39,7 @@ def main() -> None:
     is_bash = request.get("language") == "bash"
     script = SCRATCH / ("code.sh" if is_bash else "code.py")
     script.write_text(request["code"])
+    offer_packages()
     # To a file and not a pipe, so that endless output fills this small disk and nothing else.
     with (SCRATCH / "output").open("w+b") as output:
         process = subprocess.Popen(
@@ -54,6 +63,50 @@ def main() -> None:
     gone = [path for path in given if not os.path.lexists(WORK / path)]
     answer = {"status": status, "output": text, "files": files, "left_out": left_out, "gone": gone}
     json.dump(answer, sys.stdout)
+
+
+def offer_packages() -> None:
+    """Make the socket look like a web server on this computer, as pip and npm know no sockets."""
+    # Python only looks here for packages if it is there when Python starts.
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    Path(SCRATCH, ".local/lib", version, "site-packages").mkdir(parents=True, exist_ok=True)
+    if not os.path.exists(PACKAGES):
+        return
+    server = socket.create_server(("127.0.0.1", PACKAGES_PORT), backlog=64)
+    threading.Thread(target=_serve_packages, args=[server], daemon=True).start()
+
+
+def _serve_packages(server: socket.socket) -> None:
+    select.select([server], [], [])
+    # Only now, as most code installs nothing and this takes a while to load.
+    import asyncio
+
+    async def copy(reader, writer) -> None:
+        try:
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+            writer.write_eof()
+        except OSError:
+            writer.close()
+
+    async def connect(reader, writer) -> None:
+        try:
+            there, back = await asyncio.open_unix_connection(PACKAGES)
+            sending = asyncio.create_task(copy(reader, back))
+            await copy(there, writer)
+            sending.cancel()
+            back.close()
+        except OSError:
+            pass
+        finally:
+            writer.close()
+
+    async def serve() -> None:
+        async with await asyncio.start_server(connect, sock=server) as running:
+            await running.serve_forever()
+
+    asyncio.run(serve())
 
 
 def place(files: dict[str, str], folder: Path) -> dict[str, bytes]:
@@ -84,7 +137,7 @@ def collect(given: dict[str, bytes]) -> tuple[dict[str, str], list[str]]:
     """The files that the code made or changed, and the names of what does not fit."""
     files, left_out, room = {}, [], MAX_FILE_BYTES
     for folder, folders, names in os.walk(WORK):
-        folders[:] = sorted(name for name in folders if name not in ("__pycache__", ".git"))
+        folders[:] = sorted(name for name in folders if name not in NOT_WORK)
         for name in sorted(names):
             path = Path(folder, name)
             relative = str(path.relative_to(WORK))

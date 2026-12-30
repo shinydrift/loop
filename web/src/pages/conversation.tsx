@@ -1,5 +1,5 @@
 import * as React from "react"
-import { SquareIcon, ThumbsDownIcon } from "lucide-react"
+import { DownloadIcon, SquareIcon, ThumbsDownIcon } from "lucide-react"
 
 import { AgentName } from "@/components/agent"
 import { Form } from "@/components/form"
@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
 import { ask, LOST, useRouter } from "@/lib/router"
-import type { Conversation } from "@/lib/types"
+import type { Conversation, GivenFile } from "@/lib/types"
 
 export function ConversationPage({ data }: { data: Conversation }) {
   const { turn, turns } = data
@@ -86,6 +86,7 @@ function Message({ one, data }: { one: One; data: Conversation }) {
       missing="Deleted, as it is old"
       answer={{ text: one.answer, isText: one.answer_is_text, hasLinks: one.has_links }}
     >
+      <Files files={one.files} isSafe={one.has_links} />
       {/* What was loaded before it went on is out of date. */}
       <StepsOf
         key={one.outcome}
@@ -94,6 +95,34 @@ function Message({ one, data }: { one: One; data: Conversation }) {
         actions={<BadAnswer key={one.bad} turn={one} />}
       />
     </Turn>
+  )
+}
+
+/** What came with an answer, to download. */
+function Files({ files, isSafe }: { files: GivenFile[]; isSafe: boolean }) {
+  if (!files.length) return null
+  return (
+    <div className="grid gap-1.5 py-1">
+      <ul aria-label="Files" className="flex flex-wrap gap-2">
+        {files.map((file) => (
+          <li key={file.id} className="max-w-full min-w-0">
+            <Button variant="outline" size="sm" className="max-w-full" asChild>
+              {/* In a tab of its own, as the pages here are loaded without leaving this one. */}
+              <a href={`/files/${file.id}`} target="_blank" rel="noreferrer" download={file.name}>
+                <DownloadIcon />
+                <span className="truncate">{file.name}</span>
+                <span className="font-normal text-muted-foreground">{file.size}</span>
+              </a>
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {!isSafe && (
+        <p className="text-xs text-muted-foreground">
+          The agent read what others wrote, so open files with care.
+        </p>
+      )}
+    </div>
   )
 }
 

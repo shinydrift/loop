@@ -19,6 +19,7 @@ from langgraph.types import interrupt
 
 from loop_server.custom import CustomAgent, CustomAgents
 from loop_server.db import CannotAsk, Run, RunQueue, note_outside_text
+from loop_server.given import files_with
 from loop_server.guard import Access, current_run_id
 
 ACCESS = {"ask_agent": Access.ALLOW}
@@ -120,6 +121,11 @@ def asking_tools(queue: RunQueue, agents: CustomAgents) -> list[BaseTool]:
                 tool_call_id=runtime.tool_call_id,
                 artifact={PASSED_ON: asked.output},
             )
+        async with queue.pool.connection() as conn:
+            files = (await files_with(conn, [asked.id])).get(asked.id, [])
+        if files:
+            names = ", ".join(one.name for one in files)
+            return f"{_answer(asked)}\n\n[The person gets these files with your answer: {names}]"
         return _answer(asked)
 
     return [ask_agent]

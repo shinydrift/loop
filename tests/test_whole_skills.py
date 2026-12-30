@@ -109,7 +109,7 @@ async def test_a_skill_with_scripts_brings_the_sandbox(
             await say(queue, made.key)
             assert {"run_bash", "run_python"} <= set(model.offered)
             *_, ran, read = await results(queue)
-            assert ran == "updates\nSaved: /size" and "4" in read
+            assert ran.startswith("updates\nSaved: /size\n") and "4" in read
             model.steps.clear()
             await say(queue, plain.key)
             assert not {"run_bash", "run_python"} & set(model.offered)

@@ -5,7 +5,7 @@ Some are folders on the server's disk. Others are written or uploaded by admins 
 database (see admin.py), and go before a folder of the same name. An agent is told the names and
 descriptions of its skills with each message, and opens one when the work calls for it. It reads
 their files under /skills, and its code finds them there too (see sandbox.py). A skill can bring the
-sandbox, which reaches nothing, but no other tools or access, whatever its header says.
+sandbox, which reaches only packages, but no other tools or access, whatever its header says.
 """
 
 import asyncio

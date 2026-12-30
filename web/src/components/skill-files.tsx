@@ -188,7 +188,7 @@ export function SkillFiles({ data, isAdmin }: { data: Skill; isAdmin: boolean })
         <CardTitle>Files</CardTitle>
         <CardDescription>
           {data.brings_code
-            ? "Agents with this skill can read its files and run its scripts, in a sandbox without internet."
+            ? "Agents with this skill can read its files and run its scripts, in a sandbox that can only fetch packages."
             : "Scripts, templates and other material that the guide speaks of."}
         </CardDescription>
       </CardHeader>

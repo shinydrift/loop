@@ -268,6 +268,18 @@ def create_ui(
             testable=[one.name for one in await tests.tested(visitor)],
         )
 
+    @app.get("/files/{file}")
+    async def given_file(request: Request, file: str) -> Response:
+        """One that an agent handed over with its answer."""
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        found = await traces.file(visitor, id) if (id := _uuid(file)) else None
+        if found is None:
+            text = "There is no such file, or it is not yours to see."
+            return say("Not found", text, 404, visitor)
+        return office_pages.download(found[1], found[0])
+
     sent = reader(page, visitor_of, signed_out)
 
     @app.post(f"{LIST_PATH}/{{thread}}")

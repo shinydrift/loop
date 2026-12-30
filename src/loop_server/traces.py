@@ -16,6 +16,7 @@ from uuid import UUID
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.asking import SENDER
+from loop_server.given import Given, files_with
 from loop_server.guard import connection_of
 from loop_server.memory import DREAMER, GOAL_CHECKER, LEARNER, TEAM_DREAMER, TIDIER, UPKEEP
 from loop_server.services import service_of
@@ -97,6 +98,7 @@ TOOLS = {
     "ask_agent": "Ask an agent",
     "run_python": "Run Python",
     "run_bash": "Run a command",
+    "give_files": "Hand over files",
     "write_draft": "Write a draft",
     "skip_email": "Leave an email",
     "remember": "Remember a note",
@@ -130,6 +132,7 @@ class Turn:
     # Whether links can be opened. An agent that read what others wrote can be made to put
     # something private into an address, as only_safe_links in pulls.py explains.
     has_links: bool
+    files: list[Given]
     finished_at: datetime | None = None
     seconds: float = 0
     cost: float = 0
@@ -282,6 +285,18 @@ class Traces:
         waited = Clock((step.begin, step.end) for step in steps if step.kind == "wait").total
         return Trace(turns[::-1], turn, steps, waited, len(rows) > MAX_TURNS)
 
+    async def file(self, visitor: Visitor, id: UUID) -> tuple[str, bytes] | None:
+        """The name and content of a file that came with an answer they may see."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select f.name, f.data from given_files f join runs g on g.id = f.run_id "
+                "join runs r on r.id = coalesce(g.asked_by, g.id) "
+                f"where f.id = %(file)s and {_SEEN.format('r')}",
+                {"file": id, **_who(visitor)},
+            )
+            row = await cur.fetchone()
+        return (row["name"], row["data"]) if row else None
+
 
 def _who(visitor: Visitor) -> dict[str, Any]:
     return {"person": visitor.person, "is_admin": visitor.is_admin, "upkeep": list(UPKEEP)}
@@ -347,10 +362,14 @@ async def _turns(conn, rows: Sequence[dict[str, Any]]) -> list[Turn]:
         turn = events[0]["turn"]
         spans[turn] += worked(events, None if events[0]["finished_at"] else now)
         spent[turn] += costs[id]
-    return [_turn(row, Clock(spans[row["id"]]).total, spent[row["id"]]) for row in rows]
+    files = await files_with(conn, ids)
+    return [
+        _turn(row, Clock(spans[row["id"]]).total, spent[row["id"]], files.get(row["id"], []))
+        for row in rows
+    ]
 
 
-def _turn(row: dict[str, Any], seconds: float, cost: float) -> Turn:
+def _turn(row: dict[str, Any], seconds: float, cost: float, files: list[Given]) -> Turn:
     asked, answer = _asked(row), _answer(row)
     return Turn(
         id=row["id"],
@@ -369,6 +388,7 @@ def _turn(row: dict[str, Any], seconds: float, cost: float) -> Turn:
         asked_in="text" if row["email"] else "slack" if row["is_slack"] else "markdown",
         answer_in="text" if row["status"] == "failed" else "markdown",
         has_links=not (row["outside_text"] or row["email"] or row["repository"]),
+        files=files,
         finished_at=row["finished_at"],
         seconds=seconds,
         cost=cost,

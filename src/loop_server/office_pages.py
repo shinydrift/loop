@@ -295,7 +295,7 @@ async def _unpacked(files: dict[str, bytes]) -> dict[str, bytes]:
 
 
 def download(data: bytes, path: str) -> Response:
-    """To save, never to show: a file in a skill could be a page with a script."""
+    """To save, never to show: it could be a page with a script."""
     name = quote(PurePosixPath(path).name)
     headers = {
         **HEADERS,

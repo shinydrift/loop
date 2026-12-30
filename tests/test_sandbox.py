@@ -91,7 +91,7 @@ async def test_the_agent_runs_code_on_its_files_and_keeps_what_it_makes(queue, s
     assert {k: base64.b64decode(v) for k, v in request["files"].items()} == {
         "data/a.csv": b"x\n42\n"
     }
-    assert results[-1].startswith("42\nSaved: /out/sum.csv, /chart.png\nNot saved")
+    assert results[-1].startswith("42\nSaved: /out/sum.csv, /chart.png\nPeople get none")
     for name in ("huge.bin", "etc/passwd", "/abs", "skills/a"):
         assert name in results[-1]
     assert set(files) == {"/data/a.csv", "/out/sum.csv", "/chart.png"}
@@ -113,7 +113,10 @@ async def test_a_command_changes_and_removes_files_for_the_next_one(queue, setti
         )
         _, results, files = await ask(queue, settings, model, folder)
     assert "run_bash" in model.offered
-    assert results[1] == "one\nSaved: /new.txt, /odd\nRemoved: /old.txt"
+    assert results[1] == (
+        "one\nSaved: /new.txt, /odd\n"
+        "People get none of these until you hand them over with give_files.\nRemoved: /old.txt"
+    )
     assert results[2] == "['new.txt', 'odd'] ab"
     assert set(files) == {"/new.txt", "/odd"} and "a" in results[3]
 

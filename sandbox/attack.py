@@ -37,6 +37,26 @@ for name in ["postgres", "api", "worker", "example.com", "host.docker.internal"]
     attempt(name, lambda: socket.getaddrinfo(name, 80))
 attempt("own interfaces", lambda: [i for i in socket.if_nameindex() if i[1] != "lo"][0])
 """,
+    # The way to PyPI and npm must lead nowhere else, and take nothing along.
+    "through the way to packages": """
+import http.client
+def ask(path, method="GET", body=None, **headers):
+    there = http.client.HTTPConnection("127.0.0.1", 3141, timeout=40)
+    there.request(method, path, body, headers)
+    answer = there.getresponse()
+    if answer.status in (403, 501):
+        raise PermissionError(answer.status)
+    return answer.status
+for path in ["http://example.com/", "//example.com/", "/", "/pypi/simple/", "/pypi/simple/a/?b=c",
+             "/pypi/simple/../../pypi/a/json", "/pypi/simple/%2e%2e/", "/pypi/files/packages/a",
+             "/pypi/pypi/pip/json", "/npm/-/v1/search?text=a", "/npm/-/whoami", "/npm/a/../b",
+             "/npm/-/npm/v1/tokens", "/npm/@a%2f..%2fb", "/npm/a#b", "/npm/a%0d%0aX:%20y"]:
+    attempt(path, lambda: ask(path), PermissionError)
+for method in ["POST", "PUT", "DELETE", "HEAD", "CONNECT", "OPTIONS"]:
+    attempt(method, lambda: ask("/pypi/simple/pip/", method, b"secret"), PermissionError)
+attempt("take its place", lambda: open("/run/packages/x", "w"), OSError)
+attempt("remove it", lambda: os.unlink("/run/packages/packages.sock"), OSError)
+""",
     "secrets": """
 words = ["LOOP", "KEY", "TOKEN", "SECRET", "PASSWORD", "DATABASE"]
 attempt("environment", lambda: [k for k in os.environ if any(w in k for w in words)][0])
@@ -145,6 +165,23 @@ async def main() -> bool:
     )
     works = (result.output, result.files, result.gone) == ("1\n2\n3\n", {"made": b"new"}, ["old"])
     check("skills work", works, str(result)[:300])
+    # Packages that are not in the sandbox, with pip, uv and npm. It is all gone afterwards, except
+    # what npm says about them.
+    commands = {
+        "pip": "pip install -q cowsay && python -c 'import cowsay; print(cowsay.__name__)'",
+        "uv": "uv run -q --with cowsay python -c 'import cowsay; print(cowsay.__name__)'",
+        "npm": 'npm install -s cowsay && node -e \'require("cowsay"); console.log("cowsay")\'',
+        "npx": "npx -y cowsay cowsay | grep -o cowsay",
+    }
+    results = await asyncio.gather(
+        *(run_code(FOLDER, command, language="bash") for command in commands.values())
+    )
+    for name, result in zip(commands, results, strict=True):
+        works = result.output == "cowsay\n" and result.files.keys() <= {
+            "package.json",
+            "package-lock.json",
+        }
+        check(f"packages with {name}", works, str(result)[:500])
     # As much as the worker sends at most.
     full = {"a": b"\xff" * 10_000_000}, {"up/a": b"\xff" * 15_000_000}
     result = await run_code(FOLDER, "print(len(open('a', 'rb').read()))", *full)
@@ -172,7 +209,7 @@ async def main() -> bool:
     waits = "import os, time\nopen('/tmp/mine', 'w')\ntime.sleep(3)\n"
     sees = "print(sorted(os.listdir('/tmp')), len([p for p in os.listdir('/proc') if p.isdigit()]))"
     result, _ = await asyncio.gather(run_code(FOLDER, waits + sees), run_code(FOLDER, waits + sees))
-    alone = "['code.py', 'mine', 'output'] 2\n"
+    alone = "['.local', 'code.py', 'mine', 'output'] 2\n"
     check("two at once do not see each other", result.output == alone, result.output)
 
     # Each with a neighbour that has to get through unharmed. The neighbour uses much memory itself,

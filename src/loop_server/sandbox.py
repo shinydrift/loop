@@ -1,7 +1,8 @@
 """Runs code that the agent writes, in the separate sandbox part. See sandbox/server.py.
 
-The code gets the files of the agent's own conversation and those of its skills, and has no
-network. What comes back was made by that code, so it is checked here before it is used.
+The code gets the files of the agent's own conversation and those of its skills. It has no network,
+but can install packages from PyPI and npm: see packages/server.py. What comes back was made by that
+code, so it is checked here before it is used.
 """
 
 import asyncio
@@ -17,22 +18,28 @@ from typing import Any, Literal
 from deepagents.backends import StateBackend
 from langchain_core.tools import BaseTool, ToolException, tool
 from langgraph.prebuilt import ToolRuntime
+from psycopg_pool import AsyncConnectionPool
 from pydantic import Base64Bytes, BaseModel, Field, ValidationError
 
 from loop_server.db import clean
+from loop_server.given import give_tool
 from loop_server.guard import Access
 
-ACCESS = {"run_python": Access.ALLOW, "run_bash": Access.ALLOW}
+ACCESS = {
+    "run_python": Access.ALLOW,
+    "run_bash": Access.ALLOW,
+    "give_files": Access.ALLOW,
+}
 
 INSTRUCTIONS = """
 
 You can run Python with run_python and shell commands with run_bash, on the files of this
 conversation. Use them for sums, dates, statistics and work on data and files, instead of working
-them out yourself."""
+them out yourself. People see only the files that you hand over with give_files."""
 
-# How long to wait for a sandbox that is free, and for one to answer. It takes 55 seconds at most.
-WAIT_SECONDS = 60
-CALL_SECONDS = 70
+# How long to wait for a sandbox that is free, and for one to answer. It takes 150 seconds at most.
+WAIT_SECONDS = 150
+CALL_SECONDS = 170
 SENT_BYTES = 40_000_000
 ANSWER_BYTES = 16_000_000
 # Of the files that one conversation keeps.
@@ -142,7 +149,9 @@ def safe_path(name: str) -> str | None:
     return str(path) if plain and ".." not in path.parts and path.name else None
 
 
-def sandbox_tools(folder: str, attach: Attach | None = None) -> list[BaseTool]:
+def sandbox_tools(
+    folder: str, pool: AsyncConnectionPool, attach: Attach | None = None
+) -> list[BaseTool]:
     """attach: finds the files of the agent's skills."""
 
     async def run(language: Literal["python", "bash"], code: str, runtime: ToolRuntime) -> str:
@@ -174,8 +183,10 @@ def sandbox_tools(folder: str, attach: Attach | None = None) -> list[BaseTool]:
         skills are under /skills, as for read_file, and what is changed there is not kept.
 
         There are numpy, pandas, matplotlib, pillow, openpyxl, python-docx, python-pptx, pypdf,
-        reportlab, lxml, beautifulsoup4, jinja2, markdown and pyyaml. There is no internet and
-        nothing can be installed. It may take 30 seconds.
+        reportlab, lxml, beautifulsoup4, jinja2, markdown and pyyaml. Others can be
+        installed from PyPI, each time in the same call that uses them:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "duckdb"], check=True).
+        Nothing else on the internet can be reached. All of it may take 120 seconds.
 
         Args:
             code: The whole program. Print what you need to know.
@@ -188,8 +199,10 @@ def sandbox_tools(folder: str, attach: Attach | None = None) -> list[BaseTool]:
 
         Use it to run the scripts of your skills, such as
         "python /skills/reports/scripts/fill.py data.csv", and to work with files. There are the
-        usual commands, and python, node, jq, zip, unzip and file. There is no internet and nothing
-        can be installed. It may take 30 seconds. Each call starts in the folder with your files.
+        usual commands, and python, uv, node, jq, zip, unzip and file. "pip install", "npm install"
+        and "npx" get packages from PyPI and npm, and nothing else on the internet can be reached.
+        What is installed is gone after the call, so install and use it in one. All of it may take
+        120 seconds. Each call starts in the folder with your files.
 
         Args:
             command: The command, or several lines of a script.
@@ -199,7 +212,7 @@ def sandbox_tools(folder: str, attach: Attach | None = None) -> list[BaseTool]:
     tools = [run_python, run_bash]
     for one in tools:
         one.handle_tool_error = True
-    return tools
+    return [*tools, give_tool(pool)]
 
 
 def _given(backend: StateBackend, files: Mapping[str, Any]) -> tuple[dict[str, bytes], list[str]]:
@@ -271,12 +284,13 @@ def describe(
     lines = {
         "finished": [],
         "failed": ["The code ended with an error."],
-        "too_slow": ["The code was stopped after 30 seconds."],
+        "too_slow": ["The code was stopped after 120 seconds."],
         "ended": ["The sandbox was ended, probably because the code used too much memory."],
     }[result.status]
     lines.append(clean(result.output).rstrip() or "It printed nothing.")
     if saved:
         lines.append(f"Saved: {', '.join(saved)}")
+        lines.append("People get none of these until you hand them over with give_files.")
     if removed:
         lines.append(f"Removed: {', '.join(removed)}")
     if left_out:

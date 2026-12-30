@@ -57,8 +57,8 @@ TOOLS = {
     "current_time": "the date and time in any timezone",
     "remember": "save a note about the person it works for",
     "forget": "remove such a note",
-    "run_python": "calculate and work on data and files with Python and Bash, in a sandbox without "
-    "internet",
+    "run_python": "calculate and work on data and files with Python and Bash, in a sandbox that "
+    "can only fetch packages, and hand over the files it makes",
     "github": "read code, issues and pull requests on GitHub, as the person it works for",
     "loom": "look up business data in Loom, as the person it works for, if the server has it",
     "loom_changes": "change business data in Loom, each time after a yes to exactly that change",

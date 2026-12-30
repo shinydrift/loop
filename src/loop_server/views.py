@@ -193,6 +193,10 @@ def _conversation(
                 "asked_is_text": one.asked_in == "text",
                 "answer_is_text": one.answer_in == "text",
                 "has_links": one.has_links,
+                "files": [
+                    {"id": str(file.id), "name": file.short, "size": _size(file.size)}
+                    for file in one.files
+                ],
                 "bad": marked.get(one.id, ""),
                 "can_test": one.agent in testable,
             }

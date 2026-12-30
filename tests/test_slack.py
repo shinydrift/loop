@@ -55,7 +55,9 @@ USERS = {
 class FakeSlack:
     def __init__(self):
         self.calls = defaultdict(list)
+        # What Slack refuses, by channel or method.
         self.errors = {}
+        self.uploads = []
         self.event_count = 0
         # What conversations.replies answers: messages, or the name of an error.
         self.thread = []
@@ -65,13 +67,21 @@ class FakeSlack:
         method = request.path.strip("/")
         if method == "socket":
             return await self.socket(request)
+        if method == "upload":
+            self.uploads.append(await request.read())
+            return web.Response(text="OK")
         if request.content_type == "application/json":
             data = json.loads(await request.text())
         else:
             data = {**request.query, **await request.post()}
         self.calls[method].append(data)
-        if error := self.errors.get(data.get("channel")):
+        if error := self.errors.get(data.get("channel")) or self.errors.get(method):
             return web.json_response({"ok": False, "error": error})
+        if method == "files.getUploadURLExternal":
+            place = {"upload_url": f"{self.url}/upload", "file_id": f"F{len(self.calls[method])}"}
+            return web.json_response({"ok": True, **place})
+        if method == "files.completeUploadExternal":
+            return web.json_response({"ok": True, "files": json.loads(data["files"])})
         if method == "users.lookupByEmail":
             for user_id, user in USERS.items():
                 if user.get("profile", {}).get("email", "").lower() == data["email"]:
@@ -133,6 +143,13 @@ class FakeSlack:
 
         await until(check, 15)
         return self.texts(channel)
+
+    async def called(self, method):
+        async def check():
+            return bool(self.calls[method])
+
+        await until(check, 15)
+        return self.calls[method][-1]
 
     async def send(self, body):
         response = await self.app.async_dispatch(AsyncBoltRequest(body=body, mode="socket_mode"))

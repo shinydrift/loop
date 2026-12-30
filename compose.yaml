@@ -121,12 +121,13 @@ services:
     networks: [default, loom, relay]
 
   # Runs the code that agents write. It is cut off from everything: no network, no settings and no
-  # secrets. The worker reaches it through a socket in a folder that only the two share.
+  # secrets. The worker reaches it through a socket in a folder that only the two share. Through
+  # another one, it can ask the next part for packages.
   sandbox:
     image: loop-sandbox
     build: sandbox
     network_mode: none
-    volumes: ["sandbox:/run/sandbox"]
+    volumes: ["sandbox:/run/sandbox", "packages:/run/packages:ro"]
     init: true
     read_only: true
     tmpfs: ["/tmp:size=64m,mode=1777"]
@@ -140,10 +141,27 @@ services:
     # each, so code that takes too much can only end itself.
     deploy:
       replicas: 2
-    mem_limit: 1g
-    memswap_limit: 1g
+    # What is installed counts too, as it is only ever in memory.
+    mem_limit: 2g
+    memswap_limit: 2g
     cpus: 1
     pids_limit: 512
+    restart: unless-stopped
+
+  # Fetches packages from PyPI and npm for that code, and nothing else. It has no settings and no
+  # secrets either. Without it, code can use only what is installed already.
+  packages:
+    image: loop-packages
+    build: packages
+    volumes: ["packages:/run/packages"]
+    # It reaches the internet from here, and none of the other parts.
+    networks: [packages]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    mem_limit: 256m
+    pids_limit: 128
     restart: unless-stopped
 
   # Needs the Slack tokens in .env: docker compose --profile slack up --build
@@ -290,6 +308,7 @@ services:
 networks:
   default:
   relay:
+  packages:
   loom:
     internal: true
 
@@ -297,6 +316,7 @@ volumes:
   postgres:
   backups:
   sandbox:
+  packages:
   loom-key:
   loom-public:
   loom-data:

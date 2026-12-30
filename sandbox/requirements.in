@@ -15,3 +15,5 @@ python-docx
 python-pptx
 pyyaml
 reportlab
+# Runs scripts that name their packages themselves.
+uv

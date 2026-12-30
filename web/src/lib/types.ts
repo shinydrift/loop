@@ -100,6 +100,9 @@ export type Step = {
   facts: { what: string; text: string }[]
 }
 
+/** What an agent handed over with its answer. */
+export type GivenFile = { id: string; name: string; size: string }
+
 export type Conversation = {
   turn: Turn
   turns: (Turn & {
@@ -109,6 +112,7 @@ export type Conversation = {
     asked_is_text: boolean
     answer_is_text: boolean
     has_links: boolean
+    files: GivenFile[]
     bad: string
     can_test: boolean
   })[]

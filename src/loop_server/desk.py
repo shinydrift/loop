@@ -44,7 +44,11 @@ TOOLS = {
         "Asks each time",
     ),
     "github": ("Read GitHub", "Code, issues and pull requests", "Asks others once"),
-    "run_python": ("Run code", "Python and Bash, in a sandbox without internet", "Runs at once"),
+    "run_python": (
+        "Run code",
+        "Python and Bash in a sandbox, and files to download",
+        "Runs at once",
+    ),
     "current_time": ("Tell the time", "In any timezone", "Runs at once"),
     "remember": ("Save notes", "About the person it works for", "Asks others"),
     "forget": ("Remove notes", "About the person it works for", "Asks others"),

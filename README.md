@@ -25,7 +25,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
 | Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in [Loom](https://github.com/shinydrift/loom-ontology), which it can also [change after a yes](#changing-business-data) |
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
-| Calculate and work with files | [Python, Bash and JavaScript in a sandbox](#running-code), without network or secrets |
+| Calculate and work with files | [Python, Bash and JavaScript in a sandbox](#running-code) that reaches only packages, and [files to download](#files-to-download) |
 | Remember | [Notes](#memory) about each person, what [an agent knows](#what-an-agent-knows), and [earlier conversations](#long-conversations) |
 | Get better | [Suggestions](#dreaming) in the morning, [goals](#goals), and [tests](#check-a-change) of an agent, now and as it was before a change |
 | Choose models | [Claude, GPT and Gemini](#choose-a-model), or [your own Claude plan](#your-own-claude-plan) if only you use loop |
@@ -59,6 +59,7 @@ profile, and name every profile that you use each time, such as
 | `api` | The HTTP API, on port 8000 | |
 | `worker` | Runs the agents | |
 | `sandbox` | Runs the [code](#running-code) that agents write | |
+| `packages` | Fetches packages from PyPI and npm for that code, and nothing else | |
 | `slack` | Connects to [Slack](#connect-slack) | `slack` |
 | `ui` | The [web application](#the-web-application), on port 8001 | `ui` |
 | `email` | Watches [Gmail](#email-drafts) and saves drafts | `email` |
@@ -81,7 +82,7 @@ docker compose up --build
 ```
 
 This starts the [parts](#the-parts) without a profile: the database with its backup, the API on port 8000,
-one worker and the sandbox. Only your computer can reach them. The data survives `docker compose down`; adding `-v` deletes it, with its
+one worker, and the sandbox with its way to packages. Only your computer can reach them. The data survives `docker compose down`; adding `-v` deletes it, with its
 [backups](#backups).
 The agent works, and scheduled tasks run, only while your computer is awake.
 
@@ -106,6 +107,7 @@ safely, send the same `Idempotency-Key` header with it.
 | `GET /threads` | Conversations, the newest first, 50 at a time. `show` can be `failed` or `waiting`, and `agent` a name. For more, send `next` as `before` |
 | `GET /threads/{id}/runs` | Every run in a conversation |
 | `GET /waiting` | All that waits for a yes, with what exactly would happen |
+| `GET /runs/{id}/files`, `GET /runs/{id}/files/{file_id}` | The [files](#files-to-download) that came with the answer |
 | `GET /runs/{id}/actions` | Tool calls that need, or needed, a person's yes, also those of an agent that loop asked |
 | `POST /runs/{id}/actions/{action_id}/decision` | `{"approve": true}`, or `false` with a `note` |
 | `POST /runs/{id}/stop` | Stop the run |
@@ -311,6 +313,8 @@ manifest, add what is missing under **Bot Token Scopes**, and install the app ag
 - `users:read.email`: without it, loop cannot tell who is asking.
 - `channels:history` and `groups:history`: without them, loop cannot read the thread it is mentioned
   in, in public and in private channels.
+- `files:write`: without it, loop cannot put [files that agents make](#files-to-download) into the
+  thread, and says where to download them instead.
 - `channels:read` and `groups:read` are optional: with them, the [web application](#the-web-application)
   shows channels by their names.
 
@@ -722,9 +726,10 @@ Skills can also come from the server's disk:
   what needs a yes in loop still does.
 - **Agents read its files under `/skills/<name>`**, also pictures and PDFs, and scripts find them at
   the same place. They cannot change them there. What a script makes is saved with the conversation.
-- **Scripts have no internet and can install nothing.** The packages that are there are in
-  [`requirements.in`](sandbox/requirements.in). To add one, name it there and build the sandbox again.
-  A skill that needs LibreOffice or a website does not fully work. The skill's page shows what its author
+- **Scripts can install packages from PyPI and npm**, and reach nothing else on the internet. Those that
+  are always there are in [`requirements.in`](sandbox/requirements.in). To add one, which saves the time
+  to install it, name it there and build the sandbox again. A skill that needs LibreOffice, other
+  programs of the system or a website does not fully work. The skill's page shows what its author
   says it needs.
 - An agent can have up to 10 skills. A `SKILL.md` can have 40,000 characters, and one written in Slack
   20,000 together with its files. The files can have 10 MB together, and there can be 300. Links,
@@ -1066,24 +1071,29 @@ that. The code runs in the `sandbox` part, which starts with the others:
 - **A second kernel stands in between.** The sandbox is [gVisor](https://gvisor.dev), which answers
   the code's requests itself instead of passing them to the real kernel. So a flaw in the real
   kernel is much harder to reach than from a plain container.
-- **No network and no secrets.** The code gets only the files of its own conversation and those of the
+- **Packages, but no internet.** `pip`, `uv`, `npm` and `npx` can install from PyPI and npm. The part
+  `packages` fetches them, and passes on nothing but the name of a package or of one of its files. So code
+  cannot send out what it was given, except for what somebody could hide in such names. What is installed is
+  gone after the call. Programs of the system (`apt`), packages that have to be compiled in C and very
+  large ones, such as PyTorch, do not work. To turn this off, run `docker compose stop packages`.
+- **No network of its own and no secrets.** The code gets only the files of its own conversation and those of the
   agent's skills. The container around it has no network either, no settings, no rights, a read-only
   disk, and none of loop's code. The worker talks to it through a socket in a folder they share, and
   nothing in loop can control Docker.
-- **Limits**: 30 seconds, one processor, 1 GB of memory (768 MB for a single process, except Node) and 64
+- **Limits**: 120 seconds, 400 MB for packages, one processor, 2 GB of memory (1.5 GB for a single process, except Node) and 64
   processes. Two pieces of code run at once, each in a container with these limits of its own, so
   code that takes too much can only end itself. Others wait. For more at once, raise `replicas` in
   [`compose.yaml`](compose.yaml).
 - **Files stay with the conversation.** Each call finds those that the one before left, up to 10 MB
-  together, of any type. The code can add, change and remove them. People cannot download them yet.
+  together, of any type. The code can add, change and remove them. People get those that the agent [hands
+  over](#files-to-download).
 - **What comes back is not trusted.** The worker checks its size and form before it saves files.
 - **It needs no approval**, because it cannot change anything outside its conversation. There are
-  Python with packages for data, charts, PDFs and Office files, Bash, Node, `jq` and `zip`, and nothing
-  can be installed. It has no access to repositories yet.
+  Python with packages for data, charts, PDFs and Office files, Bash, Node, `jq` and `zip`. It has no access to repositories yet.
 
 To turn it off at once, run `docker compose stop sandbox`. The agent then says that it cannot run
-code, and the rest goes on. To check it, attack it. This tries to reach the network, find secrets,
-break out and use up everything, and fails if anything gets through:
+code, and the rest goes on. To check it, attack it. This tries to reach the network, also by the way to
+packages, find secrets, break out and use up everything, and fails if anything gets through:
 
 ```bash
 docker compose exec -T worker python /config/sandbox/attack.py
@@ -1093,11 +1103,28 @@ docker compose exec -T worker python /config/sandbox/attack.py
   in [`sandbox/Dockerfile`](sandbox/Dockerfile).
 - **On Ubuntu 24.04 and later**, first run `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`,
   or gVisor does not start. Docker Desktop on a Mac should not need it.
-- **On EKS**, run it next to the worker in the same pod, with a shared `emptyDir` for the sockets, one
+- **On EKS**, run it next to the worker in the same pod, with a shared `emptyDir` for the sockets, another
+  one for the socket of `packages`, which can be in the same pod, one
   container for each piece of code that may run at once, the same limits, and
   [`seccomp.json`](sandbox/seccomp.json) as a `Localhost` profile. Nodes have to allow user
   namespaces. The containers of a pod share a network, so there only gVisor keeps the code off it. For code from strangers, put it in a pod of its own on nodes that run nothing else.
   Nobody has tried this on EKS yet.
+
+### Files to download
+
+An agent that can run code can hand over files that it made, such as a report, a table or a chart: "Make
+an Excel file of these numbers". It chooses which, so people do not get what it only needed on the way.
+
+- **In Slack** they are in the thread, below the answer. That needs the permission `files:write`, see
+  [Connect Slack](#connect-slack). Without it, loop says there where to download them.
+- **In the [web application](#the-web-application)** they are below the answer in the conversation.
+- **Through the API**, `GET /runs/{id}/files` lists them, and `GET /runs/{id}/files/{file_id}` has one.
+- **Whoever can see the answer can download them**, and nobody else. If loop asked another agent, its files
+  come with loop's answer.
+- With one answer go up to 20 files with 20 MB together. They are copies, so later changes do not count
+  until the agent hands the file over again. They are kept as long as the conversation.
+- **Open them with care if the agent read what others wrote**, such as emails. Then a page or an Office file
+  could load something from the internet once it is opened. loop says so next to them.
 
 ## What an agent knows
 
@@ -1371,7 +1398,7 @@ settings are environment variables.
 | `loop-server github` | A background service, one copy |
 
 The images hold no [skills](#skills). Mount their folder into the worker, the API and the web application,
-and set `LOOP_SKILLS_PATH` to where it is. The sandbox is an image of its own: see [Running code](#running-code). So is Loom: see [Business
+and set `LOOP_SKILLS_PATH` to where it is. The sandbox and what fetches its packages are images of their own: see [Running code](#running-code). So is Loom: see [Business
 data](#business-data), and [what an agent knows](#what-an-agent-knows), which needs a disk that stays
 and only one copy. Give Loom's parts the health check `/readyz` on port 8765. Run `python /upkeep.py
 now` once a day with the same image and disks, and a disk for `/backups`. For
@@ -1614,7 +1641,8 @@ cd web && npm run format -- --check && npm run build      # the pages
 They use a scripted model and need no model key. `tests/test_crash.py` kills a real worker
 process in the middle of a run and checks that a second one finishes it. `tests/test_guard.py`
 covers the guardrails, `tests/test_slack.py` runs against a local stand-in for Slack, and
-`tests/test_sandbox.py` against one for the sandbox. The real one is attacked on GitHub, see [Running
+`tests/test_sandbox.py` against one for the sandbox, and `tests/test_packages.py` against one for PyPI and
+npm. The real sandbox is attacked on GitHub, see [Running
 code](#running-code).
 
 ## License
