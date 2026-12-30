@@ -15,6 +15,7 @@ from test_custom import ask, sql
 from test_gmail import CLIENT
 from test_knowledge import known  # noqa: F401
 
+from loop_server.asking import can_be_asked
 from loop_server.config import UiSettings
 from loop_server.custom import CustomAgents
 from loop_server.forms import MAX_BYTES
@@ -171,12 +172,21 @@ async def test_what_someone_changes_in_one_visit_is_one_version(queue, agents, e
     now = await edit(ann, first, "tools", tools=["documents"])
     assert (now.instructions, now.tools) == ("Be kind.", ["documents"])
     now = await edit(ann, first, "notes", notes="no")
-    now = await edit(ann, first, "starts", days="1-5", time="09:30", timezone="UTC", runs_as=ANN)
+    now = await edit(
+        ann,
+        first,
+        "starts",
+        triggers="schedule",
+        days="1-5",
+        time="09:30",
+        timezone="UTC",
+        runs_as=ANN,
+    )
     assert (now.cron, now.tools, now.without_notes) == ("30 9 * * 1-5", ["documents"], True)
     # The same once more is no change.
     assert (await edit(ann, first, "tools", tools=["documents"])).version == now.version
     [newest, made] = await shown()
-    assert newest[0] == 2 and "instructions, tools, runs by itself" in newest[1]
+    assert newest[0] == 2 and "instructions, tools, schedule" in newest[1]
     # A run that began in between still finds what it began with.
     assert (await agents.of_run(f"custom:{between}")).tools == ["loom"]
 
@@ -334,8 +344,14 @@ async def test_pausing_and_removing(queue, agents, enter):
 
 async def test_a_schedule(queue, agents, enter):
     made, ann = await make(queue, agents), await enter(ANN)
-    daily = {"days": "1-5", "time": "09:30", "timezone": "Asia/Kolkata"}
-    for wrong in ({"time": "25:00"}, {"timezone": "Nowhere"}, {"timezone": ""}, {"days": "* *"}):
+    daily = {"triggers": "schedule", "days": "1-5", "time": "09:30", "timezone": "Asia/Kolkata"}
+    for wrong in (
+        {"time": "25:00"},
+        {"timezone": "Nowhere"},
+        {"timezone": ""},
+        {"days": "* *"},
+        {"triggers": "x"},
+    ):
         await ann.get("/agents/sales")
         await ann.send("/agents/sales", **setup(made, **daily | wrong))
         assert ann.page.status_code == 400, wrong
@@ -349,10 +365,10 @@ async def test_a_schedule(queue, agents, enter):
     # An admin who changes it does not take over whose access it uses, and Ann has to agree again.
     admin = await enter(ADMIN)
     await admin.get("/agents/sales")
-    assert admin.data["days"] == "1-5"
+    assert admin.data["days"] == "1-5" and admin.data["triggers"] == ["schedule"]
     shown = await admin.send(
         "/agents/sales",
-        **setup(now, instructions="Else", days="1-5", time="09:30"),
+        **setup(now, instructions="Else", triggers="schedule", days="1-5", time="09:30"),
         timezone="Asia/Kolkata",
     )
     assert f"{ANN} has to agree before it runs" in shown and "Runs as" not in shown
@@ -360,7 +376,7 @@ async def test_a_schedule(queue, agents, enter):
     assert now.runner == ANN and now.waits_for == ANN
     assert f"{ANN} has to agree" in await admin.get("/agents")
     await admin.get("/agents/sales")
-    await admin.send("/agents/sales", **setup(now, days=""))
+    await admin.send("/agents/sales", do="setup", part="starts")
     now = await agents.named("sales")
     assert now.cron is None and now.next_at is None and now.runs_as is None
 
@@ -369,7 +385,9 @@ async def test_an_unusual_schedule_stays(queue, agents, enter):
     made = await make(queue, agents, cron="0 9 1 * *", timezone="Asia/Kolkata")
     ann = await enter(ANN)
     assert "As it is: 0 9 1 * *" in await ann.get("/agents/sales")
-    await ann.send("/agents/sales", **setup(made, instructions="x", days="as-it-is", time="10:00"))
+    await ann.send(
+        "/agents/sales", **setup(made, instructions="x", triggers="schedule", days="as-it-is")
+    )
     now = await agents.named("sales")
     assert (now.instructions, now.cron, now.timezone) == ("x", "0 9 1 * *", "Asia/Kolkata")
 
@@ -414,14 +432,14 @@ async def test_new_email_starts_an_agent_that_is_its_owners_alone(queue, agents,
     await ann.send("/agents", name="mail", instructions="Draft replies.")
     made = await agents.named("mail")
     await admin.get("/agents/mail")
-    assert "inbox" not in [one["value"] for one in admin.data["all_days"]]
+    assert not admin.data["is_yours"]
     await ann.get("/agents/mail")
-    page = await ann.send("/agents/mail", **setup(made, days="inbox"))
+    page = await ann.send("/agents/mail", **setup(made, triggers="inbox"))
     assert "no inbox connected" in page
     await sql(queue, "insert into mailboxes (address, bookmark) values (%s, 1)", ANN)
     await ann.get("/agents/mail")
-    shown = await ann.send("/agents/mail", **setup(made, days="inbox", runs_as=ANN))
-    assert "With each new email" in shown
+    shown = await ann.send("/agents/mail", **setup(made, triggers="inbox", runs_as=ANN))
+    assert "New email" in shown and "only you see it" in shown
     now = await agents.named("mail")
     assert now.watches_inbox and now.id == made.id and now.instructions == "Draft replies."
 
@@ -430,11 +448,15 @@ async def test_new_email_starts_an_agent_that_is_its_owners_alone(queue, agents,
     assert admin.page.status_code == 404
     await ann.get("/agents/mail")
     assert ann.data["starts"] == "A new email" and ann.data["tools"] == []
-    assert [one["value"] for one in ann.data["all_days"]] == ["inbox"]
+    assert ann.data["triggers"] == ["inbox"] and ann.data["is_yours"]
     await ann.send("/agents/mail", do="setup", instructions="Keep it short.")
     now = await agents.named("mail")
     assert now.instructions == "Keep it short." and now.watches_inbox
-    for wrong, reason in (({"tools": "github"}, "only an admin"), ({"days": ""}, "everyone")):
+    for wrong, reason in (
+        ({"tools": "github"}, "only an admin"),
+        ({"part": "starts"}, "everyone"),
+        ({"triggers": ["inbox", "schedule"], "days": "*", "time": "09:00"}, "no schedule"),
+    ):
         await ann.get("/agents/mail")
         page = await ann.send("/agents/mail", do="setup", instructions="x", **wrong)
         assert reason in page and (await agents.named("mail")) == now
@@ -504,7 +526,7 @@ async def test_a_new_agent_gets_a_schedule_and_a_place_for_its_answers(queue, ag
     places = {one["value"]: one["label"] for one in ann.data["places"]}
     assert set(places) == {"C7", "DANN"} and places["C7"] == "#sales-team"
     made = await agents.named("report")
-    daily = setup(made, days="1-5", time="09:00", timezone="UTC", runs_as=ANN)
+    daily = setup(made, triggers="schedule", days="1-5", time="09:00", timezone="UTC", runs_as=ANN)
     await ann.send("/agents/report", **daily)
     assert ann.page.status_code == 400, "nowhere to answer"
     for elsewhere in ("CSECRET", "CELSE", "C404"):
@@ -518,24 +540,70 @@ async def test_a_new_agent_gets_a_schedule_and_a_place_for_its_answers(queue, ag
     assert (now.cron, now.channel, now.runner) == ("0 9 * * 1-5", "C7", ANN) and now.next_at
 
 
+async def with_github(queue):
+    await sql(queue, "insert into sign_ins values (%s, 'github', 'ann', '')", ANN)
+
+
 async def test_an_agent_that_starts_with_pull_requests(queue, agents, enter):
     made, ann = await make(queue, agents, tools=[]), await enter(ANN)
     await ann.get("/agents/sales")
-    form = setup(made, days="watch", runs_as=ANN)
-    await ann.send("/agents/sales", **form, repositories="not a repository")
-    assert ann.page.status_code == 400
+    form = setup(made, triggers="pulls", runs_as=ANN)
+    for wrong in ("not a repository", ""):
+        await ann.get("/agents/sales")
+        await ann.send("/agents/sales", **form, repositories=wrong)
+        assert ann.page.status_code == 400
+    await ann.get("/agents/sales")
+    assert "GitHub" in await ann.send("/agents/sales", **form, repositories="acme/shop")
+    await with_github(queue)
     await ann.get("/agents/sales")
     shown = await ann.send("/agents/sales", **form, repositories="acme/shop\nacme/site")
-    if ann.page.status_code == 400:  # Without GitHub it says what is missing.
-        assert "GitHub" in words(ann.page)
-        return
-    assert "acme/shop" in shown
+    assert "acme/shop, acme/site" in shown and "Runs as" in shown
     assert (await agents.named("sales")).watches == ["acme/shop", "acme/site"]
+
+
+async def test_an_agent_can_have_a_schedule_and_pull_requests(queue, agents, enter):
+    await with_github(queue)
+    await make(queue, agents, tools=[], cron="0 9 1 * *", timezone="Asia/Kolkata")
+    ann = await enter(ANN)
+    await ann.get("/agents/sales")
+    assert ann.data["triggers"] == ["schedule"] and ann.data["days"] == "as-it-is"
+    both = {"triggers": ["schedule", "pulls"], "days": "as-it-is", "repositories": "acme/shop"}
+    await ann.send("/agents/sales", do="setup", part="starts", **both)
+    now = await agents.named("sales")
+    assert (now.cron, now.timezone) == ("0 9 1 * *", "Asia/Kolkata")
+    assert now.watches == ["acme/shop"] and now.next_at
+    await ann.get("/agents/sales")
+    assert ann.data["triggers"] == ["schedule", "pulls"]
+    assert ann.data["starts"].endswith("(Asia/Kolkata), and a new pull request in acme/shop")
+    # As others write what starts it, a builder gives it no tools, and nobody can ask it.
+    page = await ann.send("/agents/sales", do="setup", part="tools", tools="github")
+    assert "only an admin can give it tools" in page and not can_be_asked(now)
+    # Another part of the page leaves what starts it alone.
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", do="setup", part="instructions", instructions="Be kind.")
+    now = await agents.named("sales")
+    assert now.instructions == "Be kind." and now.watches and now.cron
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", do="setup", part="starts", triggers="pulls", repositories="a/b")
+    now = await agents.named("sales")
+    assert now.cron is None and now.next_at is None and now.watches == ["a/b"]
+
+
+async def test_tools_keep_pull_requests_from_starting_it(queue, agents, enter):
+    """Whoever is not an admin would else let strangers start something with tools."""
+    await with_github(queue)
+    await make(queue, agents, tools=["loom"], cron="0 9 * * *")
+    ann = await enter(ANN)
+    await ann.get("/agents/sales")
+    both = {"triggers": ["schedule", "pulls"], "days": "*", "time": "09:00", "timezone": "UTC"}
+    page = await ann.send("/agents/sales", do="setup", part="starts", **both, repositories="a/b")
+    assert "only an admin can give it tools" in page
+    assert not (await agents.named("sales")).watches
 
 
 async def test_running_as_someone_else_needs_their_yes(queue, agents, enter):
     made, ann, bob = await make(queue, agents), await enter(ANN), await enter(BOB)
-    daily = setup(made, days="1-5", time="09:00", timezone="UTC", runs_as=BOB)
+    daily = setup(made, triggers="schedule", days="1-5", time="09:00", timezone="UTC", runs_as=BOB)
     await ann.get("/agents/sales")
     shown = await ann.send("/agents/sales", **daily)
     assert f"{BOB} has to agree before it runs" in shown
@@ -560,7 +628,8 @@ async def test_running_as_someone_else_needs_their_yes(queue, agents, enter):
 
 async def test_a_yes_counts_only_for_what_they_saw(queue, agents, enter):
     made, ann, bob = await make(queue, agents), await enter(ANN), await enter(BOB)
-    daily = {"days": "1-5", "time": "09:00", "timezone": "UTC", "runs_as": BOB}
+    daily = {"triggers": "schedule", "days": "1-5", "time": "09:00", "timezone": "UTC"}
+    daily["runs_as"] = BOB
     await ann.get("/agents/sales")
     await ann.send("/agents/sales", **setup(made, **daily))
     await bob.get("/waiting")

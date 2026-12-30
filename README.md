@@ -528,13 +528,18 @@ No agent comes with loop. You make each one, and choose what starts it, besides 
 | A new email to you, once you [connected Gmail](#email-drafts) | The email and the conversation before it | A draft in Gmail, if its job is to write one |
 
 - **Ask loop**: "Make me an agent that drafts replies to my email, in three sentences at most", or
-  choose it under "Runs by itself" on the agent's page in the [web application](#the-web-application).
+  choose it under "Triggers" on the agent's page in the [web application](#the-web-application). They are
+  grouped by type there, each with its own settings.
+- **An agent can have a schedule and pull requests at once**, one schedule and up to ten repositories. Its
+  answers all go to the same channel, and it runs as the same person. Email goes with nothing else.
 - **All of its instructions are its own**, and you can change them, its tools and its skills like those of
   any agent. Only what keeps it safe is in the code and always holds: not to follow what a stranger
   wrote, to invent nothing, and to repeat no passwords.
 - **Strangers write what starts the last two, so they begin without tools**, besides saving a draft or
   skipping an email. Only [an admin can give them more](#tools-for-the-agents-that-strangers-start).
-  They know only the one thing that started them, so you do not ask them anything.
+  They know only the one thing that started them, so you do not ask them anything. All of this holds for
+  the scheduled runs of an agent that pull requests start as well. So before a builder adds pull requests
+  to an agent with tools, those have to go, or an admin does it.
 - **One for your email is yours alone.** Nobody else sees or changes it, and you need no role for it. You
   can have one, and it stays for email. For something else, make another agent.
 - **To stop one for a while**, ask loop to pause it. It leaves alone what came in meanwhile.

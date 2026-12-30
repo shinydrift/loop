@@ -18,6 +18,7 @@ import { ModelChoice } from "@/components/model-choice"
 import { Picks } from "@/components/picks"
 import { Changes, Nothing, PageHead, Problem, Said } from "@/components/parts"
 import { SectionBar, SectionPart } from "@/components/sections"
+import { Triggers } from "@/components/triggers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -121,7 +122,7 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
       {problem("setup")}
       {data.is_for_you && <RunsAsYou data={data} />}
       <SectionPart id="settings">
-        <Settings data={data} />
+        <Settings data={data} isAdmin={isAdmin} />
       </SectionPart>
       <SectionPart id="instructions">
         <Card>
@@ -301,9 +302,14 @@ function RunsAsYou({ data }: { data: Agent }) {
   )
 }
 
-function Settings({ data }: { data: Agent }) {
+function Settings({ data, isAdmin }: { data: Agent; isAdmin: boolean }) {
   const { busy } = useRouter()
   const may = data.can_change
+  const toEmail = {
+    action: pathOf(data),
+    hidden: { ...change(data, "setup"), part: "starts", triggers: "inbox" },
+  }
+  const triggers = <Triggers data={data} isAdmin={isAdmin} toEmail={toEmail} />
   return (
     <Card className="gap-0 overflow-hidden py-0">
       <CardHeader className="py-5">
@@ -312,15 +318,10 @@ function Settings({ data }: { data: Agent }) {
       <CardContent className="divide-y border-t px-0">
         {may ? (
           <Part data={data} part="starts">
-            <Starts data={data} />
+            {triggers}
           </Part>
         ) : (
-          <Row title="Runs by itself">
-            <p className="text-sm break-words">
-              {data.starts}
-              {data.runs_as && `. It works as ${data.runs_as}.`}
-            </p>
-          </Row>
+          triggers
         )}
         <Row
           title="Model"
@@ -420,108 +421,6 @@ function Row({
       </div>
       <div className="min-w-0">{children}</div>
     </div>
-  )
-}
-
-/** What starts it, besides a question, and where its answers then go. */
-function Starts({ data }: { data: Agent }) {
-  const [days, setDays] = React.useState(data.days)
-  const isTimed = !["", "watch", "inbox", "as-it-is"].includes(days)
-  return (
-    <Row
-      title="Runs by itself"
-      about={
-        days === "watch"
-          ? "Each new pull request in these repositories starts it, and it posts its answer in Slack."
-          : days === "inbox"
-            ? "Each new email to you starts it. It can save a draft reply in Gmail, and never sends one. Only you see this agent."
-            : "Everyone can also ask it at any time."
-      }
-    >
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Field label="When">
-          {(id) => (
-            <Choose
-              id={id}
-              name="days"
-              className="w-full"
-              value={data.days}
-              onChange={setDays}
-              options={data.all_days}
-            />
-          )}
-        </Field>
-        {isTimed && (
-          <>
-            <Field label="At">
-              {(id) => <Input id={id} name="time" type="time" required defaultValue={data.time} />}
-            </Field>
-            <Field label="Timezone">
-              {(id) => (
-                <Input id={id} name="timezone" defaultValue={data.timezone} autoComplete="off" />
-              )}
-            </Field>
-          </>
-        )}
-        {days === "watch" && (
-          <Field
-            label="Repositories"
-            hint="One on each line, as owner/name. It reads them with the GitHub access of whoever it runs as."
-            className="sm:col-span-2"
-          >
-            {(id) => (
-              <Textarea
-                id={id}
-                name="repositories"
-                required
-                defaultValue={data.repositories}
-                placeholder="acme/shop"
-              />
-            )}
-          </Field>
-        )}
-        {days !== "" && days !== "inbox" && (
-          <div className="grid gap-4 sm:col-span-3 sm:grid-cols-2">
-            <Field
-              label="Answers go to"
-              hint={
-                data.places.length
-                  ? "These are the places in Slack where you wrote to loop."
-                  : "Write to loop in Slack once, so that it knows where answers can go."
-              }
-            >
-              {(id) =>
-                data.places.length ? (
-                  <Choose
-                    id={id}
-                    name="channel"
-                    className="w-full"
-                    value={data.channel || data.places[0].value}
-                    options={data.places}
-                  />
-                ) : (
-                  <Input id={id} disabled placeholder="No place yet" />
-                )
-              }
-            </Field>
-            <Field
-              label="Runs as"
-              hint="It uses this person's access. Anyone but you has to agree first."
-            >
-              {(id) => (
-                <Input
-                  id={id}
-                  name="runs_as"
-                  type="email"
-                  defaultValue={data.saved_runs_as}
-                  autoComplete="off"
-                />
-              )}
-            </Field>
-          </div>
-        )}
-      </div>
-    </Row>
   )
 }
 

@@ -152,8 +152,6 @@ class Definition(BaseModel):
 
     @model_validator(mode="after")
     def fits_together(self) -> "Definition":
-        if self.watch_repositories and self.cron:
-            raise ValueError("An agent that watches repositories gets no schedule.")
         if self.watch_inbox and (self.cron or self.watch_repositories or self.runs_as):
             raise ValueError(
                 "An agent that watches an inbox gets no schedule and no repositories, and runs "
@@ -222,11 +220,15 @@ class CustomAgent:
 
     def starts_by(self) -> str | None:
         """What starts it, if not a question."""
+        found = [f"a schedule ({self.cron} {self.timezone})"] if self.cron else []
+        if by_strangers := self._strangers():
+            found.append(by_strangers)
+        return " and ".join(found) or None
+
+    def _strangers(self) -> str | None:
         if self.watches_inbox:
             return f"new email to {self.owner}"
-        if self.watches:
-            return f"new pull requests in {', '.join(self.watches)}"
-        return f"a schedule ({self.cron} {self.timezone})" if self.cron else None
+        return f"new pull requests in {', '.join(self.watches)}" if self.watches else None
 
     @property
     def runner(self) -> str:
@@ -261,7 +263,7 @@ class CustomAgent:
             when = self.next_at.astimezone(ZoneInfo(self.timezone)).strftime("%a %d %b %Y %H:%M")
             lines.append(f"Runs on a schedule ({self.cron} {self.timezone}), next {when}")
         if self.reads_strangers:
-            lines.append(f"Starts with {self.starts_by()}")
+            lines.append(f"Starts with {self._strangers()}")
         if self.watches_inbox:
             lines.append("Can save a draft reply, and never sends an email")
         if self.cron or self.watches:
@@ -856,7 +858,7 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
                 ("owner/name") start it. It gets the title, description and changed code, and its
                 answer is posted in this Slack channel. For a summary, say in the instructions how
                 long it is and what to point out. Such an agent can have skills, and tools if an
-                admin gives them, but no cron.
+                admin gives them, and a cron as well. Nobody can ask it anything.
             watch_inbox: True to have each new email to this person start it, once they connected
                 their Gmail. It gets the email, can save a draft reply, and never sends one. For
                 drafts, say in the instructions which emails need a reply and how to write it. One
@@ -893,6 +895,8 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
         use = (
             "It starts with the next email that comes in."
             if saved.watches_inbox
+            else "It posts here when a pull request opens, and on its schedule."
+            if saved.watches and saved.cron
             else "It posts here when a pull request opens."
             if saved.watches
             else "Everyone can just ask you, and you ask it. To talk to it directly, they begin a "

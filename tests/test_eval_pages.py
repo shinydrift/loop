@@ -190,7 +190,7 @@ async def test_a_change_is_tested_before_it_is_saved(queue, agents, enter):  # n
     await ann.send("/agents/sales", **left)
     assert (await agents.named("sales")).instructions == "Be kind."
     await ann.get("/agents/sales")
-    watch = {"days": "watch", "repositories": "acme/shop"}
+    watch = {"triggers": "pulls", "repositories": "acme/shop"}
     await ann.send("/agents/sales", **{**form, **watch, "try": "yes"})
     assert ann.page.status_code == 400
 

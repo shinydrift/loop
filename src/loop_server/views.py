@@ -17,7 +17,7 @@ from loop_server.cases import Stored
 from loop_server.connection_admin import WARNINGS
 from loop_server.connections import MODES
 from loop_server.custom import CustomAgent
-from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
+from loop_server.desk import AS_IT_IS, Change, Choice, Page, Review, Row, schedule
 from loop_server.eval_pages import Tested
 from loop_server.evals import NOW, Case, turns_from
 from loop_server.formats import from_slack
@@ -271,22 +271,16 @@ def _agent(
     visitor: Visitor, one: Page, tab: str, all_days: Mapping[str, str], problem: str, text: str
 ) -> Data:
     agent, may = one.agent, one.row.can_change
-    inbox = {"value": INBOX, "label": "On a new email"}
-    days = [{"value": "", "label": "Only when asked"}]
+    days = [{"value": value, "label": label} for value, label in all_days.items()]
     if one.days == AS_IT_IS:
-        days.append({"value": AS_IT_IS, "label": f"As it is: {agent.cron}"})
-    days += [{"value": value, "label": label} for value, label in all_days.items()]
-    days.append({"value": WATCH, "label": "When a pull request opens"})
-    if agent.owner == visitor.person:
-        days.append(inbox)
-    if agent.watches_inbox:
-        # What it was told about their email would else be open to everyone.
-        days = [inbox]
+        days.insert(0, {"value": AS_IT_IS, "label": f"As it is: {agent.cron}"})
     return {
         **_row(one.row),
         "tab": tab,
         "problem": problem,
         "text": text,
+        "triggers": one.triggers,
+        "is_yours": agent.owner == visitor.person,
         "watches_inbox": agent.watches_inbox,
         "reads_strangers": agent.reads_strangers,
         "runs_as": agent.runner if agent.cron or agent.watches else "",

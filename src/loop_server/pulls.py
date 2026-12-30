@@ -30,6 +30,12 @@ log = logging.getLogger(__name__)
 AGENT = "pull_requests"
 # What holds for every agent that a new pull request starts. Its job comes after that.
 INSTRUCTIONS = (files("loop_server") / "pulls_instructions.md").read_text()
+# For one that has a schedule as well. The rules above hold for that too.
+SCHEDULED = """
+
+You also run on a schedule. A first message that says only "Scheduled run." is such a run: there is
+no pull request then, and nobody asked just now. Do the job as described, and reply with the
+result."""
 # An example of a job, for scoring and to begin with.
 JOB = (files("loop_server") / "pulls_job.md").read_text()
 
