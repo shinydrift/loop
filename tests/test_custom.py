@@ -16,6 +16,7 @@ from loop_server.cli import change_roles
 from loop_server.custom import CustomAgents, Person, Refused, addressed
 from loop_server.manage import what_changes
 from loop_server.memory import Memory
+from loop_server.slack import Delivery
 from loop_server.worker import Worker
 
 JOB = {"name": "haiku", "instructions": "Write a haiku. {braces}", "tools": ["current_time"]}
@@ -314,6 +315,11 @@ async def test_an_agent_runs_as_someone_else_once_they_agree(
     # Not at the first try, if Bob is being asked right now, as that locks the agent.
     await until(agents.fire_due, 10)
     assert await scheduled(queue) == []
+
+    # Not at each change while somebody still edits it on its page.
+    await sql(queue, "update custom_agent_versions set visit = gen_random_uuid()")
+    assert not await Delivery(queue, None).ask_runner()
+    await sql(queue, "update custom_agent_versions set created_at = now() - interval '3 minutes'")
 
     model = ScriptedModel(steps=["run_agent_as_me"], args={"name": "haiku"})
     async with serving(make_worker(queue, settings, model)):

@@ -27,7 +27,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
 | Calculate | [Python in a sandbox](#running-code), without network or secrets |
 | Remember | [Notes](#memory) about each person, what [an agent knows](#what-an-agent-knows), and [earlier conversations](#long-conversations) |
-| Get better | [Suggestions](#dreaming) in the morning, [goals](#goals), and [tests](#check-a-change) of an agent before a change is saved |
+| Get better | [Suggestions](#dreaming) in the morning, [goals](#goals), and [tests](#check-a-change) of an agent, now and as it was before a change |
 | Choose models | [Claude, GPT and Gemini](#choose-a-model), or [your own Claude plan](#your-own-claude-plan) if only you use loop |
 
 ## Where it stands
@@ -367,7 +367,7 @@ and need no Slack for it.
 - **Waiting for you**: what agents may do only once you say yes. Answer there or in Slack; the first
   answer counts.
 - **Agents**: all agents with what each is for, what starts it, its model and its last 7 days. On an
-  agent's page are its instructions, tools, skills and schedule, its earlier versions, and
+  agent's page are its schedule and model, instructions, tools, skills, its earlier versions, and
   [what it knows](#what-an-agent-knows). People can add, change, rename and hand over agents there, and
   choose when they run, in which Slack channel they answer, and as whom they run. Each can have an icon
   and a color, by which the pages show it.
@@ -435,8 +435,14 @@ uv run loop-server ui                  # from the folder above
 ```
 
 All changes follow the same [roles](#your-own-agents) as in Slack, which are checked again when a change
-is saved. Before most changes, the page shows once more exactly what will be different. If somebody else
-changed the same thing meanwhile, nothing is saved and you look at it again.
+is saved. If somebody else changed the same thing meanwhile, nothing is saved and you look at it again.
+
+- **What you edit saves by itself**: a choice at once, a text when you leave it or pause for 3 seconds. The
+  page says whether it is saved, and if not, why. It counts from the next conversation on.
+- **All that you change before you leave the page of an agent is one version**, which you can go back to.
+  Inside, each save has a row of its own, so that a run still knows what it began with.
+- **You are asked first** before you remove something, go back to a version, hand an agent over, give
+  a role or let an agent run as you. New things are added with a button.
 
 - **Everyone sees every agent**, except that the one for somebody's email is theirs alone, also for
   admins. Only its owner or an admin can change an agent, and only admins choose models.
@@ -1447,7 +1453,7 @@ All settings are in [`config.py`](src/loop_server/config.py).
 
 ## Check a change
 
-Before you change instructions, a tool or the model, see whether the agent still does its job. A test
+After you change instructions, a tool or the model, see whether the agent still does its job. A test
 is one message, email, pull request or [whole conversation](#whole-conversations), and what has to be right about
 the answer. Each agent has its own tests, and loop itself comes with those in [`evals/`](evals).
 
@@ -1455,9 +1461,9 @@ Under **Evals** in the [web application](#the-web-application):
 
 - **Add, change, run and remove tests.** They run in the worker, one run after the other, and the page shows
   the results as they come. A test that comes with loop can be changed or removed too, and put back.
-- **Compare a change before you save it.** When you change an agent that has tests, choose "Test it first"
-  in place of saving. All its tests run with the agent as it is and as it would be, side by side. Then you save the
-  change, or leave it. If somebody else changed the agent meanwhile, you look at it again first.
+- **Compare a change with what was before.** On the page of an agent that has tests, choose "Test against
+  now" next to an earlier version. All its tests run with the agent as it is and as it was then, side by
+  side. Then you leave it, or go back to that version.
 - **Make a test of a bad answer.** Mark the answer in its conversation and say what was wrong. The test
   begins with the same message. Say in it what a good answer does.
 - **See whether the judge can be trusted.** A model decides whether a goal is met. By default it is another

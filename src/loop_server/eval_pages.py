@@ -120,11 +120,17 @@ class Tests:
         return await self.practice.start(visitor.person, one.agent, cases, cast)
 
     async def compare(self, visitor: Visitor, agent: CustomAgent, form: Form) -> UUID:
-        """Run all tests of an agent as it is, and as it would be with what is in the form."""
+        """Run all tests of an agent as it is, and as it would be with what is in the form, or as
+        it was in the version of that number."""
         one = await self.find(visitor, agent.name)
         # Whatever could not be saved is not worth a run.
-        await self.desk.review_setup(visitor, agent, form)
-        setup = self.desk.filled_in(visitor, agent, form)
+        if number := first(form, "number"):
+            number = int(number) if number.isdecimal() and len(number) < 9 else 0
+            await self.desk.review_restore(visitor, agent, number)
+            setup = await self.desk.as_in(visitor, agent, number)
+        else:
+            await self.desk.review_setup(visitor, agent, form)
+            setup = self.desk.filled_in(visitor, agent, form)
         if kind_of(with_change(agent, setup)) != kind_of(agent):
             raise Refused("With this change something else starts it, so its tests do not fit.")
         cases = {name: stored.case for name, stored in (await self.there(one)).items()}
@@ -252,9 +258,14 @@ def add(
             return refused(visitor, error, 400)
         if do == "save":
             try:
-                await tests.cases.save(one.agent, name, body, visitor.person, was)
+                saved = await tests.cases.save(one.agent, name, body, visitor.person, was)
             except Refused as error:
+                if "auto" in form:
+                    return refused(visitor, error, 400)
                 return await form_page(visitor, one, name, body, was, bad, str(error))
+            if "auto" in form:
+                query = urlencode({"agent": one.name, "name": saved})
+                return RedirectResponse(f"{TEST}?{query}", 303, HEADERS)
             if bad:
                 marked = await tests.bad.one(_uuid(bad), visitor.person, visitor.is_admin)
                 await tests.bad.settle(marked.id)

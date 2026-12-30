@@ -1,10 +1,11 @@
 import { GraduationCapIcon, PlusIcon, Trash2Icon } from "lucide-react"
 
+import { AutoForm } from "@/components/auto-form"
 import { Field, Form } from "@/components/form"
 import { Nothing, PageHead, Problem, Said } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useRouter } from "@/lib/router"
@@ -76,60 +77,64 @@ export function SkillsPage({ data, isAdmin }: { data: { skills: Skill[] }; isAdm
 
 function Fields({ data, isNew = false }: { data?: Skill; isNew?: boolean }) {
   const { busy } = useRouter()
-  return (
-    <Form
-      action="/skills"
-      hidden={data ? { do: "save", name: data.name } : { do: "add" }}
-      className="grid min-w-0 gap-3 md:gap-4"
-    >
-      <Card>
-        <CardContent className="grid gap-5">
-          {isNew && (
-            <Field label="Name" hint="Lower-case letters, digits and dashes.">
-              {(id) => (
-                <Input
-                  id={id}
-                  name="name"
-                  required
-                  maxLength={64}
-                  placeholder="status-update"
-                  autoComplete="off"
-                />
-              )}
-            </Field>
+  const fields = (
+    <Card>
+      <CardContent className="grid gap-5">
+        {isNew && (
+          <Field label="Name" hint="Lower-case letters, digits and dashes.">
+            {(id) => (
+              <Input
+                id={id}
+                name="name"
+                required
+                maxLength={64}
+                placeholder="status-update"
+                autoComplete="off"
+              />
+            )}
+          </Field>
+        )}
+        <Field
+          label="What it is for, and when to use it"
+          hint="Agents see only this until they open the skill."
+        >
+          {(id) => (
+            <Textarea
+              id={id}
+              name="description"
+              required
+              maxLength={1024}
+              defaultValue={data?.description}
+            />
           )}
-          <Field
-            label="What it is for, and when to use it"
-            hint="Agents see only this until they open the skill."
-          >
-            {(id) => (
-              <Textarea
-                id={id}
-                name="description"
-                required
-                maxLength={1024}
-                defaultValue={data?.description}
-              />
-            )}
-          </Field>
-          <Field label="The guide">
-            {(id) => (
-              <Textarea
-                id={id}
-                name="text"
-                required
-                maxLength={20000}
-                className="max-h-[60svh] min-h-64 leading-relaxed"
-                defaultValue={data?.text}
-              />
-            )}
-          </Field>
-        </CardContent>
-      </Card>
-      <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
-        <span className="text-sm text-muted-foreground">Nothing is saved yet.</span>
-        <Button disabled={busy}>Look at the changes</Button>
-      </div>
+        </Field>
+        <Field label="The guide">
+          {(id) => (
+            <Textarea
+              id={id}
+              name="text"
+              required
+              maxLength={20000}
+              className="max-h-[60svh] min-h-64 leading-relaxed"
+              defaultValue={data?.text}
+            />
+          )}
+        </Field>
+      </CardContent>
+      {isNew && (
+        <CardFooter>
+          <Button disabled={busy}>Look at it and add it</Button>
+        </CardFooter>
+      )}
+    </Card>
+  )
+  return data ? (
+    <AutoForm action="/skills" hidden={{ do: "save", name: data.name, seen: data.seen }}>
+      {fields}
+    </AutoForm>
+  ) : (
+    <Form action="/skills" hidden={{ do: "add" }}>
+      {fields}
     </Form>
   )
 }
@@ -168,11 +173,12 @@ export function SkillPage({ data, isAdmin }: { data: Skill; isAdmin: boolean }) 
           ? `Written here by ${data.saved_by}, ${data.saved_at}.`
           : "From the server's folder of skills. What an admin saves here takes its place."}{" "}
         {data.agents.length ? `Used by ${data.agents.join(", ")}.` : "No agent has it yet."}
+        {isAdmin && " Changes save by themselves."}
         {data.files.length > 0 && ` It also has these files: ${data.files.join(", ")}.`}
       </PageHead>
       {data.problem && <Problem>{data.problem}</Problem>}
       {isAdmin ? (
-        <Fields key={data.text + data.description} data={data} />
+        <Fields data={data} />
       ) : (
         <Card>
           <CardHeader>

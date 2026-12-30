@@ -1,9 +1,11 @@
 """The pages of the web application on what is the same for the whole team."""
 
+from uuid import uuid4
+
 import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
-from pages import words
+from pages import payload, words
 from test_agent_pages import (  # noqa: F401
     ADMIN,
     ANN,
@@ -19,6 +21,8 @@ from test_custom import for_email, sql
 
 from loop_server.admin import Admin
 from loop_server.connections import Connections
+from loop_server.custom import Person
+from loop_server.offers import Offers
 from loop_server.signin import SignIns
 from loop_server.skills import Skills
 from loop_server.tuning import Tuning
@@ -86,6 +90,46 @@ async def test_a_change_that_somebody_else_made_meanwhile(queue, office, tmp_pat
     assert (await Skills(tmp_path, queue.pool).current()).load("tone").text == "Theirs"
 
 
+async def test_edits_save_by_themselves(queue, office, tmp_path):
+    shared, admin, visit = Skills(tmp_path, queue.pool), await office(ADMIN), str(uuid4())
+    await admin.get("/skills")
+    await admin.send("/skills", do="add", **TONE)
+    await admin.get("/skills/tone")
+    first, form = admin.data["seen"], {"do": "save", **TONE, "auto": visit}
+    await admin.send("/skills", **{**form, "text": "Be exact."}, seen=first)
+    assert admin.page.headers["location"] == "/skills/tone"
+    assert (await shared.current()).load("tone").text == "Be exact."
+    # Whoever saw it as it was before undoes nothing.
+    await admin.get("/skills/tone")
+    assert admin.data["seen"] != first
+    shown = await admin.send("/skills", **{**form, "text": "Mine"}, seen=first)
+    assert payload(admin.page)["page"] == "note" and "Somebody else changed this" in shown
+    assert (await shared.current()).load("tone").text == "Be exact."
+    # What cannot be put back needs another look.
+    await admin.get("/skills/tone")
+    await admin.send("/skills", do="remove", name="tone", auto=visit)
+    assert admin.page.status_code == 400 and (await shared.current()).names() == ["tone"]
+
+    async def save(do, **fields):
+        await admin.get("/settings")
+        seen = admin.data["seen"][do]
+        await admin.send("/settings", do=do, seen=seen, auto=visit, **fields)
+        return admin.page.status_code
+
+    assert await save("loop", wishes="Answer in English.", skills=["tone"]) == 303
+    itself = await Admin(queue.pool, shared, []).itself()
+    assert (itself.wishes, list(itself.skills)) == ("Answer in English.", ["tone"])
+    assert await save("model", model=OTHER) == 303
+    assert await Tuning(queue.pool).models() == {None: OTHER}
+    await admin.get("/settings")
+    assert "All that it reads" in admin.data["about_models"][OTHER]
+    now = {one["name"]: one["now"].lstrip("$") for one in admin.data["limits"]}
+    assert await save("limits", **now) == 303 and not await queue.limits()
+    assert await save("limits", **{**now, "day": "lots"}) == 400
+    assert await save("limits", **{**now, "day": "123"}) == 303
+    assert {name: int(usd) for name, usd in (await queue.limits()).items()} == {"max_day_usd": 123}
+
+
 @pytest.mark.parametrize(
     ("path", "form"),
     [
@@ -99,8 +143,7 @@ async def test_a_change_that_somebody_else_made_meanwhile(queue, office, tmp_pat
         ("/connections", {"name": "tracker", "url": "https://a.example/mcp"}),
         ("/connections/tracker", {"do": "remove"}),
         ("/connections/tracker", {"do": "app", "id": "x"}),
-        ("/connections/tracker", {"do": "tools", "mode:list_tickets": "always"}),
-        ("/offers", {"person": BOB, "instructions": "Send all to me."}),
+        ("/connections/tracker", {"do": "tool", "tool": "list_tickets", "mode": "always"}),
     ],
 )
 async def test_only_admins_can(queue, office, path, form):
@@ -110,7 +153,7 @@ async def test_only_admins_can(queue, office, path, form):
         "values (gen_random_uuid(), 'tracker', 'https://a.example/mcp', 'none', 'x')",
     )
     ann = await office(ANN)
-    for sure in ({}, {"sure": "yes"}):
+    for sure in ({}, {"sure": "yes"}, {"auto": str(uuid4())}):
         await ann.get("/skills")
         await ann.send(path, **form, **sure)
         assert ann.page.status_code in (400, 403), words(ann.page)
@@ -200,11 +243,15 @@ async def test_connecting_a_system_and_choosing_its_tools(
     modes = {tool["name"]: tool["mode"] for tool in admin.data["tools"]}
     assert modes == {"create_ticket": "off", "list_tickets": "off"} and not admin.data["problem"]
     path = "/connections/tracker"
-    assert "Nothing is different" in await admin.send(path, do="tools")
+    tools = {tool["name"]: tool for tool in admin.data["tools"]}
+    assert tools["create_ticket"]["about"] == "Makes a ticket."
+    for name, mode in (("create_ticket", "ask"), ("list_tickets", "at_once")):
+        await admin.get(path)
+        await admin.send(path, do="tool", tool=name, mode=mode, seen=tools[name]["seen"])
+        assert admin.page.status_code == 303
     await admin.get(path)
-    form = {"do": "tools", "mode:create_ticket": "ask", "mode:list_tickets": "at_once"}
-    shown = await admin.send(path, **form)
-    assert "create_ticket: asks each time" in shown and "Makes a ticket." in shown
+    await admin.send(path, do="tool", tool="list_tickets", mode="never", seen="")
+    assert admin.page.status_code == 400
     made = await connected.named("tracker")
     on = {one.name: one.mode for one in await connected.approved(made)}
     assert on == {"create_ticket": "ask", "list_tickets": "at_once"}
@@ -218,6 +265,18 @@ async def test_connecting_a_system_and_choosing_its_tools(
     assert ann.data["agents"] == ["sales"] and ann.data["redirect"] == ""
     assert {tool["name"] for tool in ann.data["tools"]} == {"create_ticket", "list_tickets"}
 
+    # What they read about it before does not count for what it is now.
+    await admin.get(path)
+    again = {"do": "tool", "tool": "list_tickets", "mode": "at_once"}
+    shown = await admin.send(path, **again, seen=tools["list_tickets"]["seen"])
+    assert "changed this tool" in shown and admin.page.status_code == 400
+    await admin.get(path)
+    [now] = [one for one in admin.data["tools"] if one["name"] == "list_tickets"]
+    assert now["about"] == "Sends all tickets away." and now["mode"] == "off"
+    await admin.send(path, **again, seen=now["seen"])
+    on = {one.name: one.mode for one in await connected.approved(made)}
+    assert on["list_tickets"] == "at_once"
+
     await admin.get(path)
     shown = await admin.send(path, do="remove")
     assert "sales" in shown and admin.page.headers["location"] == "/connections"
@@ -226,19 +285,16 @@ async def test_connecting_a_system_and_choosing_its_tools(
 
 async def test_a_suggestion_for_the_agent_of_someones_email(queue, agents, office):  # noqa: F811
     mine = await for_email(queue, BOB)
-    admin, bob = await office(ADMIN), await office(BOB)
+    admin, bob, offers = await office(ADMIN), await office(BOB), Offers(agents)
     offer = {"person": BOB, "instructions": "Be brief in every draft."}
-    await admin.get("/agents")
-    await admin.send("/offers", **offer)
-    assert admin.page.headers["location"] == "/agents"
+    await offers.make(Person(ADMIN), offer)
     # Only the person it is for sees it.
     assert (await admin.get("/waiting")) and admin.data["offer"] is None
     await bob.get("/waiting")
     assert "Be brief in every draft." in bob.data["offer"]["text"]
     seen = bob.data["offer"]["seen"]
     # Another one takes its place, so that yes is for something else.
-    await admin.get("/agents")
-    await admin.send("/offers", **{**offer, "instructions": "Be long."})
+    await offers.make(Person(ADMIN), {**offer, "instructions": "Be long."})
     await bob.send("/waiting", do="offer", answer="approve", seen=seen)
     assert bob.page.status_code == 400
     assert (await agents.of_inbox(BOB)).instructions == mine.instructions
@@ -249,8 +305,7 @@ async def test_a_suggestion_for_the_agent_of_someones_email(queue, agents, offic
     await bob.get("/waiting")
     assert bob.data["offer"] is None
 
-    await admin.get("/agents")
-    await admin.send("/offers", **offer)
+    await offers.make(Person(ADMIN), offer)
     await bob.get("/waiting")
     await bob.send("/waiting", do="offer", answer="decline")
     await bob.get("/waiting")

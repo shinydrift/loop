@@ -161,6 +161,10 @@ class Page:
     models: list[str]
     default_model: str
     own_model: str
+    # What choosing each of them means, first of all what it costs.
+    about_models: dict[str, str]
+    # What to know about its tools when strangers can start it.
+    warning: str
 
     @property
     def agent(self) -> CustomAgent:
@@ -304,7 +308,12 @@ class Desk:
             models=usable,
             default_model=default,
             own_model=models.get(agent.id, ""),
+            about_models=self.about_models(usable) if usable else {},
+            warning=warning(args, visitor.person).strip(),
         )
+
+    def about_models(self, usable: list[str]) -> dict[str, str]:
+        return {one: self.model_admin.about("", one) for one in {*usable, self.settings.model}}
 
     async def usable(self, model: str) -> list[str]:
         """The models to choose from, with the one that counts now."""
@@ -421,10 +430,15 @@ class Desk:
     def filled_in(
         self, visitor: Visitor, agent: CustomAgent, form: Mapping[str, list[str]]
     ) -> dict[str, Any]:
-        """What to save for the agent to be as in the form."""
-        args = to_save(agent, visitor.person)
-        args["instructions"] = _one(form, "instructions")
-        args["tools"], args["skills"] = form.get("tools", []), form.get("skills", [])
+        """What to save for the agent to be as in the form. With "part", the form has only that
+        part of it."""
+        args, part = to_save(agent, visitor.person), _one(form, "part")
+        if part in ("", "instructions"):
+            args["instructions"] = _one(form, "instructions")
+        for one in ("tools", "skills"):
+            # A form cannot tell none from not there.
+            if part in ("", one):
+                args[one] = form.get(one, [])
         days = _one(form, "days", AS_IT_IS)
         if days != AS_IT_IS:
             args["cron"], args["timezone"], args["watch_repositories"] = None, "UTC", []
@@ -493,7 +507,10 @@ class Desk:
     ) -> None:
         self._check_seen(agent, form)
         args, by = self.filled_in(visitor, agent, form), await self._by(visitor, agent, form)
-        await self.agents.save(by, args, keeps_channel=by.channel is None)
+        visit = _uuid(_one(form, "auto"))
+        if visit and not by.channel and not differences(agent, args, visitor.person):
+            return
+        await self.agents.save(by, args, keeps_channel=by.channel is None, visit=visit)
 
     async def rename(self, visitor: Visitor, agent: CustomAgent, name: str) -> str:
         args = {"name": agent.name, "new_name": name.strip().lower()}
@@ -545,7 +562,7 @@ class Desk:
         if problem := await self.manage.refusal(by, args):
             raise Refused(problem)
         versions = await self.agents.versions(agent)
-        new = to_save(versions[number - 1][0], visitor.person)
+        new = await self.as_in(visitor, agent, number)
         notes = [warning(new, visitor.person).strip()]
         if runner := new.get("runs_as"):
             notes.append(f"{runner} has to agree before it runs by itself.")
@@ -555,6 +572,11 @@ class Desk:
             differences(agent, new, visitor.person),
             "\n\n".join(filter(None, notes)),
         )
+
+    async def as_in(self, visitor: Visitor, agent: CustomAgent, number: int) -> dict[str, Any]:
+        """What to save for the agent to be as it was in this version, which has to be there."""
+        old, _ = (await self.agents.versions(agent))[number - 1]
+        return to_save(old, visitor.person)
 
     async def restore(self, visitor: Visitor, agent: CustomAgent, number: int, seen: str) -> None:
         self._check_seen(agent, {"version": [seen]})
@@ -665,6 +687,13 @@ def differences(
         Change(what, now or "None", then or "None") for what, now, then in pairs if now != then
     ]
     return changes
+
+
+def _uuid(text: str) -> UUID | None:
+    try:
+        return UUID(text)
+    except ValueError:
+        return None
 
 
 def _notes(args: Mapping[str, Any]) -> str:

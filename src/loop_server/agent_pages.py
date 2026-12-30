@@ -35,8 +35,6 @@ def add(
             visitor,
             agents=await desk.rows(visitor),
             can_add=await desk.can_add(visitor),
-            tools=await desk.tools([], None) if visitor.is_admin else [],
-            skills=await desk.skills_to_pick([]) if visitor.is_admin else [],
             name=filled_in.get("name", ""),
             instructions=filled_in.get("instructions", ""),
             problem=filled_in.get("problem", ""),
@@ -96,7 +94,8 @@ def add(
     @app.post(f"{PATH}/{{name}}")
     async def change_agent(request: Request, name: str) -> Response:
         """One address for all changes, with the kind of change in the form. What needs another look
-        is only shown at first, and made once the same form comes back with "sure"."""
+        is only shown at first, and made once the same form comes back with "sure". With "auto", the
+        page saves by itself what somebody edits, and shows on its own what is wrong with it."""
         if isinstance(got := await sent(request), Response):
             return got
         visitor, form = got
@@ -108,15 +107,19 @@ def add(
             try:
                 run = await tests.compare(visitor, found, form)
             except Refused as error:
+                if "number" in form:
+                    return await agent_page(visitor, found, "versions", str(error))
                 return await agent_page(visitor, found, "setup", str(error), form)
             return RedirectResponse(f"{RUNS}/{run}", 303, HEADERS)
         change = CHANGES.get(first(form, "do"))
-        if change is None:
+        if change is None or ("auto" in form and first(form, "do") not in BY_ITSELF):
             return refused(visitor, Refused("There is no such change."), 400)
         tab, make = change
         try:
             review = await make(desk, visitor, found, form)
         except Refused as error:
+            if "auto" in form:
+                return refused(visitor, error, 400)
             kept, text = form if tab == "setup" and "instructions" in form else None, ""
             if tab == "knows":
                 text = first(form, "text")
@@ -131,14 +134,14 @@ def add(
 
 
 async def _setup(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
-    if "sure" not in form:
+    if "sure" not in form and "auto" not in form:
         return await desk.review_setup(visitor, agent, form)
     await desk.save_setup(visitor, agent, form)
 
 
 async def _model(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> Any:
     model = first(form, "model")
-    if "sure" not in form:
+    if "sure" not in form and "auto" not in form:
         review, seen = await desk.review_model(visitor, agent, model)
         form["seen"] = [seen]
         return review
@@ -194,6 +197,9 @@ async def _agree(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -
         return await desk.review_agree(visitor, agent, agree)
     await desk.agree(visitor, agent, agree, first(form, "version"))
 
+
+# What the page saves without another look. All of it can be put back.
+BY_ITSELF = ("setup", "model", "rename", "look")
 
 # By what the form says, the part of the page that it is on, and what makes it. That returns what
 # to look at first, or nothing once it is done.

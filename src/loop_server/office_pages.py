@@ -12,14 +12,15 @@ from loop_server.connect import HEADERS
 from loop_server.custom import Refused
 from loop_server.forms import Form, first, reader
 from loop_server.keys import Keys
-from loop_server.office import MAY, OFF, Office, wanted
+from loop_server.office import MAY, Office
 from loop_server.personal import Personal, shown_code
 from loop_server.traces import ITSELF
 from loop_server.tuning import LIMITS
 from loop_server.visits import Visitor
 
 SKILLS, PEOPLE, SETTINGS, CONNECTIONS = "/skills", "/people", "/settings", "/connections"
-OFFERS = "/offers"
+# What the pages save without another look. All of it can be put back.
+BY_ITSELF = ("save_skill", "change_loop", "choose_model", "change_limits")
 PATHS = (SKILLS, PEOPLE, SETTINGS, CONNECTIONS)
 
 
@@ -40,8 +41,14 @@ def add(
     async def change(
         visitor: Visitor, form: Form, path: str, name: str, args: dict[str, Any], then: str
     ) -> Response:
-        """Shows the change first, and makes it once the same form comes back with "sure"."""
+        """Shows the change first, and makes it once the same form comes back with "sure". With
+        "auto", the page saves by itself what somebody edits."""
         try:
+            if "auto" in form:
+                if name not in BY_ITSELF:
+                    raise Refused("Look at this change before it is made.")
+                await office.save(visitor, name, args, first(form, "seen"))
+                return RedirectResponse(then, 303, HEADERS)
             if "sure" in form:
                 await office.make(visitor, name, args, first(form, "seen"))
                 return RedirectResponse(then, 303, HEADERS)
@@ -158,6 +165,8 @@ def add(
         given = {name: first(form, name).strip().lstrip("$") for name in LIMITS}
         args = {name: one for name, one in given.items() if one and f"${one}" != now[name]}
         args = {"reset": True} if do == "reset" else args
+        if not args and "auto" in form:
+            return RedirectResponse(SETTINGS, 303, HEADERS)
         if not args:
             return refused(visitor, "Nothing is different from what is saved.")
         return await change(visitor, form, SETTINGS, "change_limits", args, SETTINGS)
@@ -225,30 +234,13 @@ def add(
             if do == "app":
                 await personal.set_app(name, first(form, "id"), first(form, "secret"))
                 return RedirectResponse(path, 303, HEADERS)
-            link = await office.link(visitor, name)
+            if do == "tool":
+                tool, mode, seen = (first(form, one) for one in ("tool", "mode", "seen"))
+                await office.switch(visitor, name, tool, mode, seen)
+                return RedirectResponse(path, 303, HEADERS)
+            raise Refused("There is no such change.")
         except Refused as error:
             return refused(visitor, error)
-        if not (switched := wanted(link.tools, form)):
-            return refused(visitor, "Nothing is different from what is saved.")
-        if link.problem and set(switched) != {OFF}:
-            return refused(visitor, link.problem)
-        args = {"name": name, **switched}
-        return await change(visitor, form, path, "switch_connection_tools", args, path)
-
-    # Suggestions for the agent of someone's email
-
-    @app.post(OFFERS)
-    async def offer(request: Request) -> Response:
-        if isinstance(got := await sent(request), Response):
-            return got
-        visitor, form = got
-        args = {
-            "person": first(form, "person").strip().lower(),
-            "instructions": first(form, "instructions"),
-            "tools": form.get("tools", []),
-            "skills": form.get("skills", []),
-        }
-        return await change(visitor, form, OFFERS, "offer_email_change", args, "/agents")
 
 
 def to_you(text: str) -> str:

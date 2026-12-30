@@ -1204,6 +1204,8 @@ class Delivery:
                 from custom_agents a join custom_agent_versions v on v.agent_id = a.id
                 where not a.runner_asked and a.removed_at is null
                   and v.seq = (select max(seq) from custom_agent_versions where agent_id = a.id)
+                  -- Not at each change while somebody still edits it.
+                  and (v.visit is null or v.created_at < now() - interval '2 minutes')
                 limit 1 for update of a skip locked
                 """
             )

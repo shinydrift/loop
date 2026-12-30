@@ -1,9 +1,8 @@
 import * as React from "react"
-import { MailIcon, PlusIcon } from "lucide-react"
+import { PlusIcon } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent"
 import { Field, Form } from "@/components/form"
-import { Picks } from "@/components/picks"
 import { ListCard, PageHead, Problem } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -34,15 +33,7 @@ import { count } from "@/lib/utils"
 export function AgentsPage({ data, isAdmin }: { data: Agents; isAdmin: boolean }) {
   return (
     <>
-      <PageHead
-        title="Agents"
-        actions={
-          <>
-            {isAdmin && <ForEmail data={data} />}
-            {data.can_add && <NewAgent data={data} />}
-          </>
-        }
-      >
+      <PageHead title="Agents" actions={data.can_add && <NewAgent data={data} />}>
         You can also ask loop in Slack. Both change the same agents, with the same roles.
         {!isAdmin && " The runs are those that were for you."}
         {!data.can_add && " To add or change agents, ask an admin for the builder role."}
@@ -158,70 +149,6 @@ function PauseSwitch({ row }: { row: AgentRow }) {
         {row.paused ? "Paused" : "On"}
       </span>
     </span>
-  )
-}
-
-/** What an agent does for somebody's email is theirs alone to see, so an admin only suggests. */
-function ForEmail({ data }: { data: Agents }) {
-  const { busy } = useRouter()
-  const [open, setOpen] = React.useState(false)
-  // Once it is made, there is another page.
-  React.useEffect(() => setOpen(false), [data])
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline" className="max-md:w-full">
-          <MailIcon />
-          Suggest for email
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Suggest a change to someone's email agent</DialogTitle>
-          <DialogDescription>
-            It is added to what they have, and counts only once they agree. What they have is theirs
-            alone to see.
-          </DialogDescription>
-        </DialogHeader>
-        <Form action="/offers" className="grid min-w-0 gap-5">
-          <Field label="Whose email">
-            {(id) => <Input id={id} name="person" type="email" required autoComplete="off" />}
-          </Field>
-          <Field label="What should it also do?">
-            {(id) => (
-              <Textarea
-                id={id}
-                name="instructions"
-                maxLength={4000}
-                placeholder="Name the order number in each reply"
-              />
-            )}
-          </Field>
-          {[
-            { title: "Tools to add", name: "tools", picks: data.tools },
-            { title: "Skills to add", name: "skills", picks: data.skills },
-          ].map(
-            (one) =>
-              one.picks.length > 0 && (
-                <details key={one.name} className="-mx-6">
-                  <summary className="cursor-pointer px-6 py-1 text-sm font-medium">
-                    {one.title}
-                  </summary>
-                  <div className="max-h-64 overflow-auto pt-2">
-                    <Picks name={one.name} picks={one.picks} may />
-                  </div>
-                </details>
-              )
-          )}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button disabled={busy}>See it in full</Button>
-          </DialogFooter>
-        </Form>
-      </DialogContent>
-    </Dialog>
   )
 }
 

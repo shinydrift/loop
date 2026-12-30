@@ -1,10 +1,17 @@
 import * as React from "react"
-import { ChevronLeftIcon, ChevronRightIcon, CircleAlertIcon, type LucideIcon } from "lucide-react"
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  type LucideIcon,
+  SearchIcon,
+} from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import type { Change } from "@/lib/types"
@@ -15,6 +22,7 @@ import { cn } from "@/lib/utils"
 /** The card on top of a page: where they are, what they can choose there, and its tabs. */
 export function PageHead({
   title,
+  edit,
   icon,
   above,
   children,
@@ -22,6 +30,8 @@ export function PageHead({
   below,
 }: {
   title: string
+  /** To change the title right where it is. */
+  edit?: React.ReactNode
   icon?: React.ReactNode
   /** The list that this page belongs to. */
   above?: { title: string; path: string }
@@ -52,7 +62,7 @@ export function PageHead({
             )}
           >
             {icon}
-            {title}
+            {edit ?? title}
           </h1>
           {children && (
             <div className="max-w-3xl text-sm text-pretty text-muted-foreground">{children}</div>
@@ -148,6 +158,71 @@ export function Pager({ newest, more }: { newest: string | null; more: string | 
       )}
     </nav>
   )
+}
+
+/** Which part of a long list to show, by what somebody looks for. For more than a few entries. */
+export function useFound<T>(all: T[], words: (one: T) => string, size = 10) {
+  const [text, setText] = React.useState("")
+  const [page, setPage] = React.useState(0)
+  const wanted = text.toLowerCase().split(/\s+/).filter(Boolean)
+  const found = all.filter((one) => {
+    const said = words(one).toLowerCase()
+    return wanted.every((word) => said.includes(word))
+  })
+  const last = Math.max(0, Math.ceil(found.length / size) - 1)
+  const now = Math.min(page, last)
+  return {
+    shown: found.slice(now * size, (now + 1) * size),
+    search: (what: string, isAlways = false) =>
+      (isAlways || all.length > 5) && (
+        <div className="relative w-full sm:max-w-xs">
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value)
+              setPage(0)
+            }}
+            placeholder={what}
+            aria-label={what}
+            className="pl-9"
+          />
+        </div>
+      ),
+    pager: found.length > size && (
+      <nav
+        aria-label="Pages of the list"
+        className="flex items-center justify-between gap-2 border-t px-6 py-3 text-sm text-muted-foreground"
+      >
+        <span className="tabular-nums" role="status">
+          {now * size + 1} to {Math.min((now + 1) * size, found.length)} of {found.length}
+        </span>
+        <span className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={now === 0}
+            onClick={() => setPage(now - 1)}
+          >
+            <ChevronLeftIcon />
+            Back
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={now === last}
+            onClick={() => setPage(now + 1)}
+          >
+            Next
+            <ChevronRightIcon />
+          </Button>
+        </span>
+      </nav>
+    ),
+  }
 }
 
 /** A card with a table or a list from edge to edge. */

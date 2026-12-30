@@ -1,4 +1,6 @@
-import { Choose, Field, Form } from "@/components/form"
+import { AutoForm } from "@/components/auto-form"
+import { ModelChoice } from "@/components/model-choice"
+import { Field, Form } from "@/components/form"
 import { Keys } from "@/components/keys"
 import { Booked, Notes } from "@/components/notes"
 import { Picks } from "@/components/picks"
@@ -39,15 +41,15 @@ export function SettingsPage({ data, isAdmin }: { data: Settings; isAdmin: boole
       >
         {data.tab === "you"
           ? "Your notes, booked work and API keys. Nobody else sees them."
-          : `What counts for everyone who uses loop.${isAdmin ? "" : " Only admins change it."}`}
+          : `What counts for everyone who uses loop. ${isAdmin ? "Changes save by themselves." : "Only admins change it."}`}
       </PageHead>
       <TabsContent
         value="team"
         className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]"
       >
-        <Itself key={JSON.stringify([data.wishes, data.skills])} data={data} may={isAdmin} />
+        <Itself data={data} may={isAdmin} />
         <div className="grid min-w-0 gap-3 md:gap-4">
-          <Limits key={JSON.stringify(data.limits)} data={data} may={isAdmin} />
+          <Limits data={data} may={isAdmin} />
           <Model data={data} />
         </div>
       </TabsContent>
@@ -61,7 +63,6 @@ export function SettingsPage({ data, isAdmin }: { data: Settings; isAdmin: boole
 }
 
 function Itself({ data, may }: { data: Settings; may: boolean }) {
-  const { busy } = useRouter()
   const parts = (
     <>
       <Card>
@@ -99,13 +100,13 @@ function Itself({ data, may }: { data: Settings; may: boolean }) {
   )
   if (!may) return <div className="grid min-w-0 gap-3 md:gap-4">{parts}</div>
   return (
-    <Form action="/settings" hidden={{ do: "loop" }} className="grid min-w-0 gap-3 md:gap-4">
+    <AutoForm
+      action="/settings"
+      hidden={{ do: "loop", seen: data.seen.loop }}
+      className="grid min-w-0 gap-3 md:gap-4"
+    >
       {parts}
-      <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
-        <span className="text-sm text-muted-foreground">Nothing is saved yet.</span>
-        <Button disabled={busy}>Look at the changes</Button>
-      </div>
-    </Form>
+    </AutoForm>
   )
 }
 
@@ -120,10 +121,9 @@ function Limits({ data, may }: { data: Settings; may: boolean }) {
       </CardHeader>
       <CardContent>
         {may ? (
-          <Form
-            id="limits"
+          <AutoForm
             action="/settings"
-            hidden={{ do: "limits" }}
+            hidden={{ do: "limits", seen: data.seen.limits }}
             className="grid grid-cols-2 gap-4"
           >
             {data.limits.map((one) => (
@@ -146,7 +146,7 @@ function Limits({ data, may }: { data: Settings; may: boolean }) {
                 )}
               </Field>
             ))}
-          </Form>
+          </AutoForm>
         ) : (
           <dl className="grid grid-cols-2 gap-4 text-sm">
             {data.limits.map((one) => (
@@ -158,18 +158,13 @@ function Limits({ data, may }: { data: Settings; may: boolean }) {
           </dl>
         )}
       </CardContent>
-      {may && (
-        <CardFooter className="flex-wrap gap-2">
-          <Button form="limits" variant="outline" disabled={busy}>
-            Change the limits
-          </Button>
-          {isChanged && (
-            <Form action="/settings" hidden={{ do: "reset" }}>
-              <Button variant="ghost" disabled={busy}>
-                Reset them
-              </Button>
-            </Form>
-          )}
+      {may && isChanged && (
+        <CardFooter>
+          <Form action="/settings" hidden={{ do: "reset" }}>
+            <Button variant="outline" size="sm" disabled={busy}>
+              Reset them
+            </Button>
+          </Form>
         </CardFooter>
       )}
     </Card>
@@ -184,7 +179,6 @@ const LABELS: Record<string, string> = {
 }
 
 function Model({ data }: { data: Settings }) {
-  const { busy } = useRouter()
   return (
     <Card>
       <CardHeader>
@@ -195,21 +189,9 @@ function Model({ data }: { data: Settings }) {
       </CardHeader>
       <CardContent className="min-w-0">
         {data.models.length ? (
-          <Form action="/settings" hidden={{ do: "model" }} className="grid gap-3">
-            <Choose
-              name="model"
-              aria-label="Model"
-              className="w-full"
-              value={data.own_model}
-              options={[
-                { value: "", label: `As in the settings: ${data.default_model}` },
-                ...data.models.map((model) => ({ value: model, label: model })),
-              ]}
-            />
-            <Button variant="outline" disabled={busy}>
-              See what it costs
-            </Button>
-          </Form>
+          <AutoForm action="/settings" hidden={{ do: "model", seen: data.seen.model }}>
+            <ModelChoice data={data} />
+          </AutoForm>
         ) : (
           <span className="font-mono text-xs break-all">{data.model}</span>
         )}

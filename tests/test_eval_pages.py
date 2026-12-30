@@ -6,6 +6,7 @@ What runs them is in test_practice.py.
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from pages import data, payload, words
@@ -183,14 +184,50 @@ async def test_a_change_is_tested_before_it_is_saved(queue, agents, enter):  # n
 
     # From there it is saved as from the agent's own page.
     left = {}
+    assert ["do", "setup"] in ann.data["save"]
     for name, value in ann.data["save"]:
         left.setdefault(name, []).append(value)
-    await ann.send("/agents/sales", **{"do": "setup", **left})
+    await ann.send("/agents/sales", **left)
     assert (await agents.named("sales")).instructions == "Be kind."
     await ann.get("/agents/sales")
     watch = {"days": "watch", "repositories": "acme/shop"}
     await ann.send("/agents/sales", **{**form, **watch, "try": "yes"})
     assert ann.page.status_code == 400
+
+
+async def test_a_version_is_tested_against_the_one_in_use(queue, agents, enter):  # noqa: F811
+    await make(queue, agents)
+    await make(queue, agents, instructions="Be kind.")
+    ann = await enter(ANN)
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", number="1", **{"try": "yes"})
+    assert "has no tests yet" in ann.data["problem"] and ann.data["tab"] == "versions"
+    await add(ann)
+    for wrong in ("0", "2", "x"):
+        await ann.get("/agents/sales")
+        await ann.send("/agents/sales", number=wrong, **{"try": "yes"})
+        assert ann.page.status_code == 400
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", number="1", **{"try": "yes"})
+    [run] = await rows(queue)
+    assert run["candidate"]["setup"]["instructions"].startswith("Look up orders.")
+    await ann.get(ann.page.headers["location"])
+    assert ann.data["earlier"] == "1" and ann.data["run"]["compares"]
+    await ann.send("/agents/sales", **dict(ann.data["save"]))
+    assert (await agents.named("sales")).instructions.startswith("Look up orders.")
+
+
+async def test_a_test_saves_by_itself(queue, agents, enter):  # noqa: F811
+    await make(queue, agents)
+    ann = await enter(ANN)
+    await add(ann)
+    form = {"do": "save", "agent": "sales", "was": "greets", "auto": str(uuid4())}
+    await ann.get("/evals/test?agent=sales&name=greets")
+    await ann.send("/evals/test", **form, name="Greets-All", body=body())
+    assert ann.page.headers["location"] == "/evals/test?agent=sales&name=greets-all"
+    await ann.get(ann.page.headers["location"])
+    await ann.send("/evals/test", **{**form, "was": "greets-all"}, name="greets-all", body="{}")
+    assert ann.page.status_code == 400 and payload(ann.page)["page"] == "note"
 
 
 async def keep(queue, *results, cases=None, model="openai:x"):
