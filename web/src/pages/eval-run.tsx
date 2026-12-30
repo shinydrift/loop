@@ -64,7 +64,13 @@ export function EvalRunPage({ data }: { data: Data }) {
     <>
       <PageHead
         icon={<AgentIcon name={data.agent} size="lg" />}
-        title={run.compares ? `A change to ${data.agent}` : `Tests of ${data.agent}`}
+        title={
+          data.earlier
+            ? `${data.agent}, now and as version ${data.earlier}`
+            : run.compares
+              ? `A change to ${data.agent}`
+              : `Tests of ${data.agent}`
+        }
         above={{ title: "Evals", path: `/evals?${new URLSearchParams({ agent: data.agent })}` }}
         actions={
           <>
@@ -100,15 +106,15 @@ export function EvalRunPage({ data }: { data: Data }) {
           data.save.length > 0 && (
             <>
               <span className="min-w-0 flex-1 basis-64 text-sm text-muted-foreground">
-                {data.agent} has not changed yet.
+                {data.agent} stays as it is unless you choose otherwise.
               </span>
               {/* You see what it changes once more before it is saved. */}
-              <Form action={`/agents/${data.agent}`} hidden={{ do: "setup" }}>
+              <Form action={`/agents/${data.agent}`}>
                 {data.save.map(([name, value], index) => (
                   <input key={index} type="hidden" name={name} value={value} />
                 ))}
                 <Button size="sm" disabled={busy}>
-                  Save this change
+                  {data.earlier ? `Go back to version ${data.earlier}` : "Save this change"}
                 </Button>
               </Form>
             </>
@@ -139,7 +145,7 @@ export function EvalRunPage({ data }: { data: Data }) {
         />
         {run.compares && (
           <Stat
-            title="With the change"
+            title={data.earlier ? `Version ${data.earlier}` : "With the change"}
             value={`${run.changed_passed} of ${run.changed_cases}`}
             about="tests passed"
           />
@@ -151,7 +157,9 @@ export function EvalRunPage({ data }: { data: Data }) {
             better
               ? `${better} better than before`
               : run.compares
-                ? "tests fail only with the change"
+                ? data.earlier
+                  ? `tests fail only as version ${data.earlier}`
+                  : "tests fail only with the change"
                 : "tests passed the time before"
           }
           tone={worse ? "bad" : undefined}
@@ -206,7 +214,11 @@ function TestResults({ test, data }: { test: Test; data: Data }) {
         {change && (
           <Badge variant={change === "worse" ? "destructive" : "success"}>
             {change === "worse" ? "Worse" : "Better"}
-            {compares ? " with the change" : " than the time before"}
+            {data.earlier
+              ? ` as version ${data.earlier}`
+              : compares
+                ? " with the change"
+                : " than the time before"}
           </Badge>
         )}
       </div>
@@ -233,7 +245,12 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={variant}>{text}</Badge>
         <span className="text-xs text-muted-foreground">
-          {compares && (one.side === "now" ? "As it is" : "With the change")}
+          {compares &&
+            (one.side === "now"
+              ? "As it is"
+              : data.earlier
+                ? `Version ${data.earlier}`
+                : "With the change")}
           {compares && one.verdicts.length > 0 && ", "}
           {one.verdicts.length > 0 && `${one.met} of ${one.verdicts.length} goals met`}
         </span>

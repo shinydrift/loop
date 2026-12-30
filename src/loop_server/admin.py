@@ -79,6 +79,12 @@ class Admin:
             row = await cur.fetchone()
         return Itself(row["wishes"], row["skills"]) if row else Itself("", list(self.skills))
 
+    async def seen(self, name: str = "") -> str:
+        """What save() wants from whoever saw this skill, or loop itself, as it is now."""
+        if not name:
+            return _version(await self.itself())
+        return _version(_load(await self.shared.current(), name))
+
     async def having(self) -> tuple[Skills, Sequence[str]]:
         """The skills that loop itself can open."""
         return await self.shared.current(), (await self.itself()).skills

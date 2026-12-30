@@ -2,8 +2,9 @@ import * as React from "react"
 import { PlugIcon, PlusIcon, Trash2Icon } from "lucide-react"
 
 import { Accounts } from "@/components/accounts"
+import { AutoForm } from "@/components/auto-form"
 import { Choose, Field, Form } from "@/components/form"
-import { ListCard, Nothing, PageHead, Problem, Said } from "@/components/parts"
+import { ListCard, Nothing, PageHead, Problem, Said, useFound } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -135,64 +136,105 @@ function NewConnection() {
   )
 }
 
+/** Each tool saves by itself, with what tells the server which text about it was shown here. */
+function ToolRow({
+  one,
+  data,
+  isAdmin,
+}: {
+  one: Connection["tools"][number]
+  data: Connection
+  isAdmin: boolean
+}) {
+  const [mode, setMode] = React.useState(one.mode)
+  const warnings = [
+    ["at_once", "always"].includes(mode) && !one.only_reads && data.warnings.at_once,
+    mode === "always" && data.warnings.always,
+  ].filter(Boolean)
+  return (
+    <li className="flex flex-wrap items-start gap-x-4 gap-y-2 px-6 py-3 text-sm">
+      <div className="min-w-0 flex-1 basis-64 space-y-1 break-words">
+        <span className="font-medium break-all">{one.name}</span>
+        <Said className="text-muted-foreground">{one.about}</Said>
+        {isAdmin && one.takes && (
+          <details>
+            <summary className="cursor-pointer text-xs text-muted-foreground max-md:py-2">
+              What it takes
+            </summary>
+            <pre className="mt-2 max-h-60 overflow-auto font-mono text-xs whitespace-pre-wrap">
+              {one.takes}
+            </pre>
+          </details>
+        )}
+        <p className="text-xs text-muted-foreground">
+          {[
+            one.only_reads && "The service says that it only reads",
+            one.set_by && `Set by ${one.set_by}`,
+          ]
+            .filter(Boolean)
+            .join(". ")}
+        </p>
+        {one.has_changed && (
+          <p className="text-xs text-destructive">
+            The service changed this tool, so it is off until an admin looks at it again.
+          </p>
+        )}
+        {!one.is_there && (
+          <p className="text-xs text-destructive">The service no longer has this tool.</p>
+        )}
+        {isAdmin && warnings.length > 0 && (
+          <p className="text-xs text-amber-700 dark:text-amber-400">{warnings.join(" ")}</p>
+        )}
+      </div>
+      {isAdmin ? (
+        <AutoForm
+          action={`/connections/${data.name}`}
+          hidden={{ do: "tool", tool: one.name, seen: one.seen }}
+          className="max-sm:w-full"
+        >
+          <Choose
+            name="mode"
+            aria-label={`How agents may use ${one.name}`}
+            className="w-60 max-sm:w-full"
+            value={one.mode}
+            onChange={setMode}
+            options={data.modes}
+          />
+        </AutoForm>
+      ) : (
+        <Badge variant="outline" className="font-normal">
+          {data.modes.find((each) => each.value === one.mode)?.label}
+        </Badge>
+      )}
+    </li>
+  )
+}
+
 export function ConnectionPage({ data, isAdmin }: { data: Connection; isAdmin: boolean }) {
   const { busy } = useRouter()
   const path = `/connections/${data.name}`
+  const { shown, search, pager } = useFound(data.tools, (one) => `${one.name} ${one.about}`)
+  const searching = search("Search tools")
   const tools = (
     <ListCard
       title="Tools"
       about={
         isAdmin
-          ? "“Asks each time” is right for tools that change something. Before you save, you see what agents are told about each tool."
+          ? "“Asks each time” is right for tools that change something. Read what agents are told about a tool before you switch it on, as that counts at once."
           : "Those that an admin switched on."
       }
     >
+      {searching && <div className="border-b px-6 py-3">{searching}</div>}
       {data.tools.length ? (
         <ul className="divide-y">
-          {data.tools.map((one) => (
-            <li
-              key={one.name}
-              className="flex flex-wrap items-start gap-x-4 gap-y-2 px-6 py-3 text-sm"
-            >
-              <div className="min-w-0 flex-1 basis-64 break-words">
-                <span className="font-medium break-all">{one.name}</span>
-                <Said className="line-clamp-3 text-muted-foreground">{one.about}</Said>
-                <p className="text-xs text-muted-foreground">
-                  {[
-                    one.only_reads && "The service says that it only reads",
-                    one.set_by && `Set by ${one.set_by}`,
-                  ]
-                    .filter(Boolean)
-                    .join(". ")}
-                </p>
-                {one.has_changed && (
-                  <p className="text-xs text-destructive">
-                    The service changed this tool, so it is off until an admin looks at it again.
-                  </p>
-                )}
-                {!one.is_there && (
-                  <p className="text-xs text-destructive">The service no longer has this tool.</p>
-                )}
-              </div>
-              {isAdmin ? (
-                <Choose
-                  name={`mode:${one.name}`}
-                  aria-label={`How agents may use ${one.name}`}
-                  className="w-60 max-sm:w-full"
-                  value={one.mode}
-                  options={data.modes}
-                />
-              ) : (
-                <Badge variant="outline" className="font-normal">
-                  {data.modes.find((mode) => mode.value === one.mode)?.label}
-                </Badge>
-              )}
-            </li>
+          {shown.map((one) => (
+            <ToolRow key={one.name} one={one} data={data} isAdmin={isAdmin} />
           ))}
         </ul>
       ) : (
         <Nothing icon={PlugIcon} title="No tools are on" />
       )}
+      {pager}
     </ListCard>
   )
   return (
@@ -216,22 +258,7 @@ export function ConnectionPage({ data, isAdmin }: { data: Connection; isAdmin: b
       </PageHead>
       {data.problem && <Problem>The tools that are off cannot be shown. {data.problem}</Problem>}
       <div className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        {isAdmin && data.tools.length > 0 ? (
-          <Form
-            key={JSON.stringify(data.tools.map((one) => one.mode))}
-            action={path}
-            hidden={{ do: "tools" }}
-            className="grid min-w-0 gap-3 md:gap-4"
-          >
-            {tools}
-            <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
-              <span className="text-sm text-muted-foreground">Nothing is saved yet.</span>
-              <Button disabled={busy}>Look at the changes</Button>
-            </div>
-          </Form>
-        ) : (
-          tools
-        )}
+        {tools}
         <div className="grid min-w-0 gap-3 md:gap-4">
           <Card className="gap-4">
             <CardHeader>

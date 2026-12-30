@@ -150,6 +150,82 @@ async def test_a_builder_makes_an_agent_and_changes_it(queue, agents, enter):
     assert (await agents.named("late-orders")).instructions == text
 
 
+async def test_what_someone_changes_in_one_visit_is_one_version(queue, agents, enter):
+    await make(queue, agents)
+    ann, admin = await enter(ANN), await enter(ADMIN)
+    first, second = str(uuid4()), str(uuid4())
+
+    async def edit(browser, visit, part, **fields):
+        await browser.get("/agents/sales")
+        await browser.send("/agents/sales", do="setup", auto=visit, part=part, **fields)
+        assert browser.page.status_code == 303
+        return await agents.named("sales")
+
+    async def shown():
+        await ann.get("/agents/sales")
+        return [(one["number"], one["what"], one["saved_by"]) for one in ann.data["versions"]]
+
+    now = await edit(ann, first, "instructions", instructions="Be kind.")
+    assert (now.instructions, now.tools) == ("Be kind.", ["loom"])
+    between = now.version
+    now = await edit(ann, first, "tools", tools=["documents"])
+    assert (now.instructions, now.tools) == ("Be kind.", ["documents"])
+    now = await edit(ann, first, "notes", notes="no")
+    now = await edit(ann, first, "starts", days="1-5", time="09:30", timezone="UTC", runs_as=ANN)
+    assert (now.cron, now.tools, now.without_notes) == ("30 9 * * 1-5", ["documents"], True)
+    # The same once more is no change.
+    assert (await edit(ann, first, "tools", tools=["documents"])).version == now.version
+    [newest, made] = await shown()
+    assert newest[0] == 2 and "instructions, tools, runs by itself" in newest[1]
+    # A run that began in between still finds what it began with.
+    assert (await agents.of_run(f"custom:{between}")).tools == ["loom"]
+
+    # Another person, and another visit, each make one of their own. No tool at all is a choice.
+    await edit(admin, first, "instructions", instructions="By the admin")
+    now = await edit(ann, first, "tools", tools=[])
+    assert now.tools == [] and now.instructions == "By the admin"
+    await edit(ann, second, "instructions", instructions="Later")
+    assert [(one[0], one[2]) for one in await shown()] == [
+        *((5, ANN), (4, ANN), (3, ADMIN), (2, ANN), (1, ANN)),
+    ]
+    await ann.send("/agents/sales", do="restore", number="2")
+    now = await agents.named("sales")
+    assert (now.instructions, now.tools) == ("Be kind.", ["documents"])
+    assert len(await shown()) == 6
+
+
+async def test_saving_by_itself_has_the_same_rules(queue, agents, enter):
+    made, visit = await make(queue, agents), str(uuid4())
+    ann, bob, admin = await enter(ANN), await enter(BOB), await enter(ADMIN)
+    form = {"do": "setup", "auto": visit, "part": "instructions", "instructions": "Mine now"}
+    await bob.get("/agents/sales")
+    await bob.send("/agents/sales", **form)
+    assert bob.page.status_code == 400
+    # What it says comes without the page, which stays as they left it.
+    await ann.get("/agents/sales")
+    old = ann.page
+    shown = await ann.send("/agents/sales", **{**form, "part": "tools"}, tools=["nothing"])
+    assert "No such tool: nothing" in shown and payload(ann.page)["page"] == "note"
+    ann.page = old
+    await make(queue, agents, ADMIN, instructions="By the admin")
+    assert "Someone changed this agent" in await ann.send("/agents/sales", **form)
+    assert (await agents.named("sales")).instructions == "By the admin"
+    for do in ("remove", "restore", "owner", "agree", "pause"):
+        await ann.get("/agents/sales")
+        await ann.send("/agents/sales", do=do, auto=visit, number="1", owner=BOB)
+        assert ann.page.status_code == 400, do
+    await ann.get("/agents/sales")
+    await ann.send("/agents/sales", do="rename", name="orders", auto=visit)
+    assert ann.page.headers["location"] == "/agents/orders"
+    await admin.get("/agents/orders")
+    model = {"do": "model", "model": OTHER, "auto": visit}
+    await admin.send("/agents/orders", **model, seen="something else")
+    assert admin.page.status_code == 400
+    await admin.get("/agents/orders")
+    await admin.send("/agents/orders", **model, seen=admin.data["full_model"])
+    assert await Tuning(queue.pool).models() == {made.id: OTHER}
+
+
 async def test_what_was_typed_is_not_lost(queue, agents, enter):
     made, ann = await make(queue, agents), await enter(ANN)
     await ann.get("/agents")

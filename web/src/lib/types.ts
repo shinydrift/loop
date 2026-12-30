@@ -136,8 +136,6 @@ export type AgentRow = {
 export type Agents = {
   agents: AgentRow[]
   can_add: boolean
-  tools: Pick[]
-  skills: Pick[]
   name: string
   instructions: string
   problem: string
@@ -172,6 +170,9 @@ export type Agent = AgentRow & {
   models: string[]
   default_model: string
   own_model: string
+  about_models: Record<string, string>
+  /** What to know about its tools, as strangers can start it. */
+  warning: string
   versions: { number: number; what: string; saved_by: string; at: string; changes: Change[] }[]
   keeps_knowledge: boolean
   uses_knowledge: boolean
@@ -301,6 +302,8 @@ export type EvalRunPage = {
   run: EvalRun
   tests: { name: string; is_there: boolean; results: EvalResult[] }[]
   save: [string, string][]
+  /** The number of the version that it is compared with, if it is not a change. */
+  earlier: string
   agreed: number
   rated: number
 }
@@ -334,6 +337,8 @@ export type Skill = {
   saved_by: string
   saved_at: string
   text: string
+  /** Goes along with a change, so that it undoes nobody else's. */
+  seen: string
   files: string[]
 }
 
@@ -350,6 +355,8 @@ export type Settings = {
   own_model: string
   default_model: string
   models: string[]
+  about_models: Record<string, string>
+  seen: { loop: string; limits: string; model: string }
   tab: "team" | "you"
   notes: { id: string; text: string; is_learned: boolean; at: string }[]
   booked: { id: string; task: string; next_at: string; repeats: string }[]
@@ -392,6 +399,7 @@ export type Connection = ConnectionRow & {
   mine: Account | null
   redirect: string
   modes: Option[]
+  warnings: { at_once: string; always: string }
   tools: {
     name: string
     about: string
@@ -400,6 +408,8 @@ export type Connection = ConnectionRow & {
     only_reads: boolean
     has_changed: boolean
     is_there: boolean
+    takes: string
+    seen: string
   }[]
 }
 

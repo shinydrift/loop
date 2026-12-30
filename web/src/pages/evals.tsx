@@ -323,7 +323,7 @@ function Runs({ runs }: { runs: EvalRun[] }) {
                   {run.status !== "done"
                     ? STATUS[run.status].text
                     : run.compares
-                      ? "A change was compared"
+                      ? "Compared with another version"
                       : ""}
                 </div>
               </TableCell>
@@ -333,7 +333,7 @@ function Runs({ runs }: { runs: EvalRun[] }) {
                 {run.passed} of {run.cases}
                 {run.compares && (
                   <div className="text-xs text-muted-foreground">
-                    {run.changed_passed} of {run.changed_cases} with the change
+                    {run.changed_passed} of {run.changed_cases} for the other
                   </div>
                 )}
                 {run.void > 0 && (

@@ -14,6 +14,7 @@ from uuid import UUID
 
 from loop_server.bad_answers import BadAnswer
 from loop_server.cases import Stored
+from loop_server.connection_admin import WARNINGS
 from loop_server.connections import MODES
 from loop_server.custom import CustomAgent
 from loop_server.desk import AS_IT_IS, INBOX, WATCH, Change, Choice, Page, Review, Row, schedule
@@ -233,8 +234,6 @@ def _agents(
     visitor: Visitor,
     agents: Sequence[Row],
     can_add: bool,
-    tools: Sequence[Choice],
-    skills: Sequence[Choice],
     name: str,
     instructions: str,
     problem: str,
@@ -242,9 +241,6 @@ def _agents(
     return {
         "agents": [_row(row) for row in agents],
         "can_add": can_add,
-        # For suggesting a change to the agent of somebody's email.
-        "tools": _choices(tools, True),
-        "skills": _choices(skills, True),
         "name": name,
         "instructions": instructions,
         "problem": problem,
@@ -315,6 +311,8 @@ def _agent(
         "models": one.models,
         "default_model": one.default_model,
         "own_model": one.own_model,
+        "about_models": one.about_models,
+        "warning": one.warning,
         "versions": [
             {
                 "number": version.number,
@@ -590,7 +588,9 @@ def _eval_run(
     by_name: dict[str, list[Data]] = {}
     for result in results:
         by_name.setdefault(result.name, []).append(shown(result))
-    candidate = run.candidate or {}
+    form = (run.candidate or {}).get("form", {})
+    # Either a change from before changes were saved by themselves, or an earlier version.
+    do = "restore" if "number" in form else "setup"
     return {
         "agent": one.name,
         "run": _run(visitor, run),
@@ -603,8 +603,11 @@ def _eval_run(
             }
             for name, some in by_name.items()
         ],
-        # To save the change that was tried, by the form that it came from.
-        "save": [[key, value] for key, some in candidate.get("form", {}).items() for value in some],
+        # To save what was tried, by the form that it came from.
+        "save": [["do", do], *([key, value] for key, some in form.items() for value in some)]
+        if form
+        else [],
+        "earlier": form["number"][0] if form.get("number") else "",
         "agreed": agreement[0] if agreement else 0,
         "rated": agreement[1] if agreement else 0,
     }
@@ -657,6 +660,7 @@ def _skill(visitor: Visitor, row: SkillRow) -> Data:
         "saved_by": row.saved_by,
         "saved_at": when(row.saved_at, visitor) if row.saved_at else "",
         "text": row.text,
+        "seen": row.seen,
         "files": list(row.files),
     }
 
@@ -702,6 +706,8 @@ def _settings(
         "own_model": house.own_model,
         "default_model": house.default_model,
         "models": house.models,
+        "about_models": house.about_models,
+        "seen": house.seen,
         "tab": tab,
         "notes": [
             {
@@ -782,6 +788,7 @@ def _connection(visitor: Visitor, link: Connected, mine: Account | None, redirec
         "mine": _account(visitor, mine) if mine else None,
         "redirect": redirect if visitor.is_admin else "",
         "modes": modes,
+        "warnings": WARNINGS,
         "tools": [
             {
                 "name": tool.name,
@@ -791,6 +798,8 @@ def _connection(visitor: Visitor, link: Connected, mine: Account | None, redirec
                 "only_reads": tool.only_reads,
                 "has_changed": tool.has_changed,
                 "is_there": tool.is_there,
+                "takes": show_hidden(tool.takes),
+                "seen": tool.seen,
             }
             for tool in link.tools
         ],

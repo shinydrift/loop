@@ -1,6 +1,8 @@
 import * as React from "react"
+import { flushSync } from "react-dom"
 import { toast } from "sonner"
 
+import { saveAll } from "@/lib/saving"
 import type { Payload, Review } from "@/lib/types"
 
 /**
@@ -19,6 +21,14 @@ type Router = {
   /** Ask again for what is shown now. */
   refresh: () => void
   send: (url: string, form: URLSearchParams, done?: string) => Promise<boolean>
+  /** Whether all that somebody edited is saved. If not, it says so, and they can go on anyway. */
+  settle: () => Promise<boolean>
+  /** Another one each time that somebody goes to a page. */
+  visitId: string
+  /** Another one each time that what is shown does not come from a form that saves by itself. */
+  epoch: number
+  /** Take over what the server said after such a form was saved, without a new page. */
+  adopt: (got: Got) => void
 }
 
 const RouterContext = React.createContext<Router | null>(null)
@@ -31,8 +41,20 @@ export function useRouter() {
 
 export const LOST = "The server did not answer. Try again in a moment."
 
+type Got = { payload: Payload; url: string; ok: boolean }
+
+// Not there on a page without https, except on this computer.
+const newId = () =>
+  crypto.randomUUID?.() ??
+  [8, 4, 4, 4, 12]
+    .map((size) =>
+      Array.from(crypto.getRandomValues(new Uint8Array(size)), (one) => (one % 16).toString(16))
+    )
+    .map((part) => part.join(""))
+    .join("-")
+
 /** The data of a page, without going there. */
-export async function ask(url: string, options: RequestInit = {}) {
+export async function ask(url: string, options: RequestInit = {}): Promise<Got | null> {
   const answer = await fetch(url, { ...options, headers: { "X-Loop-Data": "1" } })
   if (!answer.headers.get("content-type")?.startsWith("application/json")) return null
   const payload = (await answer.json()) as Partial<Payload>
@@ -51,11 +73,17 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
   const [path, setPath] = React.useState(location.pathname)
   const [busy, setBusy] = React.useState(false)
   const [review, setReview] = React.useState<Review | null>(null)
+  const [visitId, setVisitId] = React.useState(newId)
+  const [epoch, setEpoch] = React.useState(0)
+  const refused = React.useRef("")
   const latest = React.useRef(0)
   const scrollTo = React.useRef<number | null>(null)
 
-  const show = React.useCallback((next: Payload, scroll: number | null) => {
+  const show = React.useCallback((next: Payload, scroll: number | null, isNew = false) => {
     scrollTo.current = scroll
+    refused.current = ""
+    if (isNew) setVisitId(newId())
+    setEpoch((now) => now + 1)
     setPayload(next)
     setPath(location.pathname)
     setReview(null)
@@ -69,8 +97,33 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
     document.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true })
   }, [payload])
 
+  const adopt = React.useCallback((got: Got) => {
+    if (got.url !== location.pathname + location.search) {
+      history.replaceState(history.state, "", got.url)
+    }
+    // The next change has to know the version that this one made.
+    flushSync(() => {
+      setPayload(got.payload)
+      setPath(location.pathname)
+    })
+  }, [])
+
+  const settle = React.useCallback(async () => {
+    const problem = await saveAll()
+    if (!problem || problem === refused.current) return true
+    refused.current = problem
+    toast.error("Your last change is not saved", {
+      description: `${problem} Do the same again to go on without it.`,
+      // Not over what says so for the form.
+      position: "top-center",
+    })
+    return false
+  }, [])
+
   const load = React.useCallback(
     async (url: string, isBack: boolean, stay = false) => {
+      // The address has changed already when somebody goes back.
+      if (!(await settle()) && !isBack) return
       const mine = ++latest.current
       setBusy(true)
       try {
@@ -81,14 +134,14 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
           keepScroll()
           history.pushState({}, "", got.url)
         }
-        show(got.payload, stay ? null : isBack ? (history.state?.scroll ?? 0) : 0)
+        show(got.payload, stay ? null : isBack ? (history.state?.scroll ?? 0) : 0, true)
       } catch {
         if (mine === latest.current) toast.error(LOST)
       } finally {
         if (mine === latest.current) setBusy(false)
       }
     },
-    [show]
+    [show, settle]
   )
 
   const visit = React.useCallback(
@@ -108,6 +161,7 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
 
   const send = React.useCallback(
     async (url: string, form: URLSearchParams, done?: string) => {
+      if (!(await settle())) return false
       const mine = ++latest.current
       setBusy(true)
       try {
@@ -137,7 +191,7 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
           history.pushState({}, "", got.url)
         }
         const isSame = location.pathname === path
-        show(next, isSame ? null : 0)
+        show(next, isSame ? null : 0, !isSame)
         if (ok && done) toast.success(done)
         return ok
       } catch {
@@ -147,7 +201,7 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
         if (mine === latest.current) setBusy(false)
       }
     },
-    [show, path]
+    [show, settle, path]
   )
 
   React.useEffect(() => {
@@ -173,8 +227,11 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
 
   const closeReview = React.useCallback(() => setReview(null), [])
   const value = React.useMemo(
-    () => ({ payload, path, busy, review, closeReview, visit, refresh, send }),
-    [payload, path, busy, review, closeReview, visit, refresh, send]
+    () => ({
+      ...{ payload, path, busy, review, closeReview, visit, refresh, send },
+      ...{ settle, visitId, epoch, adopt },
+    }),
+    [payload, path, busy, review, closeReview, visit, refresh, send, settle, visitId, epoch, adopt]
   )
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>
 }

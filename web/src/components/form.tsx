@@ -1,5 +1,6 @@
 import * as React from "react"
 
+import { useEdited } from "@/components/auto-form"
 import {
   Select,
   SelectContent,
@@ -27,7 +28,7 @@ export function Form({
   done?: string
   onDone?: () => void
 }) {
-  const { payload, send, busy } = useRouter()
+  const { payload, send, busy, settle } = useRouter()
   return (
     <form
       method="post"
@@ -37,7 +38,10 @@ export function Form({
         if (busy) return
         const { submitter } = event.nativeEvent as SubmitEvent
         const said = submitter?.dataset.done ?? done
-        const data = new FormData(event.currentTarget, submitter)
+        const form = event.currentTarget
+        // What else they edited may make another version, which this one then has to name.
+        if (!(await settle())) return
+        const data = new FormData(form, submitter)
         const fields = [...data].map(([name, value]) => [name, String(value)])
         if (await send(action, new URLSearchParams(fields), said)) onDone?.()
       }}
@@ -71,11 +75,13 @@ export function Choose({
   id?: string
   "aria-label"?: string
 }) {
+  const edited = useEdited()
   const [now, setNow] = React.useState(value)
   const [before, setBefore] = React.useState(value)
   if (value !== before) {
     setBefore(value)
-    setNow(value)
+    // In a form that saves by itself, this is what they chose before.
+    if (!edited) setNow(value)
   }
   return (
     <>
@@ -86,6 +92,7 @@ export function Choose({
           const next = picked === NONE ? "" : picked
           setNow(next)
           onChange?.(next)
+          edited?.("now")
         }}
       >
         <SelectTrigger className={cn("max-w-full min-w-0", className)} {...props}>

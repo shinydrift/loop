@@ -137,6 +137,10 @@ class TuningAdmin:
         now = {name: getattr(settings, name) for name, _ in LIMITS.values()}
         return now | await self.tuning.queue.limits()
 
+    async def seen_limits(self) -> str:
+        """What change() wants from whoever saw the limits as they are now."""
+        return _version(await self.limits())
+
     async def _check(self, by: By, tool_name: str, args: dict[str, Any]) -> tuple[str, Any]:
         person = await self.agents.person_of(by)
         if await self.agents.roles.of(person) != "admin":
@@ -191,9 +195,14 @@ class TuningAdmin:
     def _about_model(self, choice: _Choice) -> str:
         who = choice.agent.name if choice.agent else "loop itself, for everyone"
         old, new = choice.old, choice.new
-        lines = [f"Model of {who}: {old} → {new}", self._costs(new)]
+        lines = [f"Model of {who}: {old} → {new}"]
         if new != old:
-            lines.insert(1, f"Until now: {self._costs(old)}")
+            lines.append(f"Until now: {self._costs(old)}")
+        return "\n".join([*lines, self.about(old, new)])
+
+    def about(self, old: str, new: str) -> str:
+        """What it means to go from one model to another."""
+        lines = [self._costs(new)]
         provider = new.partition(":")[0]
         if provider == PLAN:
             person = self.known.settings.claude_person

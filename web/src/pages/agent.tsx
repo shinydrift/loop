@@ -3,16 +3,21 @@ import {
   ActivityIcon,
   BrainIcon,
   ChevronRightIcon,
+  FlaskConicalIcon,
   MessagesSquareIcon,
   PauseIcon,
+  PencilIcon,
   PlayIcon,
   Trash2Icon,
 } from "lucide-react"
 
 import { AgentIcon, LookPicker, UNCHOSEN } from "@/components/agent"
+import { AutoForm, useEdited } from "@/components/auto-form"
 import { Choose, Field, Form } from "@/components/form"
+import { ModelChoice } from "@/components/model-choice"
 import { Picks } from "@/components/picks"
 import { Changes, Nothing, PageHead, Problem, Said } from "@/components/parts"
+import { SectionBar, SectionPart } from "@/components/sections"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -25,7 +30,7 @@ import {
 } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Textarea } from "@/components/ui/textarea"
 import { useRouter } from "@/lib/router"
 import type { Agent } from "@/lib/types"
@@ -36,27 +41,36 @@ const pathOf = (one: Agent) => `/agents/${one.name}`
 /** Goes with each change, so that the server knows which version they looked at. */
 const change = (one: Agent, what: string) => ({ version: one.version, do: what })
 
-export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) {
-  const { visit, busy } = useRouter()
+/** One part of what makes a version. Each saves by itself, whatever is wrong with another. */
+function Part({ data, part, children }: { data: Agent; part: string; children: React.ReactNode }) {
   return (
-    <Tabs
-      value={data.tab}
-      onValueChange={(tab) =>
-        visit(tab === "setup" ? pathOf(data) : `${pathOf(data)}?tab=${tab}`, { stay: true })
-      }
-      className="gap-3 md:gap-4"
-    >
+    <AutoForm action={pathOf(data)} hidden={{ ...change(data, "setup"), part }}>
+      {children}
+    </AutoForm>
+  )
+}
+
+export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) {
+  const { busy } = useRouter()
+  const may = data.can_change
+  const sections = [
+    { id: "settings", title: "Settings" },
+    { id: "instructions", title: "Instructions" },
+    { id: "tools", title: "Tools" },
+    ...(data.skills.length ? [{ id: "skills", title: "Skills" }] : []),
+    { id: "versions", title: "Versions" },
+    { id: "knows", title: "What it knows" },
+  ]
+  // Next to what it is about, as the page is long.
+  const problem = (tab: string) =>
+    data.problem && data.tab === tab ? <InView text={data.problem} /> : null
+  return (
+    <>
       <PageHead
         title={data.name}
-        icon={<AgentIcon name={data.name} size="lg" />}
+        edit={may && <Name data={data} />}
+        icon={may ? <LookButton data={data} /> : <AgentIcon name={data.name} size="lg" />}
         above={{ title: "Agents", path: "/agents" }}
-        below={
-          <TabsList className="max-sm:w-full">
-            <TabsTrigger value="setup">Setup</TabsTrigger>
-            <TabsTrigger value="versions">Versions</TabsTrigger>
-            <TabsTrigger value="knows">What it knows</TabsTrigger>
-          </TabsList>
-        }
         actions={
           <>
             <Button asChild variant="outline" size="sm">
@@ -71,7 +85,7 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
                 Health
               </a>
             </Button>
-            {data.can_change && (
+            {may && (
               <Form
                 action={pathOf(data)}
                 hidden={change(data, data.paused ? "resume" : "pause")}
@@ -99,39 +113,166 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
               {data.failed || "none"} failed
             </span>
           </span>
+          {may && <span>Changes save by themselves</span>}
         </span>
       </PageHead>
+      <SectionBar sections={sections} first={data.tab === "setup" ? undefined : data.tab} />
       {data.trouble && <Problem>{data.trouble}</Problem>}
-      {data.problem && <Problem>{data.problem}</Problem>}
+      {problem("setup")}
       {data.is_for_you && <RunsAsYou data={data} />}
-      <TabsContent value={data.tab}>
-        {data.tab === "versions" ? (
-          <Versions data={data} />
-        ) : data.tab === "knows" ? (
-          <Knows data={data} />
-        ) : (
-          <div className="grid items-start gap-3 md:gap-4 lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
-            {/* Another version is another form. Pausing it leaves what they typed as it is. */}
-            <Setup
-              key={JSON.stringify([
-                data.instructions,
-                data.tools.map((one) => one.is_on),
-                data.skills.map((one) => one.is_on),
-                data.days,
-                data.time,
-                data.timezone,
-                data.repositories,
-                data.saved_runs_as,
-                data.notes,
-                data.channel,
-              ])}
-              data={data}
-            />
-            <Aside data={data} />
-          </div>
-        )}
-      </TabsContent>
-    </Tabs>
+      <SectionPart id="settings">
+        <Settings data={data} />
+      </SectionPart>
+      <SectionPart id="instructions">
+        <Card>
+          <CardHeader>
+            <CardTitle id="instructions-title">Instructions</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {may ? (
+              <Part data={data} part="instructions">
+                <Textarea
+                  name="instructions"
+                  aria-labelledby="instructions-title"
+                  className="max-h-[60svh] min-h-52 leading-relaxed"
+                  maxLength={8000}
+                  defaultValue={data.instructions}
+                />
+              </Part>
+            ) : (
+              <Said>{data.instructions || "None"}</Said>
+            )}
+          </CardContent>
+        </Card>
+      </SectionPart>
+      <SectionPart id="tools">
+        <Card className={cn("gap-4 overflow-hidden", data.tools.length > 0 && "pb-0")}>
+          <CardHeader>
+            <CardTitle>Tools</CardTitle>
+            <CardDescription>
+              {data.reads_strangers
+                ? "Text that strangers wrote starts this agent, so only an admin can give it tools."
+                : data.tools.length
+                  ? "“Others” are all but the person who saved the agent last."
+                  : "None"}
+            </CardDescription>
+            {data.warning && (
+              <Said className="text-amber-700 dark:text-amber-400">{data.warning}</Said>
+            )}
+          </CardHeader>
+          {data.tools.length > 0 && (
+            <Part data={data} part="tools">
+              <Picks name="tools" picks={data.tools} may={may} />
+            </Part>
+          )}
+        </Card>
+      </SectionPart>
+      {data.skills.length > 0 && (
+        <SectionPart id="skills">
+          <Card className="gap-4 overflow-hidden pb-0">
+            <CardHeader>
+              <CardTitle>Skills</CardTitle>
+              <CardDescription>Written guides that it reads when it needs them.</CardDescription>
+            </CardHeader>
+            <Part data={data} part="skills">
+              <Picks name="skills" picks={data.skills} may={may} />
+            </Part>
+          </Card>
+        </SectionPart>
+      )}
+      <SectionPart id="versions" className="grid gap-3 md:gap-4">
+        {problem("versions")}
+        <Versions data={data} />
+      </SectionPart>
+      <SectionPart id="knows" className="grid gap-3 md:gap-4">
+        {problem("knows")}
+        <Knows data={data} />
+      </SectionPart>
+    </>
+  )
+}
+
+/** What went wrong with something that they did further down on the page. */
+function InView({ text }: { text: string }) {
+  const place = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => place.current?.scrollIntoView({ block: "center" }), [text])
+  return (
+    <div ref={place}>
+      <Problem>{text}</Problem>
+    </div>
+  )
+}
+
+/** Its name, to change right where it is. */
+function Name({ data }: { data: Agent }) {
+  const [name, setName] = React.useState(data.name)
+  return (
+    <AutoForm action={pathOf(data)} hidden={change(data, "rename")} className="min-w-0">
+      <span className="relative -ml-1.5 grid max-w-full items-center text-xl font-semibold tracking-tight">
+        {/* As wide as the name in it. */}
+        <span
+          aria-hidden
+          className="invisible col-start-1 row-start-1 min-w-24 overflow-hidden border border-transparent py-0.5 pr-8 pl-1.5 whitespace-pre"
+        >
+          {name}
+        </span>
+        <input
+          name="name"
+          size={1}
+          aria-label="Name of the agent"
+          title="Change the name"
+          required
+          maxLength={30}
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur()
+          }}
+          className="col-start-1 row-start-1 w-full min-w-0 rounded-md border border-transparent bg-transparent py-0.5 pr-7 pl-1.5 tracking-tight transition-colors outline-none hover:border-input focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        />
+        <PencilIcon className="pointer-events-none absolute right-2 size-3.5 text-muted-foreground" />
+      </span>
+    </AutoForm>
+  )
+}
+
+/** Only for the pages. It changes nothing that the agent does. */
+function LookButton({ data }: { data: Agent }) {
+  const { payload } = useRouter()
+  const [look, setLook] = React.useState(payload.visitor?.looks[data.name] ?? UNCHOSEN)
+  return (
+    <AutoForm action={pathOf(data)} hidden={change(data, "look")} className="flex">
+      <input type="hidden" name="icon" value={look.icon} />
+      <input type="hidden" name="color" value={look.color} />
+      <Popover>
+        <PopoverTrigger
+          type="button"
+          aria-label="Change icon and color"
+          title="Change icon and color"
+          className="cursor-pointer rounded-lg transition-shadow outline-none hover:ring-2 hover:ring-border focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:ring-2 data-[state=open]:ring-border"
+        >
+          <AgentIcon name={data.name} look={look} size="lg" />
+        </PopoverTrigger>
+        <PopoverContent align="start" className="grid w-80 max-w-[calc(100vw-1.5rem)] gap-4">
+          <Looks look={look} onChange={setLook} />
+        </PopoverContent>
+      </Popover>
+    </AutoForm>
+  )
+}
+
+function Looks({ look, onChange }: React.ComponentProps<typeof LookPicker>) {
+  const edited = useEdited()
+  return (
+    <LookPicker
+      look={look}
+      onChange={(next) => {
+        onChange(next)
+        edited?.("now")
+      }}
+    />
   )
 }
 
@@ -160,68 +301,125 @@ function RunsAsYou({ data }: { data: Agent }) {
   )
 }
 
-function Setup({ data }: { data: Agent }) {
+function Settings({ data }: { data: Agent }) {
   const { busy } = useRouter()
   const may = data.can_change
-  const parts = (
-    <>
-      <Card>
-        <CardHeader>
-          <CardTitle id="instructions">Instructions</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {may ? (
-            <Textarea
-              name="instructions"
-              aria-labelledby="instructions"
-              className="max-h-[60svh] min-h-52 leading-relaxed"
-              maxLength={8000}
-              defaultValue={data.instructions}
-            />
-          ) : (
-            <Said>{data.instructions || "None"}</Said>
-          )}
-        </CardContent>
-      </Card>
-      <Card className={cn("gap-4 overflow-hidden", data.tools.length > 0 && "pb-0")}>
-        <CardHeader>
-          <CardTitle>Tools</CardTitle>
-          <CardDescription>
-            {data.reads_strangers
-              ? "Text that strangers wrote starts this agent, so only an admin can give it tools."
-              : data.tools.length
-                ? "“Others” are all but the person who saved the agent last."
-                : "None"}
-          </CardDescription>
-        </CardHeader>
-        {data.tools.length > 0 && <Picks name="tools" picks={data.tools} may={may} />}
-      </Card>
-      {data.skills.length > 0 && (
-        <Card className="gap-4 overflow-hidden pb-0">
-          <CardHeader>
-            <CardTitle>Skills</CardTitle>
-            <CardDescription>Written guides that it reads when it needs them.</CardDescription>
-          </CardHeader>
-          <Picks name="skills" picks={data.skills} may={may} />
-        </Card>
-      )}
-      {may && <Starts data={data} />}
-      {may && <Notes data={data} />}
-    </>
-  )
-  if (!may) return <div className="grid min-w-0 gap-3 md:gap-4">{parts}</div>
   return (
-    <Form
-      action={pathOf(data)}
-      hidden={change(data, "setup")}
-      className="grid min-w-0 gap-3 md:gap-4"
-    >
-      {parts}
-      <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
-        <span className="text-sm text-muted-foreground">Nothing is saved yet.</span>
-        <Button disabled={busy}>Look at the changes</Button>
+    <Card className="gap-0 overflow-hidden py-0">
+      <CardHeader className="py-5">
+        <CardTitle>Settings</CardTitle>
+      </CardHeader>
+      <CardContent className="divide-y border-t px-0">
+        {may ? (
+          <Part data={data} part="starts">
+            <Starts data={data} />
+          </Part>
+        ) : (
+          <Row title="Runs by itself">
+            <p className="text-sm break-words">
+              {data.starts}
+              {data.runs_as && `. It works as ${data.runs_as}.`}
+            </p>
+          </Row>
+        )}
+        <Row
+          title="Model"
+          about={
+            data.models.length ? "What you choose counts at once." : "Only admins can change it."
+          }
+        >
+          {data.models.length ? (
+            <AutoForm
+              action={pathOf(data)}
+              hidden={{ ...change(data, "model"), seen: data.full_model }}
+              className="max-w-xl"
+            >
+              <ModelChoice data={data} />
+            </AutoForm>
+          ) : (
+            <span className="font-mono text-xs break-all">{data.full_model}</span>
+          )}
+        </Row>
+        <Row
+          title="Notes about a person"
+          about="What loop remembers about whoever it works for. Keep them from an agent that searches the web."
+        >
+          {may ? (
+            <Part data={data} part="notes">
+              <Choose
+                name="notes"
+                aria-label="Notes about a person"
+                className="w-full max-w-xl"
+                value={data.notes}
+                options={NOTES}
+              />
+            </Part>
+          ) : (
+            <p className="text-sm">{NOTES.find((one) => one.value === data.notes)?.label}</p>
+          )}
+        </Row>
+        {may && !data.watches_inbox && (
+          <Row title="Owner" about="Only the owner and admins can change it.">
+            <Form
+              action={pathOf(data)}
+              hidden={change(data, "owner")}
+              className="flex max-w-xl gap-2"
+            >
+              <Input
+                name="owner"
+                aria-label="Owner"
+                type="email"
+                required
+                defaultValue={data.owner}
+                autoComplete="off"
+              />
+              <Button variant="outline" disabled={busy}>
+                Hand over
+              </Button>
+            </Form>
+          </Row>
+        )}
+        {may && (
+          <Row title="Remove" about="It is then gone for everyone.">
+            <Form action={pathOf(data)} hidden={change(data, "remove")}>
+              <Button
+                variant="outline"
+                className="text-destructive hover:text-destructive"
+                disabled={busy}
+              >
+                <Trash2Icon />
+                Remove this agent
+              </Button>
+            </Form>
+          </Row>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+const NOTES = [
+  { value: "yes", label: "It can see them" },
+  { value: "no", label: "It never sees them" },
+]
+
+function Row({
+  title,
+  about,
+  children,
+}: {
+  title: string
+  about?: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <div className="grid gap-x-8 gap-y-3 px-6 py-5 lg:grid-cols-[18rem_minmax(0,1fr)]">
+      <div className="space-y-1">
+        <h3 className="text-sm font-medium">{title}</h3>
+        {about && <p className="text-sm text-muted-foreground">{about}</p>}
       </div>
-    </Form>
+      <div className="min-w-0">{children}</div>
+    </div>
   )
 }
 
@@ -230,18 +428,17 @@ function Starts({ data }: { data: Agent }) {
   const [days, setDays] = React.useState(data.days)
   const isTimed = !["", "watch", "inbox", "as-it-is"].includes(days)
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Runs by itself</CardTitle>
-        <CardDescription>
-          {days === "watch"
-            ? "Each new pull request in these repositories starts it, and it posts its answer in Slack."
-            : days === "inbox"
-              ? "Each new email to you starts it. It can save a draft reply in Gmail, and never sends one. Only you see this agent."
-              : "Everyone can also ask it at any time."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="grid gap-4 sm:grid-cols-3">
+    <Row
+      title="Runs by itself"
+      about={
+        days === "watch"
+          ? "Each new pull request in these repositories starts it, and it posts its answer in Slack."
+          : days === "inbox"
+            ? "Each new email to you starts it. It can save a draft reply in Gmail, and never sends one. Only you see this agent."
+            : "Everyone can also ask it at any time."
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
         <Field label="When">
           {(id) => (
             <Choose
@@ -323,198 +520,25 @@ function Starts({ data }: { data: Agent }) {
             </Field>
           </div>
         )}
-      </CardContent>
-    </Card>
-  )
-}
-
-/** Whether it is told what loop remembers about a person. */
-function Notes({ data }: { data: Agent }) {
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle id="notes">Notes about a person</CardTitle>
-        <CardDescription>
-          What loop remembers about whoever it works for. Keep them from an agent that searches the
-          web.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Choose
-          name="notes"
-          aria-labelledby="notes"
-          value={data.notes}
-          options={[
-            { value: "yes", label: "It can see them" },
-            { value: "no", label: "It never sees them" },
-          ]}
-        />
-      </CardContent>
-    </Card>
-  )
-}
-
-function Aside({ data }: { data: Agent }) {
-  const { busy } = useRouter()
-  const facts = [
-    ["Starts with", data.starts],
-    ...(data.runs_as ? [["Works as", data.runs_as]] : []),
-  ]
-  return (
-    <div className="grid min-w-0 gap-3 md:gap-4">
-      <Card className="gap-4">
-        <CardHeader>
-          <CardTitle>How it works</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-4 text-sm">
-          <dl className="grid gap-4">
-            {facts.map(([name, text]) => (
-              <div key={name} className="min-w-0">
-                <dt className="text-muted-foreground">{name}</dt>
-                <dd className="break-words">{text}</dd>
-              </div>
-            ))}
-          </dl>
-          {!data.runs_as && !data.watches_inbox && (
-            <p className="text-muted-foreground">
-              It works for whoever asks, with that person's own access.
-            </p>
-          )}
-        </CardContent>
-      </Card>
-      {data.can_change && <LookCard data={data} />}
-      <Card className="gap-4">
-        <CardHeader>
-          <CardTitle>Model</CardTitle>
-          {!data.models.length && <CardDescription>Only admins can change it.</CardDescription>}
-        </CardHeader>
-        <CardContent className="min-w-0">
-          {data.models.length ? (
-            <Form action={pathOf(data)} hidden={change(data, "model")} className="grid gap-3">
-              <Choose
-                name="model"
-                aria-label="Model"
-                className="w-full"
-                value={data.own_model}
-                options={[
-                  { value: "", label: `As in the settings: ${data.default_model}` },
-                  ...data.models.map((model) => ({ value: model, label: model })),
-                ]}
-              />
-              <Button variant="outline" disabled={busy}>
-                See what it costs
-              </Button>
-            </Form>
-          ) : (
-            <span className="font-mono text-xs break-all">{data.full_model}</span>
-          )}
-        </CardContent>
-      </Card>
-      {data.can_change && (
-        <Card className="gap-4">
-          <CardHeader>
-            <CardTitle>{data.watches_inbox ? "Name" : "Name and owner"}</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-4">
-            <Form
-              action={pathOf(data)}
-              hidden={change(data, "rename")}
-              done="Renamed"
-              className="flex items-end gap-2"
-            >
-              <Field label="Name" className="flex-1">
-                {(id) => (
-                  <Input
-                    id={id}
-                    name="name"
-                    required
-                    maxLength={30}
-                    defaultValue={data.name}
-                    autoComplete="off"
-                  />
-                )}
-              </Field>
-              <Button variant="outline" disabled={busy}>
-                Rename
-              </Button>
-            </Form>
-            {!data.watches_inbox && (
-              <Form
-                action={pathOf(data)}
-                hidden={change(data, "owner")}
-                className="flex items-end gap-2"
-              >
-                <Field label="Owner" className="flex-1">
-                  {(id) => (
-                    <Input
-                      id={id}
-                      name="owner"
-                      type="email"
-                      required
-                      defaultValue={data.owner}
-                      autoComplete="off"
-                    />
-                  )}
-                </Field>
-                <Button variant="outline" disabled={busy}>
-                  Hand over
-                </Button>
-              </Form>
-            )}
-          </CardContent>
-        </Card>
-      )}
-      {data.can_change && (
-        <Form action={pathOf(data)} hidden={change(data, "remove")}>
-          <Button
-            variant="ghost"
-            className="w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
-            disabled={busy}
-          >
-            <Trash2Icon />
-            Remove this agent
-          </Button>
-        </Form>
-      )}
-    </div>
-  )
-}
-
-/** Only for the pages. It changes nothing that the agent does. */
-function LookCard({ data }: { data: Agent }) {
-  const { payload, busy } = useRouter()
-  const now = payload.visitor?.looks[data.name] ?? UNCHOSEN
-  const [look, setLook] = React.useState(now)
-  const isSame = look.icon === now.icon && look.color === now.color
-  return (
-    <Card className="gap-4">
-      <CardHeader className="flex items-center justify-between gap-3">
-        <CardTitle>Icon and color</CardTitle>
-        <AgentIcon name={data.name} look={look} size="lg" className="-my-2" />
-      </CardHeader>
-      <CardContent>
-        <Form
-          action={pathOf(data)}
-          hidden={change(data, "look")}
-          done="Icon and color saved"
-          className="grid gap-4"
-        >
-          <LookPicker look={look} onChange={setLook} />
-          <Button variant="outline" disabled={busy || isSame}>
-            Save icon and color
-          </Button>
-        </Form>
-      </CardContent>
-    </Card>
+      </div>
+    </Row>
   )
 }
 
 function Versions({ data }: { data: Agent }) {
   const { busy } = useRouter()
+  const [most, setMost] = React.useState(5)
+  const left = data.versions.length - most
   return (
     <Card className="gap-0 overflow-hidden py-0">
+      <CardHeader className="border-b py-5 [.border-b]:pb-5">
+        <CardTitle>Versions</CardTitle>
+        <CardDescription>
+          All that one person changes before they leave this page is one version.
+        </CardDescription>
+      </CardHeader>
       <ol className="divide-y">
-        {data.versions.map((version, index) => (
+        {data.versions.slice(0, most).map((version, index) => (
           <li key={version.number} className="flex flex-wrap items-start gap-x-6 gap-y-3 px-6 py-4">
             <div className="min-w-0 flex-1 basis-64 space-y-1 text-sm">
               <div className="flex items-center gap-2 font-medium">
@@ -540,9 +564,24 @@ function Versions({ data }: { data: Agent }) {
             {index > 0 && data.can_change && (
               <Form
                 action={pathOf(data)}
-                hidden={{ ...change(data, "restore"), number: String(version.number) }}
+                hidden={{ version: data.version, number: String(version.number) }}
+                className="flex flex-wrap gap-2"
               >
                 <Button
+                  name="try"
+                  value="yes"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  title="Runs the agent's tests as it is now and as it was then"
+                  aria-label={`Test version ${version.number} against the one in use`}
+                >
+                  <FlaskConicalIcon />
+                  Test against now
+                </Button>
+                <Button
+                  name="do"
+                  value="restore"
                   variant="outline"
                   size="sm"
                   disabled={busy}
@@ -555,6 +594,13 @@ function Versions({ data }: { data: Agent }) {
           </li>
         ))}
       </ol>
+      {left > 0 && (
+        <div className="border-t px-6 py-3">
+          <Button variant="ghost" size="sm" onClick={() => setMost(most + 20)}>
+            Show {left > 20 ? "20 older ones" : `${count(left, "older one")}`}
+          </Button>
+        </div>
+      )}
     </Card>
   )
 }
@@ -614,7 +660,7 @@ function Knows({ data }: { data: Agent }) {
       </CardContent>
       {!data.uses_knowledge && (
         <CardFooter className="border-t py-4 text-sm text-muted-foreground [.border-t]:pt-4">
-          It does not use this now. For that, it needs the tool “Keep knowledge”, under Setup.
+          It does not use this now. For that, it needs the tool “Keep knowledge”.
         </CardFooter>
       )}
       {canTeach && (

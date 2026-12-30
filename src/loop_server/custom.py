@@ -336,14 +336,20 @@ class CustomAgents:
         return await self._find(f"{query} order by a.name", ())
 
     async def versions(self, agent: CustomAgent) -> list[tuple[CustomAgent, datetime]]:
-        """All that it has been, oldest first, and when each was saved."""
+        """All that it has been, oldest first, and when each was saved. Of what one person changed
+        in one visit to its page, only how they left it."""
         found = await self._find(f"{_SELECT} and a.id = %s order by v.seq", (agent.id,))
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select id, created_at from custom_agent_versions where agent_id = %s", (agent.id,)
+                "select id, created_at, coalesce((visit, saved_by) = "
+                "(lead(visit) over by_seq, lead(saved_by) over by_seq), false) as goes_on "
+                "from custom_agent_versions where agent_id = %s window by_seq as (order by seq)",
+                (agent.id,),
             )
-            saved = {row["id"]: row["created_at"] for row in await cur.fetchall()}
-        return [(one, saved[one.version]) for one in found]
+            saved = {
+                row["id"]: row["created_at"] for row in await cur.fetchall() if not row["goes_on"]
+            }
+        return [(one, saved[one.version]) for one in found if one.version in saved]
 
     async def set_trouble(self, agent: CustomAgent, trouble: str | None) -> None:
         async with self.pool.connection() as conn:
@@ -587,9 +593,11 @@ class CustomAgents:
         args: dict[str, Any],
         keeps_channel: bool = False,
         granted: Collection[str] = (),
+        visit: UUID | None = None,
     ) -> CustomAgent:
         """keeps_channel: its answers go on to where they went, not to where it is changed.
-        granted: tools that an admin already allowed, whoever saves the agent."""
+        granted: tools that an admin already allowed, whoever saves the agent.
+        visit: all that has the same is one version. See versions()."""
         person, new, existing, channel = await self._check(by, "save_agent", args, granted)
         if keeps_channel and existing:
             channel = existing.channel or channel
@@ -619,8 +627,8 @@ class CustomAgents:
                 await conn.execute(
                     "insert into custom_agent_versions "
                     "(id, agent_id, instructions, tools, cron, timezone, saved_by, watches, "
-                    "watches_inbox, skills, runs_as, without_notes) "
-                    "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "watches_inbox, skills, runs_as, without_notes, visit) "
+                    "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         uuid4(),
                         agent_id,
@@ -634,6 +642,7 @@ class CustomAgents:
                         sorted(set(new.skills)),
                         new.runs_as,
                         new.without_notes,
+                        visit,
                     ),
                 )
         except UniqueViolation:

@@ -1,6 +1,7 @@
 import * as React from "react"
 import { PlayIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react"
 
+import { AutoForm } from "@/components/auto-form"
 import { Choose, Field, Form } from "@/components/form"
 import { Markdown } from "@/components/markdown"
 import { PageHead, Problem } from "@/components/parts"
@@ -170,6 +171,7 @@ export function EvalPage({ data }: { data: Eval }) {
       >
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span>For {data.agent}.</span>
+          {isKept && <span>Changes save by themselves.</span>}
           {data.changed_by ? (
             <span>
               Last changed by {data.changed_by}, {data.changed_at}.
@@ -193,12 +195,7 @@ export function EvalPage({ data }: { data: Eval }) {
         </span>
       </PageHead>
       {data.problem && <Problem>{data.problem}</Problem>}
-      <Form
-        action="/evals/test"
-        hidden={{ do: "save", agent: data.agent, was: data.was, bad: data.bad, body }}
-        done="Saved"
-        className="grid min-w-0 gap-3 md:gap-4"
-      >
+      <Kept data={data} body={body}>
         <Card>
           <CardContent className="grid gap-5 sm:grid-cols-2">
             <Field label="Name" hint="Small letters, digits and dashes. A / puts it in a group.">
@@ -450,14 +447,37 @@ export function EvalPage({ data }: { data: Eval }) {
             </CardContent>
           </Card>
         )}
-        <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
-          <span className="text-sm text-muted-foreground">
-            {isKept ? "What you change counts once you save it." : "Nothing is saved yet."}
-          </span>
-          <Button disabled={busy}>Save the test</Button>
-        </div>
-      </Form>
+        {!isKept && (
+          <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-md backdrop-blur">
+            <span className="text-sm text-muted-foreground">
+              Once it is there, changes to it save by themselves.
+            </span>
+            <Button disabled={busy}>Add the test</Button>
+          </div>
+        )}
+      </Kept>
     </>
+  )
+}
+
+/** A new test is added with a button. One that is there saves by itself. */
+function Kept({ data, body, children }: { data: Eval; body: string; children: React.ReactNode }) {
+  const props = {
+    action: "/evals/test",
+    hidden: { do: "save", agent: data.agent, was: data.was, bad: data.bad },
+    className: "grid min-w-0 gap-3 md:gap-4",
+  }
+  const field = <input type="hidden" name="body" value={body} />
+  return data.was ? (
+    <AutoForm {...props} watch={body}>
+      {field}
+      {children}
+    </AutoForm>
+  ) : (
+    <Form {...props} done="Added">
+      {field}
+      {children}
+    </Form>
   )
 }
 

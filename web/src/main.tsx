@@ -1,6 +1,7 @@
 import * as React from "react"
 import { createRoot } from "react-dom/client"
 
+import { SaveState } from "@/components/auto-form"
 import { Layout, Progress } from "@/components/layout"
 import { ReviewDialog } from "@/components/review"
 import { Toaster } from "@/components/ui/sonner"
@@ -26,6 +27,8 @@ import "@/index.css"
 
 function Page({ payload }: { payload: Payload }) {
   const isAdmin = payload.visitor?.is_admin ?? false
+  // A name can change while somebody edits, which is no reason to begin anew.
+  const { visitId } = useRouter()
   switch (payload.page) {
     case "health":
       return <HealthPage data={payload.data} isAdmin={isAdmin} />
@@ -36,13 +39,13 @@ function Page({ payload }: { payload: Payload }) {
     case "agents":
       return <AgentsPage data={payload.data} isAdmin={isAdmin} />
     case "agent":
-      return <AgentPage key={payload.data.name} data={payload.data} isAdmin={isAdmin} />
+      return <AgentPage key={visitId} data={payload.data} isAdmin={isAdmin} />
     case "goals":
       return <GoalsPage data={payload.data} isAdmin={isAdmin} />
     case "evals":
       return <EvalsPage key={payload.data.agent} data={payload.data} isAdmin={isAdmin} />
     case "eval":
-      return <EvalPage key={payload.data.was + payload.data.bad} data={payload.data} />
+      return <EvalPage key={visitId} data={payload.data} />
     case "eval_run":
       return <EvalRunPage key={payload.data.run.id} data={payload.data} />
     case "suggestions":
@@ -50,7 +53,7 @@ function Page({ payload }: { payload: Payload }) {
     case "skills":
       return <SkillsPage data={payload.data} isAdmin={isAdmin} />
     case "skill":
-      return <SkillPage key={payload.data.name} data={payload.data} isAdmin={isAdmin} />
+      return <SkillPage key={visitId} data={payload.data} isAdmin={isAdmin} />
     case "people":
       return <PeoplePage data={payload.data} isAdmin={isAdmin} />
     case "settings":
@@ -58,7 +61,7 @@ function Page({ payload }: { payload: Payload }) {
     case "connections":
       return <ConnectionsPage data={payload.data} isAdmin={isAdmin} />
     case "connection":
-      return <ConnectionPage key={payload.data.name} data={payload.data} isAdmin={isAdmin} />
+      return <ConnectionPage key={visitId} data={payload.data} isAdmin={isAdmin} />
     case "waiting":
       return <WaitingPage data={payload.data} />
     case "note":
@@ -80,6 +83,7 @@ function App() {
       <Progress />
       {payload.visitor ? <Layout visitor={payload.visitor}>{page}</Layout> : page}
       <ReviewDialog />
+      <SaveState />
       <Toaster />
     </>
   )

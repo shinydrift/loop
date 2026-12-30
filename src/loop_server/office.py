@@ -7,7 +7,7 @@ is first shown in full. It is made once the person agrees, if it would still be 
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -17,7 +17,7 @@ from psycopg.rows import class_row
 from loop_server.admin import Admin, Itself, Rules
 from loop_server.config import Settings
 from loop_server.connection_admin import SIGN_INS, ConnectionAdmin
-from loop_server.connections import MODES, Connection, Connections, of_connection
+from loop_server.connections import MODES, Connection, Connections, kept, of_connection
 from loop_server.custom import Person, Refused
 from loop_server.desk import Change, Choice, Desk, Review
 from loop_server.guard import NotPossible
@@ -29,6 +29,7 @@ from loop_server.visits import Visitor
 from loop_server.wording import changed_lines
 
 OFF = "off"
+CHANGED_MEANWHILE = "Somebody else changed this since you opened the page. Look at it again."
 # What each role may do, in the order of ROLES.
 MAY = dict(
     zip(
@@ -52,7 +53,6 @@ TITLES = {
     "add_connection": ("Connect {name}", "Connect it"),
     "remove_connection": ("Remove {name}", "Remove it"),
     "switch_connection_tools": ("Switch tools of {name}", "Save it"),
-    "offer_email_change": ("Suggest this to {person}", "Suggest it"),
     "answer_email_offer": ("Change the agent for your email", "Answer"),
 }
 
@@ -68,6 +68,8 @@ class SkillRow:
     saved_at: datetime | None
     text: str = ""
     files: tuple[str, ...] = ()
+    # Goes along with a change, so that it does not undo one that somebody made meanwhile.
+    seen: str = ""
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,9 @@ class House:
     own_model: str
     default_model: str
     models: list[str]
+    about_models: dict[str, str]
+    # By what can be changed, as for a skill.
+    seen: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -111,6 +116,10 @@ class Tool:
     only_reads: bool
     has_changed: bool
     is_there: bool
+    # What it takes, as agents are told, and what tells whether all that they are told is the same
+    # later on.
+    takes: str = ""
+    seen: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,7 +169,9 @@ class Office:
         except BadSkill as error:
             return SkillRow(name, "", str(error), agents, who, at)
         return SkillRow(
-            name, found.description, "", agents, who, at, found.text, tuple(sorted(found.files))
+            *(name, found.description, "", agents, who, at, found.text),
+            files=tuple(sorted(found.files)),
+            seen=await self.admin.seen(name),
         )
 
     async def people(self, visitor: Visitor) -> list[Colleague]:
@@ -190,6 +201,7 @@ class Office:
         limits = await self.desk.model_admin.limits()
         model = self.settings.model
         own = (await self.desk.tuning.models()).get(None, "")
+        usable = await self.desk.usable(own or model) if visitor.is_admin else []
         return House(
             itself=itself,
             skills=await self.desk.skills_to_pick(list(itself.skills)),
@@ -200,7 +212,13 @@ class Office:
             model=own or model,
             own_model=own,
             default_model=model,
-            models=await self.desk.usable(own or model) if visitor.is_admin else [],
+            models=usable,
+            about_models=self.desk.about_models(usable) if usable else {},
+            seen={
+                "loop": await self.admin.seen(),
+                "limits": await self.desk.model_admin.seen_limits(),
+                "model": own or model,
+            },
         )
 
     async def links(self) -> list[Link]:
@@ -220,16 +238,21 @@ class Office:
             return Link(connection, found.sign_in, found.agents, found.tools, str(error))
         on, tools = {one.name: one for one in found.tools}, []
         for tool in offered.values():
-            there = on.pop(tool.name, None)
+            there, seen = on.pop(tool.name, None), _digest(kept(tool))
+            # Also before an agent's work brings that to light.
+            is_other = bool(there and (there.has_changed or there.seen != seen))
             tools.append(
                 Tool(
                     name=tool.name,
-                    about=(there and there.about) or tool.description or "",
-                    mode=there.mode if there else OFF,
+                    # As it is now, as that is what a yes is for.
+                    about=tool.description or "",
+                    mode=there.mode if there and not is_other else OFF,
                     set_by=there.set_by if there else "",
                     only_reads=bool(tool.annotations and tool.annotations.read_only_hint),
-                    has_changed=bool(there and there.has_changed),
+                    has_changed=is_other,
                     is_there=True,
+                    takes=_takes(kept(tool)),
+                    seen=seen,
                 )
             )
         gone = [Tool(**{**vars(one), "is_there": False}) for one in on.values()]
@@ -247,6 +270,8 @@ class Office:
                 only_reads=False,
                 has_changed=one.changed_to is not None,
                 is_there=True,
+                takes=_takes(one.tool),
+                seen=_digest(one.tool),
             )
             for one in await self.connections.approved(connection)
         ]
@@ -283,13 +308,35 @@ class Office:
             await self.desk.model_admin.change(by, change, args, shown["version"])
         elif change == "set_role":
             await self.agents.give_role(by, args)
-        elif change == "offer_email_change":
-            await self.rules.offers.make(by, args)
         elif change == "answer_email_offer":
             await self.rules.offers.decide(by, args["agree"], shown)
         else:
             return await self.connecting.change(by, change, args, shown)
         return ""
+
+    async def save(self, visitor: Visitor, change: str, args: dict[str, Any], seen: str) -> None:
+        """Without another look, for a page that saves what somebody edits. seen: what the page
+        had to tell what it showed."""
+        shown, by = await self._look(visitor, change, args), Person(visitor.person)
+        if shown["version"] != seen:
+            raise Refused(CHANGED_MEANWHILE)
+        if change in ("save_skill", "change_loop"):
+            await self.admin.save(by, change, args, seen)
+        else:
+            await self.desk.model_admin.change(by, change, args, seen)
+
+    async def switch(
+        self, visitor: Visitor, connection: str, tool: str, mode: str, seen: str
+    ) -> None:
+        """One tool of a connection. seen: what tells what the page showed about it."""
+        if mode not in (*MODES, OFF):
+            raise Refused("There is no such choice.")
+        change, args = "switch_connection_tools", {"name": connection, mode: [tool]}
+        shown = await self._look(visitor, change, args)
+        # Nobody should let agents use a tool that is not the one they read about.
+        if (new := shown["tools"][tool]) and _digest(new["tool"]) != seen:
+            raise Refused("The service changed this tool since you opened the page. Look again.")
+        await self.connecting.change(Person(visitor.person), change, args, shown)
 
     async def _look(self, visitor: Visitor, change: str, args: dict[str, Any]) -> dict[str, Any]:
         by = Person(visitor.person)
@@ -337,14 +384,8 @@ class Office:
         return await self.admin.who_has(args["name"]) if change == "save_skill" else ""
 
 
-def wanted(tools: Sequence[Tool], form: Mapping[str, list[str]]) -> dict[str, list[str]]:
-    """Which tools somebody switched to what, by the fields that their page has for each."""
-    found: dict[str, list[str]] = {mode: [] for mode in (*MODES, OFF)}
-    for tool in tools:
-        mode = (form.get(f"mode:{tool.name}") or [tool.mode])[0]
-        if mode != tool.mode and mode in found:
-            found[mode].append(tool.name)
-    return {mode: names for mode, names in found.items() if names}
+def _takes(told: Mapping[str, Any]) -> str:
+    return json.dumps(told.get("inputSchema") or {}, ensure_ascii=False, indent=1)
 
 
 def _digest(shown: dict[str, Any]) -> str:
