@@ -25,7 +25,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
 | Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in [Loom](https://github.com/shinydrift/loom-ontology), which it can also [change after a yes](#changing-business-data) |
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
-| Calculate and work with files | [Python, Bash and JavaScript in a sandbox](#running-code) that reaches only packages, and [files to download](#files-to-download) |
+| Calculate and work with files | [Files that you send](#files-that-you-send) in Slack or by email, [Python, Bash and JavaScript in a sandbox](#running-code) that reaches only packages, and [files to download](#files-to-download) |
 | Remember | [Notes](#memory) about each person, what [an agent knows](#what-an-agent-knows), and [earlier conversations](#long-conversations) |
 | Get better | [Suggestions](#dreaming) in the morning, [goals](#goals), and [tests](#check-a-change) of an agent, now and as it was before a change |
 | Choose models | [Claude, GPT and Gemini](#choose-a-model), or [your own Claude plan](#your-own-claude-plan) if only you use loop |
@@ -313,6 +313,7 @@ manifest, add what is missing under **Bot Token Scopes**, and install the app ag
 - `users:read.email`: without it, loop cannot tell who is asking.
 - `channels:history` and `groups:history`: without them, loop cannot read the thread it is mentioned
   in, in public and in private channels.
+- `files:read`: without it, loop cannot open the [files that people attach](#files-that-you-send), and says so.
 - `files:write`: without it, loop cannot put [files that agents make](#files-to-download) into the
   thread, and says where to download them instead.
 - `channels:read` and `groups:read` are optional: with them, the [web application](#the-web-application)
@@ -1109,6 +1110,25 @@ docker compose exec -T worker python /config/sandbox/attack.py
   [`seccomp.json`](sandbox/seccomp.json) as a `Localhost` profile. Nodes have to allow user
   namespaces. The containers of a pod share a network, so there only gVisor keeps the code off it. For code from strangers, put it in a pod of its own on nodes that run nothing else.
   Nobody has tried this on EKS yet.
+
+### Files that you send
+
+- **In Slack**, attach files to your message to loop, or to the one that begins with an agent's name. If
+  you mention loop in a thread, it also gets the files from the messages there that it has not seen.
+  That needs the permission `files:read`, see [Connect Slack](#connect-slack).
+- **By email**, an agent that [starts with your email](#email-drafts) gets the attachments of the new
+  email, but not those of earlier ones in the conversation. No new permission is needed. Small
+  pictures in signatures are left out.
+- **The agent finds them under `/received`** for as long as the conversation goes on. It can read
+  text, and look at pictures and PDFs. For all else, such as Excel files, it needs the sandbox, which a
+  file brings by itself. Only agents that start with an email or a pull request need an admin to
+  switch on "Run code" for that, as strangers send those files.
+- **One message can bring 20 files with 10 MB together.** What is larger, deleted, or kept elsewhere,
+  such as in Google Drive, does not reach the agent, and it is told why.
+- **What is in a file counts as written by others**, like text from GitHub. After that, loop asks before
+  it changes notes and schedules, and links in answers are limited. See [Guardrails](#guardrails).
+- When loop [asks another agent](#your-own-agents), that agent does not get the files. Write to it
+  yourself, with its name first. Only Slack and email take files, not the API.
 
 ### Files to download
 

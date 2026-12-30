@@ -20,11 +20,13 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 from psycopg.rows import dict_row
 
+from loop_server import received
 from loop_server.custom import CustomAgents
 from loop_server.db import RunQueue, clean, insert_run, note_outside_text
 from loop_server.formats import for_email
 from loop_server.guard import Access, current_run_id
 from loop_server.memory import learn_from
+from loop_server.received import plain_name
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +55,16 @@ MAX_EARLIER = 40_000
 
 
 @dataclass(frozen=True)
+class Attachment:
+    name: str
+    size: int
+    # What the email service calls it.
+    id: str = ""
+    # If it came along with the email.
+    data: bytes | None = None
+
+
+@dataclass(frozen=True)
 class Email:
     message_id: str
     conversation: str
@@ -65,6 +77,8 @@ class Email:
     # The conversation before this email, oldest first.
     earlier: str = ""
     headers: Sequence[tuple[str, str]] = ()
+    # Of this email alone, and not of those before it.
+    attachments: Sequence[Attachment] = ()
 
 
 class OwnerIsAnswering(Exception):
@@ -81,6 +95,10 @@ class Mailbox(Protocol):
 
         With no bookmark, return no emails: the agent starts with what arrives from now on.
         """
+        ...
+
+    async def attachment(self, message_id: str, attachment: Attachment) -> bytes:
+        """What is in it. Raises NotFetched if it cannot be had."""
         ...
 
     async def save_draft(self, conversation: str, message_id: str, body: str) -> None:
@@ -122,6 +140,8 @@ def prompt(email: Email) -> str:
         "body": email.body[:MAX_BODY],
         "earlier_in_conversation": email.earlier[-MAX_EARLIER:],
     }
+    if email.attachments:
+        content["attachments"] = [plain_name(one.name) for one in email.attachments]
     if len(email.body) > MAX_BODY or len(email.earlier) > MAX_EARLIER:
         content["note"] = "Parts of this were too long and were cut."
     return f"New email:\n{json.dumps(content, ensure_ascii=False, indent=1)}"
@@ -225,7 +245,17 @@ class EmailWatcher:
             conn, uuid4(), prompt(email), f"email:{row['id']}", self.person, agent=agent
         )
         await note_outside_text(conn, run.id)
+        await received.save(conn, run.id, await received.fetch_all(self._wanted(email)))
         await conn.execute("update emails set run_id = %s where id = %s", (run.id, row["id"]))
+
+    def _wanted(self, email: Email) -> list[received.Wanted]:
+        def one(attachment: Attachment) -> received.Wanted:
+            async def fetch(most: int) -> bytes:
+                return await self.mailbox.attachment(email.message_id, attachment)
+
+            return received.Wanted(attachment.name, attachment.size, fetch)
+
+        return [one(attachment) for attachment in email.attachments]
 
     async def file_draft(self) -> bool:
         """Put one finished draft in the mailbox. Says whether there was one."""

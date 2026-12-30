@@ -58,6 +58,9 @@ class FakeSlack:
         # What Slack refuses, by channel or method.
         self.errors = {}
         self.uploads = []
+        # What people attached, by name, and who asked for it.
+        self.files = {}
+        self.file_tokens = set()
         self.event_count = 0
         # What conversations.replies answers: messages, or the name of an error.
         self.thread = []
@@ -67,6 +70,12 @@ class FakeSlack:
         method = request.path.strip("/")
         if method == "socket":
             return await self.socket(request)
+        if method.startswith("files/"):
+            self.file_tokens.add(request.headers["Authorization"])
+            data = self.files[method.removeprefix("files/")]
+            if data is None:
+                return web.Response(status=302, headers={"Location": f"{self.url}/login"})
+            return web.Response(body=data)
         if method == "upload":
             self.uploads.append(await request.read())
             return web.Response(text="OK")
@@ -77,6 +86,10 @@ class FakeSlack:
         self.calls[method].append(data)
         if error := self.errors.get(data.get("channel")) or self.errors.get(method):
             return web.json_response({"ok": False, "error": error})
+        if method == "files.info":
+            name = data["file"].removeprefix("F")
+            file = {"id": data["file"], "name": name, "url_private": f"{self.url}/files/{name}"}
+            return web.json_response({"ok": True, "file": file})
         if method == "files.getUploadURLExternal":
             place = {"upload_url": f"{self.url}/upload", "file_id": f"F{len(self.calls[method])}"}
             return web.json_response({"ok": True, **place})

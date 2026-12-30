@@ -21,7 +21,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_async_handlers import AsyncRateLimitErrorRetryHandler
 from slack_sdk.web.async_client import AsyncWebClient
 
-from loop_server import email, leavers, pulls
+from loop_server import email, leavers, pulls, received
 from loop_server.asking import TOLD, can_be_asked
 from loop_server.config import SlackSettings
 from loop_server.connections import (
@@ -63,6 +63,7 @@ from loop_server.signin import (
     SignIns,
     make_sign_ins,
 )
+from loop_server.slack_files import wanted
 from loop_server.slack_threads import SlackThreads, Unread, text_of
 from loop_server.suggestions import DAYS, SUGGESTED, Suggestion, decide, of_night
 from loop_server.tuning import LIMITS, Tuning, amount, dollars
@@ -609,6 +610,10 @@ def make_app(
                     thread_id, event, my_id, Authors(members, my_id).describe
                 )
             request = f"{sender_line(user, person)}\n{text}"
+            # Its own first, as there is not room for everything.
+            files = await received.fetch_all(
+                wanted(client, [*(event.get("files") or ()), *unread.files])
+            )
             # Slack can deliver an event twice. The key makes the second one do nothing.
             run = await queue.enqueue(
                 f"{request}\n\n{unread.text}" if unread.text else request,
@@ -617,6 +622,7 @@ def make_app(
                 person,
                 agent,
                 others_wrote=unread.by_others,
+                also=lambda conn, run_id: received.save(conn, run_id, files),
             )
             if in_thread and unread.is_read:
                 await threads.mark_read(thread_id, ts)

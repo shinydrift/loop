@@ -81,6 +81,7 @@ async def _empty(conn: AsyncConnection, thread, part: int) -> None:
         # What the model cost stays, for the reports.
         f"delete from run_events where kind <> 'model_call' and run_id in {runs}",
         f"delete from given_files where run_id in {runs}",
+        f"delete from sent_files where run_id in {runs}",
         "update emails set sender = '', subject = '', draft = null, "
         f"skip_reason = coalesce(skip_reason, 'deleted') where run_id in {runs}",
         "update pull_requests set title = '', author = '', posted_at = coalesce(posted_at, now()) "

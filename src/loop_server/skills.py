@@ -42,6 +42,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 from loop_server.guard import Access
+from loop_server.pictures import unfit
+from loop_server.received import as_data
 from loop_server.sandbox import SKILLS, safe_path
 
 log = logging.getLogger(__name__)
@@ -595,13 +597,17 @@ class Files(StateBackend):
     """The files of a conversation, in the agent's saved state."""
 
     def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
-        result = super().read(file_path, offset, limit)
         # Pictures and PDFs have a type of their own, which models can look at.
-        if (
-            result.file_data
-            and result.file_data.get("encoding") == "base64"
-            and _get_backend_read_file_type(file_path) == "text"
-        ):
+        if _get_backend_read_file_type(file_path) != "text":
+            [file] = self.download_files([file_path])
+            if file.content is not None:
+                if problem := unfit(file_path, file.content):
+                    return ReadResult(error=f"'{file_path}' {problem}")
+                # A PDF can be all text, and is kept as such.
+                content = base64.b64encode(file.content).decode()
+                return ReadResult(file_data=create_file_data(content, encoding="base64"))
+        result = super().read(file_path, offset, limit)
+        if result.file_data and result.file_data.get("encoding") == "base64":
             return ReadResult(error=f"'{file_path}' is not text. Look into it with code.")
         return result
 
@@ -614,14 +620,7 @@ class _Some(Files):
         self.files = files
 
     def _read_files(self) -> dict[str, FileData]:
-        return {f"/{path}": _as_data(data) for path, data in self.files.items()}
-
-
-def _as_data(data: bytes) -> FileData:
-    try:
-        return create_file_data(data.decode())
-    except UnicodeDecodeError:
-        return create_file_data(base64.b64encode(data).decode(), encoding="base64")
+        return {f"/{path}": as_data(data) for path, data in self.files.items()}
 
 
 ONLY_READ = "The files of skills cannot be changed. Write to another folder."

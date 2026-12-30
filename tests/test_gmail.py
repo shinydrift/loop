@@ -41,6 +41,8 @@ class FakeGmail:
     def __init__(self):
         self.messages, self.calls = [], []
         self.forgotten = 0
+        # What is in large attachments, by id.
+        self.attached = {}
         self.token = "token-1"
         self.refresh_works = True
         # Refuse calls after this many, until someone waits.
@@ -113,6 +115,12 @@ class FakeGmail:
             assert re.fullmatch(r"in:inbox after:\d+", request.query["q"])
             found = [{"id": m["id"]} for m in self.messages if "INBOX" in m["labelIds"]]
             return web.json_response({"messages": found})
+        if "/attachments/" in path:
+            data = self.attached[path.split("/")[4]]
+            if data is None:
+                return web.json_response({}, status=404)
+            encoded = base64.urlsafe_b64encode(data).decode().rstrip("=")
+            return web.json_response({"data": encoded, "size": len(data)})
         if path.startswith("/messages/") and request.method == "GET":
             found = [m for m in self.messages if m["id"] == path.split("/")[2]]
             return web.json_response(found[0] if found else {}, status=200 if found else 404)

@@ -222,11 +222,16 @@ class CustomBuilder:
         return await self.agents.of_run(key)
 
     async def build(
-        self, key: str, person: str | None, model: BaseChatModel | None = None
+        self,
+        key: str,
+        person: str | None,
+        model: BaseChatModel | None = None,
+        with_files: bool = False,
     ) -> Built:
         """The agent, with the access it has when it works for this person.
 
         model: one that an admin chose for it.
+        with_files: whether files came with a message, so that it needs something to open them with.
         """
         agent = await self._agent(key, person)
         # Only from the list for custom agents, whatever the database says.
@@ -267,15 +272,16 @@ class CustomBuilder:
             if agent.reads_strangers:
                 instructions += skills.STRANGERS
             tools.append(skills.open_tool(having))
-            # A skill with files needs the sandbox, which reaches only packages. But where strangers
-            # start the agent, only an admin gives it tools.
-            brings = self.sandbox_folder and now.bring_code(agent.skills)
-            if "run_python" in names or (brings and not agent.reads_strangers):
-                code = sandbox.sandbox_tools(
-                    self.sandbox_folder, self.queue.pool, skills.attach(having)
-                )
-                tools = [tool for tool in tools if tool.name not in sandbox.ACCESS] + code
             knows += now.as_text(agent.skills)
+        # A file needs the sandbox, whether it is a skill's or came with a message. The sandbox
+        # reaches only packages. But where strangers start the agent, only an admin gives it tools.
+        brings = with_files or (now and now.bring_code(agent.skills))
+        brings = brings and self.sandbox_folder and not agent.reads_strangers
+        if "run_python" in names or brings:
+            code = sandbox.sandbox_tools(
+                self.sandbox_folder, self.queue.pool, skills.attach(having) if having else None
+            )
+            tools = [tool for tool in tools if tool.name not in sandbox.ACCESS] + code
         allowed = {tool.name: custom.access(tool.name, is_own, trusted) for tool in tools}
         connected = await self.connected.tools_for(chosen) if self.connected else []
         if connected:
@@ -283,8 +289,8 @@ class CustomBuilder:
         for tool, usual in connected:
             tools.append(tool)
             allowed[tool.name] = usual if is_own or tool.name in trusted else Access.ASK
-        if tools or not agent.reads_strangers:
-            # Long answers of tools, and what comes with a skill, are kept as files.
+        if tools or with_files or not agent.reads_strangers:
+            # Long answers of tools, and what comes with a skill or a message, are kept as files.
             allowed |= FILE_ACCESS
         if agent.watches_inbox:
             tools += email.email_tools(self.queue)
