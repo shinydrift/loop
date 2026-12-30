@@ -16,11 +16,36 @@ function Nothing({ children }: { children: React.ReactNode }) {
 }
 
 /** Who said it and when, below what they said. */
-function By({ children }: { children: React.ReactNode }) {
+function By({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+    <div
+      className={cn(
+        "flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground",
+        className
+      )}
+    >
       {children}
     </div>
+  )
+}
+
+/** For the right end of the row below an answer. */
+export function AnsweredBy({
+  agent,
+  at,
+  children,
+}: {
+  agent: string
+  at?: string
+  /** Such as that it is not done yet. */
+  children?: React.ReactNode
+}) {
+  return (
+    <By className="ml-auto justify-end">
+      {children}
+      <AgentName name={agent} className="font-medium" />
+      {at && <span>{at}</span>}
+    </By>
   )
 }
 
@@ -31,25 +56,19 @@ function By({ children }: { children: React.ReactNode }) {
 export function Turn({
   who,
   at,
-  agent,
-  answeredAt,
   asked,
   missing,
   answer,
-  state,
   children,
   className,
   ...props
 }: Omit<React.ComponentProps<"article">, "children"> & {
   who: string
   at?: string
-  agent: string
-  answeredAt?: string
   asked: Words
   missing?: string
   answer: Words
-  /** Goes behind the name of the agent, such as that it is not done yet. */
-  state?: React.ReactNode
+  /** The row below the answer. */
   children?: React.ReactNode
 }) {
   return (
@@ -59,7 +78,8 @@ export function Turn({
           <div className="max-w-full min-w-0 rounded-2xl bg-muted px-4 py-2.5 [&_code]:bg-background [&_pre]:bg-background">
             {asked.text ? <Shown {...asked} /> : <Nothing>{missing}</Nothing>}
           </div>
-          <By>
+          {/* In line with the text in the bubble. */}
+          <By className="px-4">
             <span className="font-medium break-all">{who}</span>
             {at && <span>{at}</span>}
           </By>
@@ -67,11 +87,6 @@ export function Turn({
       )}
       <div className="grid min-w-0 gap-2">
         {answer.text ? <Shown {...answer} /> : <Nothing>No answer</Nothing>}
-        <By>
-          <AgentName name={agent} className="font-medium" />
-          {answeredAt && <span>{answeredAt}</span>}
-          {state}
-        </By>
         {children}
       </div>
     </article>

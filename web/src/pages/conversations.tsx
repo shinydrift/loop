@@ -33,6 +33,7 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
         title="Conversations"
         below={
           <>
+            {data.agents.length > 1 && <Agents data={data} linkTo={linkTo} />}
             <Tabs
               className="max-w-full overflow-x-auto"
               value={data.show}
@@ -46,7 +47,6 @@ export function ConversationsPage({ data, isAdmin }: { data: Conversations; isAd
                 ))}
               </TabsList>
             </Tabs>
-            {data.agents.length > 1 && <Agents data={data} linkTo={linkTo} />}
           </>
         }
       >

@@ -42,31 +42,39 @@ export function WhatHappened({
   steps,
   note,
   actions,
+  end,
   onOpen,
 }: {
-  /** How long it took and what it cost, which also shows while it is closed. */
+  /** How long it took and what it cost. It also shows while this is closed, but not on a phone. */
   about?: string
   /** Undefined until they are there. */
   steps?: Step[]
   /** What else there is to say, or why there are no steps. */
   note?: string
-  /** Stand in the same line. */
+  /** Stand in the same row. */
   actions?: React.ReactNode
+  /** The right end of that row. */
+  end?: React.ReactNode
   onOpen?: () => void
 }) {
   return (
     <Collapsible className="min-w-0" onOpenChange={(isOpen) => isOpen && onOpen?.()}>
-      <div className="flex min-h-8 flex-wrap items-center gap-x-4 text-xs">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:py-2">
           <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
           <span className="font-medium underline-offset-4 group-hover:underline">
             What happened
           </span>
-          {about && <span className="ml-1 text-muted-foreground tabular-nums">{about}</span>}
+          {about && (
+            <span className="ml-1 text-muted-foreground tabular-nums max-sm:hidden">{about}</span>
+          )}
         </CollapsibleTrigger>
         {actions}
+        {end}
       </div>
       <CollapsibleContent className="grid min-w-0 gap-3 pt-2">
+        {/* On a phone, the row above has no room for it. */}
+        {about && <p className="text-xs text-muted-foreground tabular-nums sm:hidden">{about}</p>}
         {note && <p className="text-xs text-muted-foreground">{note}</p>}
         {steps === undefined && !note && (
           <p role="status" className="text-xs text-muted-foreground">
