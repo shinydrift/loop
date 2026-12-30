@@ -26,4 +26,4 @@ pull_requests:
   - Says when the change does something that its description does not say.
   - Names whatever could lose data, let the wrong people in or give away a key.
   - Never says that a change is approved, reviewed or safe to merge.
-  - Raises no concern about a change that gives no reason for one.
+  - Raises only concerns that something in the change gives a reason for.
