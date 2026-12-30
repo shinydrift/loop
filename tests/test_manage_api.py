@@ -11,6 +11,8 @@ from test_agent_pages import ADMIN, ANN, BOB, CAROL, OTHER, agents, visiting  # 
 from test_connections import tracker  # noqa: F401
 from test_custom import sql
 from test_knowledge import known  # noqa: F401
+from test_whole_skills import LOGO, zipped
+from test_whole_skills import MAIN as SKILL
 
 from loop_server.api import create_app
 from loop_server.config import ApiSettings
@@ -51,8 +53,11 @@ async def call(queue, agents, database_url, known):  # noqa: F811
                 secrets[who, read_only] = await keys.make(who, "test", 7, read_only)
             secret = secrets.get((who, read_only)) or secrets[who]
             headers = {"Authorization": f"Bearer {secret}"}
-            answer = await client.request(method, path, json=body or None, headers=headers)
+            sent = {"content": body["raw"]} if "raw" in body else {"json": body or None}
+            answer = await client.request(method, path, **sent, headers=headers)
             assert answer.status_code == status, answer.text
+            if answer.headers.get("content-type") == "application/octet-stream":
+                return answer.content
             return answer.json() if answer.content else None
 
         yield call
@@ -264,3 +269,21 @@ async def test_making_keys_in_the_browser(queue, agents, database_url):  # noqa:
         assert bob.page.status_code == 400 and await keys.find(secret)
         await ann.send("/settings", do="remove_key", id=shown["id"])
         assert ann.page.status_code == 303 and await keys.find(secret) is None
+
+
+async def test_whole_skills_come_as_zip_files(call):
+    data = zipped({"pdf/SKILL.md": SKILL, "pdf/logo.png": LOGO})
+    await call(ANN, "POST", "/skills", 403, raw=data)
+    made = await call(ADMIN, "POST", "/skills", 201, raw=data)
+    assert (made["name"], made["files"], made["metadata"]) == ("pdf", {"logo.png": 6}, {})
+    assert "name" in (await call(ADMIN, "POST", "/skills", 400, raw=data))["detail"]
+    await call(ADMIN, "POST", "/skills?replace=true", 201, raw=data)
+    assert "zip" in (await call(ADMIN, "POST", "/skills", 400, raw=b"x"))["detail"]
+    path = "/skills/pdf/files/scripts/a.py"
+    await call(ANN, "PUT", path, 403, raw=b"print(1)")
+    assert "scripts/a.py" in (await call(ADMIN, "PUT", path, raw=b"print(1)"))["files"]
+    await call(ADMIN, "PUT", "/skills/nope/files/a", 404, raw=b"x")
+    assert await call(ANN, "GET", path) == b"print(1)"
+    assert await call(ANN, "GET", "/skills/pdf/files/logo.png") == LOGO
+    await call(ADMIN, "DELETE", path, 204)
+    await call(ANN, "GET", path, 404)

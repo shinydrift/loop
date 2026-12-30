@@ -25,7 +25,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
 | Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in [Loom](https://github.com/shinydrift/loom-ontology), which it can also [change after a yes](#changing-business-data) |
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
-| Calculate | [Python in a sandbox](#running-code), without network or secrets |
+| Calculate and work with files | [Python, Bash and JavaScript in a sandbox](#running-code), without network or secrets |
 | Remember | [Notes](#memory) about each person, what [an agent knows](#what-an-agent-knows), and [earlier conversations](#long-conversations) |
 | Get better | [Suggestions](#dreaming) in the morning, [goals](#goals), and [tests](#check-a-change) of an agent, now and as it was before a change |
 | Choose models | [Claude, GPT and Gemini](#choose-a-model), or [your own Claude plan](#your-own-claude-plan) if only you use loop |
@@ -172,6 +172,8 @@ change is made at once, without another look at it. An unknown field is refused.
 | `DELETE /agents/{name}` | Remove it |
 | `GET /channels` | The Slack channels that your agents' answers can go to |
 | `GET /skills`, `GET`, `PUT` and `DELETE /skills/{name}` | Skills, with `description` and `text` |
+| `POST /skills` | Add a [whole skill](#skills) from a zip file, which is the body. `?replace=true` puts it in the place of the one with its name |
+| `GET`, `PUT` and `DELETE /skills/{name}/files/{path}` | One of its files, as it is |
 | `GET /people`, `PUT /people/{email}` | Who has which `role` |
 | `GET /settings`, `PATCH /settings/loop`, `PUT /settings/model`, `PATCH` and `DELETE /settings/limits` | What loop does for everyone, its model and the spending limits |
 | `GET` and `POST /connections`, `GET` and `DELETE /connections/{name}` | Other systems, with `name`, `url` and `links_to` |
@@ -666,15 +668,28 @@ requests, messages and scheduled runs, and can filter, count and group it. See
 
 ## Skills
 
-A skill is a text that tells agents how to do one kind of work, such as how your team writes a status
-update. You write it once, and any number of agents can share it.
+A skill tells agents how to do one kind of work, such as how your team writes a status update. It is a
+guide, and can have scripts, templates and other files with it. You make it once, and any number of
+agents can share it. loop takes skills as [agentskills.io](https://agentskills.io/specification)
+specifies them, so those made for other products can be used here too.
 
 **Admins write skills by asking loop**: "Write a skill for how we answer refunds: ...". loop shows the
 exact text and which agents have it, and saves it after Approve. The same goes for changing and removing
 one. Such a skill is kept in the database. If the server's folder has one of the same name, the
 written one goes first, and removing it brings back the one in the folder.
 
-Skills can also come from the server's disk, which is the way for those with other files:
+**Upload a skill that has files**: in the web application, press Upload under Skills, and pick a zip
+file, a folder or a `SKILL.md`. On a skill's page, admins add and remove single files, or replace all of
+it. Through the API, send the zip file:
+
+```bash
+curl http://localhost:8000/skills -H "Authorization: Bearer $KEY" --data-binary @my-skill.zip
+```
+
+loop can also write text files for a skill, such as a script, when you ask it. You see all of them
+before you press Approve.
+
+Skills can also come from the server's disk:
 
 1. Make a folder in [`skills`](skills) with the skill's name, and a file called `SKILL.md` in it. There
    is an example to start from, [`status-update`](skills/status-update/SKILL.md):
@@ -699,14 +714,21 @@ Skills can also come from the server's disk, which is the way for those with oth
 - **A change to a skill counts for all its agents from the next message on**, without a restart and
   without asking anyone again. So make only people you trust an admin, let only them change the folder, and read a skill that
   you got from elsewhere before you put it there.
-- **A skill gives no tools and no access**, whatever its header says. An agent that needs Python for it
-  has to have run_python as well.
-- **Other text files in the folder come along**, such as templates and Python scripts. Scripts run in
-  the [sandbox](#running-code), with its limits: no internet, nothing to install, no shell. Skills made
-  for other products may need those, and then do not work here.
-- An agent can have up to 10 skills, a `SKILL.md` up to 40,000 characters, and one written in Slack
-  up to 20,000. Everyone who can talk to
-  loop can read all skills.
+- **A skill with files brings the [sandbox](#running-code)**, so its agents can run its scripts and use
+  its files there, with Python, Bash and JavaScript. The same goes for one that names Bash or Python
+  under `allowed-tools`. Only agents that start with an email or a pull request need an admin to switch
+  on "Run code" for that, as strangers write those.
+- **It gives no other tools and no access**, whatever its header says. `allowed-tools` is shown, but
+  what needs a yes in loop still does.
+- **Agents read its files under `/skills/<name>`**, also pictures and PDFs, and scripts find them at
+  the same place. They cannot change them there. What a script makes is saved with the conversation.
+- **Scripts have no internet and can install nothing.** The packages that are there are in
+  [`requirements.in`](sandbox/requirements.in). To add one, name it there and build the sandbox again.
+  A skill that needs LibreOffice or a website does not fully work. The skill's page shows what its author
+  says it needs.
+- An agent can have up to 10 skills. A `SKILL.md` can have 40,000 characters, and one written in Slack
+  20,000 together with its files. The files can have 10 MB together, and there can be 300. Links,
+  hidden files and `__pycache__` are left out. Everyone who can talk to loop can read all skills.
 - **A skill that someone else wrote in Slack counts like their instructions.** An agent that has it
   does not see your notes, and asks again before it uses your access. On a schedule nobody is there to
   answer, so after such a change, talk to the agent once and approve.
@@ -1035,26 +1057,29 @@ Astra, all below the limit of $1 per run.
 
 ## Running code
 
-loop can write Python and run it, for sums, dates, statistics and work on data. Agents that people
-make can get this too. The code runs in the `sandbox` part, which starts with the others:
+loop can write Python and Bash and run it, for sums, dates, statistics and work on data and files.
+Agents that people make can get this too, and those with a [skill](#skills) that has files get it with
+that. The code runs in the `sandbox` part, which starts with the others:
 
 - **Every piece of code gets a sandbox of its own**, thrown away right after. Nothing is left for
   the next one, so nothing passes from one conversation or person to another.
 - **A second kernel stands in between.** The sandbox is [gVisor](https://gvisor.dev), which answers
   the code's requests itself instead of passing them to the real kernel. So a flaw in the real
   kernel is much harder to reach than from a plain container.
-- **No network and no secrets.** The code gets only the files that the agent names, from its own
-  conversation. The container around it has no network either, no settings, no rights, a read-only
+- **No network and no secrets.** The code gets only the files of its own conversation and those of the
+  agent's skills. The container around it has no network either, no settings, no rights, a read-only
   disk, and none of loop's code. The worker talks to it through a socket in a folder they share, and
   nothing in loop can control Docker.
-- **Limits**: 30 seconds, one processor, 1 GB of memory (768 MB for a single process) and 64
+- **Limits**: 30 seconds, one processor, 1 GB of memory (768 MB for a single process, except Node) and 64
   processes. Two pieces of code run at once, each in a container with these limits of its own, so
   code that takes too much can only end itself. Others wait. For more at once, raise `replicas` in
   [`compose.yaml`](compose.yaml).
-- **What comes back is not trusted.** The worker checks its size and form, keeps text files only, and
-  saves them among the agent's files in that conversation.
-- **It needs no approval**, because it cannot change anything outside its conversation. There is
-  Python with numpy and pandas, and nothing can be installed. It has no access to repositories yet.
+- **Files stay with the conversation.** Each call finds those that the one before left, up to 10 MB
+  together, of any type. The code can add, change and remove them. People cannot download them yet.
+- **What comes back is not trusted.** The worker checks its size and form before it saves files.
+- **It needs no approval**, because it cannot change anything outside its conversation. There are
+  Python with packages for data, charts, PDFs and Office files, Bash, Node, `jq` and `zip`, and nothing
+  can be installed. It has no access to repositories yet.
 
 To turn it off at once, run `docker compose stop sandbox`. The agent then says that it cannot run
 code, and the rest goes on. To check it, attack it. This tries to reach the network, find secrets,

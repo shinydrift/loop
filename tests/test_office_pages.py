@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
-from pages import payload, words
+from pages import key, payload, words
 from test_agent_pages import (  # noqa: F401
     ADMIN,
     ANN,
@@ -18,6 +18,8 @@ from test_agent_pages import (  # noqa: F401
 )
 from test_connections import tracker  # noqa: F401
 from test_custom import for_email, sql
+from test_sandbox import b64
+from test_whole_skills import LOGO, MAIN, zipped
 
 from loop_server.admin import Admin
 from loop_server.connections import Connections
@@ -311,3 +313,39 @@ async def test_a_suggestion_for_the_agent_of_someones_email(queue, agents, offic
     await bob.get("/waiting")
     assert bob.data["offer"] is None
     assert "Be long." in (await agents.of_inbox(BOB)).instructions
+
+
+async def test_an_admin_uploads_a_skill_and_changes_its_files(queue, office, tmp_path):
+    shared, admin, ann = Skills(tmp_path, queue.pool), await office(ADMIN), await office(ANN)
+
+    async def upload(who, do, files, **more):
+        await who.get("/skills/pdf")
+        fields = {"key": key(who.page), "do": do, "name": "pdf", "seen": who.data.get("seen", "")}
+        fields["files"] = {path: b64(data) for path, data in files.items()}
+        who.page = await who.client.post("/skills/files", json=fields | more)
+        return "" if who.page.status_code == 303 else words(who.page)
+
+    whole = {"a.zip": zipped({"SKILL.md": MAIN, "logo.png": LOGO})}
+    assert "Only an admin" in await upload(ann, "new", whole)
+    assert "earlier visit" in await upload(admin, "new", whole, key="wrong")
+    assert "no SKILL.md" in await upload(admin, "new", {"a.txt": b"x"})
+    assert (await shared.current()).names() == []
+    assert await upload(admin, "new", whole) == ""
+    assert admin.page.headers["location"] == "/skills/pdf"
+    assert "There is a skill with that name" in await upload(admin, "new", whole)
+    # A folder that somebody picked.
+    assert await upload(admin, "replace", {"pdf/SKILL.md": MAIN.encode(), "pdf/a": b"1"}) == ""
+    other = MAIN.replace("name: pdf", "name: other").encode()
+    assert "called other" in await upload(admin, "replace", {"SKILL.md": other})
+    assert "changed since" in await upload(admin, "replace", whole, seen="old")
+    assert await upload(admin, "files", {"<b>.html": b"<script>"}, remove=["a"]) == ""
+
+    await ann.get("/skills/pdf")
+    assert ann.data["files"] == [{"path": "<b>.html", "size": "8 B"}] and ann.data["brings_code"]
+    page = await ann.client.get("/skills/pdf/files/%3Cb%3E.html")
+    assert (page.content, page.headers["content-type"]) == (b"<script>", "application/octet-stream")
+    assert page.headers["content-disposition"].startswith("attachment")
+    assert MAIN[-3:] in (await ann.client.get("/skills/pdf/files/SKILL.md")).text
+    assert (await ann.client.get("/skills/pdf/files/nope")).status_code == 404
+    ann.client.cookies.clear()
+    assert b"<script>" != (await ann.client.get("/skills/pdf/files/%3Cb%3E.html")).content

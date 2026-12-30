@@ -84,9 +84,8 @@ def build_agents(
     github = services.github_tools(queue.pool, sign_ins) if ready else []
     if stand_in:
         github = stand_in(github)
-    code = sandbox.sandbox_tools(sandbox_folder) if sandbox_folder else []
     instructions = INSTRUCTIONS
-    if code:
+    if sandbox_folder:
         instructions += sandbox.INSTRUCTIONS
     if github:
         instructions += GITHUB_INSTRUCTIONS
@@ -101,7 +100,7 @@ def build_agents(
         instructions += knowledge.ABOUT
     if written:
         instructions += documents.ABOUT
-    opening, admins = [], None
+    opening, admins, having = [], None, None
     if shared:
         instructions += skills.ABOUT
         # Admins can change both while this runs. Without a database for skills, as when scoring,
@@ -113,6 +112,8 @@ def build_agents(
             instructions += skills.INSTRUCTIONS
             having = admins.having if admins else skills.has(shared, assistant_skills)
             opening = [skills.open_tool(having)]
+    attach = skills.attach(having) if having else None
+    code = sandbox.sandbox_tools(sandbox_folder, attach) if sandbox_folder else []
     connecting = None
     if connected:
         instructions += connection_admin.ABOUT
@@ -129,6 +130,7 @@ def build_agents(
             instructions,
             refusal=rules.refusal,
             preview=rules.preview,
+            having=having,
         ),
     }
     for name, access, instructions in (
@@ -143,8 +145,8 @@ def build_agents(
         (memory.DREAMER, suggestions.ACCESS, DREAM_INSTRUCTIONS),
         (memory.TEAM_DREAMER, suggestions.TEAM_ACCESS, TEAM_INSTRUCTIONS),
     ):
-        having = [tool for tool in tools if tool.name in access]
-        agents[name] = build_agent(model, saver, queue, having, access, instructions)
+        some = [tool for tool in tools if tool.name in access]
+        agents[name] = build_agent(model, saver, queue, some, access, instructions)
     agents[memory.GOAL_CHECKER] = build_agent(
         model, saver, queue, goals.goal_tools(Goals(queue.pool)), goals.ACCESS, goals.INSTRUCTIONS
     )
@@ -194,6 +196,7 @@ class CustomBuilder:
     ) -> None:
         self.model = model
         self.queue = queue
+        self.sandbox_folder = sandbox_folder
         self.agents = CustomAgents(queue.pool)
         self.tools = {tool.name: [tool] for tool in make_tools(queue.pool)}
         self.tools["run_python"] = sandbox.sandbox_tools(sandbox_folder)
@@ -246,6 +249,7 @@ class CustomBuilder:
                 log.warning("agent %s: could not load what it knows: %s", agent.name, error)
                 entries = None
         now = await self.shared.current() if self.shared and agent.skills else None
+        having = skills.has(now, agent.skills) if now else None
         # A skill that another admin wrote steers it as well. Those in the folder come from whoever
         # runs the server.
         written = [found for name in agent.skills if now and (found := now.by_admin(name))]
@@ -262,7 +266,13 @@ class CustomBuilder:
             instructions += skills.INSTRUCTIONS
             if agent.reads_strangers:
                 instructions += skills.STRANGERS
-            tools.append(skills.open_tool(skills.has(now, agent.skills)))
+            tools.append(skills.open_tool(having))
+            # A skill with files needs the sandbox, which reaches nothing. But where strangers
+            # start the agent, only an admin gives it tools.
+            brings = self.sandbox_folder and now.bring_code(agent.skills)
+            if "run_python" in names or (brings and not agent.reads_strangers):
+                code = sandbox.sandbox_tools(self.sandbox_folder, skills.attach(having))
+                tools = [tool for tool in tools if tool.name not in sandbox.ACCESS] + code
             knows += now.as_text(agent.skills)
         allowed = {tool.name: custom.access(tool.name, is_own, trusted) for tool in tools}
         connected = await self.connected.tools_for(chosen) if self.connected else []
@@ -288,5 +298,6 @@ class CustomBuilder:
             instructions,
             refusal=self.changes and self.changes.refusal,
             preview=self._preview,
+            having=having,
         )
         return Built(graph, is_own, knows, agent.without_notes)

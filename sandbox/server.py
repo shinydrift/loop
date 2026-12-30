@@ -32,10 +32,18 @@ STATE = Path("/tmp/runsc")
 # inside.py ends the code after 30 seconds. This is for when the code stops inside.py from that.
 RUN_SECONDS = 45
 READ_SECONDS = 10
-REQUEST_BYTES = 8_000_000
-RESPONSE_BYTES = 4_000_000
+REQUEST_BYTES = 40_000_000
+RESPONSE_BYTES = 16_000_000
 
 MB = 1024 * 1024
+LIMITS = {
+    # Python and all else stop here, with an error that the agent can read. Node reserves much more
+    # than it uses, so node.sh raises the limit for it. Above that, only the container's counts.
+    "RLIMIT_AS": (768 * MB, 8192 * MB),
+    "RLIMIT_NPROC": (64, 64),
+    "RLIMIT_NOFILE": (256, 256),
+    "RLIMIT_CORE": (0, 0),
+}
 CONFIG = {
     "ociVersion": "1.0.0",
     "process": {
@@ -49,18 +57,14 @@ CONFIG = {
             "PYTHONDONTWRITEBYTECODE=1",
             "PYTHONUNBUFFERED=1",
             "OPENBLAS_NUM_THREADS=1",
+            "MPLCONFIGDIR=/tmp/matplotlib",
+            "LANG=C.UTF-8",
         ],
         "cwd": "/work",
         "capabilities": {},
         "noNewPrivileges": True,
         "rlimits": [
-            {"type": kind, "hard": limit, "soft": limit}
-            for kind, limit in {
-                "RLIMIT_AS": 768 * MB,
-                "RLIMIT_NPROC": 64,
-                "RLIMIT_NOFILE": 256,
-                "RLIMIT_CORE": 0,
-            }.items()
+            {"type": kind, "soft": soft, "hard": hard} for kind, (soft, hard) in LIMITS.items()
         ],
     },
     "root": {"path": "/rootfs", "readonly": True},
@@ -74,7 +78,7 @@ CONFIG = {
                 "source": "tmpfs",
                 "options": ["nosuid", "nodev", "mode=1777", "size=64m"],
             }
-            for path in ("/tmp", "/work")
+            for path in ("/tmp", "/work", "/skills")
         ),
     ],
     "linux": {"namespaces": [{"type": t} for t in ("pid", "mount", "ipc", "network", "uts")]},

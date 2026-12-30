@@ -5,25 +5,37 @@ is new with the next message.
 """
 
 import hashlib
-import re
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
 from typing import Any
 from uuid import UUID
 
 from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server import offers
 from loop_server.connection_admin import CHANGES as CONNECTION_CHANGES
 from loop_server.connection_admin import ConnectionAdmin
-from loop_server.custom import MAX_SKILLS, By, CustomAgents, Refused
+from loop_server.custom import MAX_SKILLS, By, CustomAgents, Person, Refused
 from loop_server.db import RunQueue, clean
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.manage import Manage
 from loop_server.offers import Offers
-from loop_server.skills import MAX_NAME, NAME, BadSkill, Skill, Skills, one_line
+from loop_server.skills import (
+    MAX_TEXT,
+    BadSkill,
+    File,
+    Header,
+    Package,
+    Skill,
+    Skills,
+    check_files,
+    check_name,
+    hash_of,
+    one_line,
+)
 from loop_server.tuning import CHANGES as TUNING_CHANGES
 from loop_server.tuning import TuningAdmin
 from loop_server.wording import changed_lines, label, lines, value
@@ -110,8 +122,9 @@ class Admin:
         if tool_name == "change_loop":
             await self._new_itself(args)
         elif tool_name == "save_skill":
-            _new_skill(args)
-        else:
+            files = _new_skill(by, args)[2]
+            await self._sizes_with(_load(await self.shared.current(), args["name"]), files)
+        elif tool_name == "remove_skill":
             name = str(args.get("name", ""))
             if not (now := await self.shared.current()).by_admin(name):
                 raise Refused(
@@ -151,7 +164,7 @@ class Admin:
         skills = await self.shared.current()
         old = _load(skills, name)
         if tool_name == "save_skill":
-            text = _about_skill(name, old, *_new_skill(args))
+            text = _about_skill(name, old, *_new_skill(by, args))
         elif name in skills.in_folder():
             text = f"The skill {name} goes back to how it is in the server's folder."
         else:
@@ -188,30 +201,128 @@ class Admin:
                     (new.wishes, list(new.skills), person),
                 )
                 return
-            is_removed = tool_name == "remove_skill"
-            description, text = ("", "") if is_removed else _new_skill(args)
+        name = args["name"]
+        if tool_name == "remove_skill":
+            await self._insert(person, name, is_removed=True)
+            return
+        description, text, files = _new_skill(by, args)
+        header = old.header if old else Header()
+        # None leaves the files to those in the server's folder.
+        kept = None if old is None or old.folder else old.files
+        if files:
+            kept = await self._with(old, files)
+        await self._insert(person, name, description, text, header, kept)
+
+    async def upload(self, by: By, package: Package, version: str) -> None:
+        """All of a skill. version: as for save(), or "none" if there should be none so far."""
+        person = await self._may_upload(by)
+        now = await self.shared.current()
+        if version != _version(_load(now, package.name)):
+            raise Refused(
+                "There is a skill with that name. To replace it, upload the new one on its page."
+                if version == "none"
+                else "It was changed since you looked at it. Look at it again."
+            )
+        files = await self._put(package.files)
+        about = (package.description, package.text, package.header, files)
+        await self._insert(person, package.name, *about)
+
+    async def change_files(
+        self, by: By, name: str, changes: Mapping[str, bytes | None], version: str | None = None
+    ) -> None:
+        """Add, replace or, with None, take away other files of a skill."""
+        person = await self._may_upload(by)
+        old = _load(await self.shared.current(), name)
+        if old is None:
+            raise Refused(f"There is no skill {name} that can be used.")
+        if version not in (None, _version(old)):
+            raise Refused("It was changed since you looked at it. Look at it again.")
+        if missing := [path for path, data in changes.items() if data is None]:
+            if gone := sorted(set(missing) - set(old.files)):
+                raise Refused(f"It has no file {gone[0]}.")
+        files = await self._with(old, changes)
+        await self._insert(person, name, old.description, old.text, old.header, files)
+
+    async def _may_upload(self, by: By) -> str:
+        return await self._check(by, "upload_skill", {})
+
+    async def _sizes_with(
+        self, old: Skill | None, changes: Mapping[str, bytes | None]
+    ) -> dict[str, int]:
+        sizes = {path: one.size for path, one in (old.files if old else {}).items()}
+        sizes |= {path: len(data) for path, data in changes.items() if data is not None}
+        sizes = {path: size for path, size in sizes.items() if changes.get(path, b"") is not None}
+        try:
+            check_files(sizes)
+        except BadSkill as error:
+            raise Refused(str(error)) from None
+        return sizes
+
+    async def _with(
+        self, old: Skill | None, changes: Mapping[str, bytes | None]
+    ) -> dict[str, File]:
+        """The files of a skill after these changes, all of them kept in the database."""
+        sizes = await self._sizes_with(old, changes)
+        new = {path: data for path, data in changes.items() if data is not None}
+        if old and old.folder:
+            new = {**await self.shared.contents(old), **new}
+            return await self._put({path: new[path] for path in sizes if path in new})
+        kept = {path: one for path, one in (old.files if old else {}).items() if path in sizes}
+        return {**kept, **await self._put(new)}
+
+    async def _put(self, files: Mapping[str, bytes]) -> dict[str, File]:
+        found = {path: File(len(data), hash_of(data)) for path, data in files.items()}
+        async with self.pool.connection() as conn, conn.cursor() as cur:
+            await cur.executemany(
+                "insert into skill_files (hash, data) values (%s, %s) on conflict do nothing",
+                [(found[path].hash, data) for path, data in files.items()],
+            )
+        return found
+
+    async def _insert(
+        self,
+        person: str,
+        name: str,
+        description: str = "",
+        text: str = "",
+        header: Header | None = None,
+        files: Mapping[str, File] | None = None,
+        is_removed: bool = False,
+    ) -> None:
+        kept = None if files is None else {path: asdict(one) for path, one in files.items()}
+        async with self.pool.connection() as conn:
             await conn.execute(
-                "insert into skill_versions (name, description, text, is_removed, saved_by) "
-                "values (%s, %s, %s, %s, %s)",
-                (args["name"], description, text, is_removed, person),
+                "insert into skill_versions (name, description, text, header, files, is_removed, "
+                "saved_by) values (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    *(name, description, text, Jsonb(asdict(header or Header()))),
+                    *(None if kept is None else Jsonb(kept), is_removed, person),
+                ),
             )
 
 
-def _new_skill(args: dict[str, Any]) -> tuple[str, str]:
-    """The description and the text, as they will be saved."""
-    if not re.fullmatch(NAME, str(args.get("name", ""))) or len(args["name"]) > MAX_NAME:
-        raise Refused(
-            f"The name has to be lower-case letters, digits and single dashes, up to {MAX_NAME} "
-            "characters."
-        )
+def _new_skill(by: By, args: dict[str, Any]) -> tuple[str, str, dict[str, bytes | None]]:
+    """The description, the text and changes to other files, as they will be saved."""
     try:
+        check_name(str(args.get("name", "")))
         description = one_line(clean(str(args.get("description", ""))))
     except BadSkill as error:
         raise Refused(str(error)) from None
     text = clean(str(args.get("text", ""))).strip()
-    if not 1 <= len(text) <= MAX_WRITTEN:
-        raise Refused(f"The text has to have 1 to {MAX_WRITTEN} characters.")
-    return description, text
+    files = {
+        path: None if content is None else clean(str(content)).encode()
+        for path, content in (args.get("files") or {}).items()
+    }
+    # In Slack, all of it has to fit into the question.
+    most = MAX_TEXT if isinstance(by, Person) else MAX_WRITTEN
+    if not 1 <= len(text) <= most:
+        raise Refused(f"The text has to have 1 to {most} characters.")
+    if len(text) + sum(len(one or b"") for one in files.values()) > most:
+        raise Refused(
+            f"The text and files can have {most} characters together. An admin can upload larger "
+            "ones in the web application."
+        )
+    return description, text, files
 
 
 def _load(skills: Skills, name: str) -> Skill | None:
@@ -225,25 +336,44 @@ def _version(of: Skill | Itself | None) -> str:
     """Changes with whatever the person was shown, also when that is a file on the server."""
     if of is None:
         return "none"
-    parts = (of.wishes, *of.skills) if isinstance(of, Itself) else (of.description, of.text)
+    if isinstance(of, Itself):
+        parts = (of.wishes, *of.skills)
+    else:
+        files = sorted((path, one.hash) for path, one in of.files.items())
+        parts = (of.description, of.text, asdict(of.header), files)
     return hashlib.sha256(repr(parts).encode()).hexdigest()
 
 
-def _about_skill(name: str, old: Skill | None, description: str, text: str) -> str:
+def _about_skill(
+    name: str,
+    old: Skill | None,
+    description: str,
+    text: str,
+    files: Mapping[str, bytes | None],
+) -> str:
     whole = lines({"description": description, "text": text})
+    about = ""
+    for path, data in files.items():
+        if data is None:
+            about += f"\nThe file {path} goes"
+        else:
+            is_there = old and path in old.files
+            about += f"\n{'All of' if is_there else 'New file'} {path}:\n{data.decode()}"
     if old is None:
-        return f"New skill {name}\n{whole}"
+        return f"New skill {name}\n{whole}{about}"
     changes = []
     if old.description != description:
         changes.append(f"Description: {value(old.description)} → {value(description)}")
     if diff := changed_lines(old.text, text):
         changes += ["Text (- goes, + is new):", *diff]
-    shown = "\n".join(changes or ["Nothing changes"])
+    shown = "\n".join(changes or ([] if files else ["Nothing changes"]))
     # Both would not fit into the question.
-    if len(shown) > MAX_SHOWN:
+    if len(shown) + len(about) > MAX_SHOWN:
         shown = f"All of it is new:\n{whole}"
-    if old.files:
-        shown += f"\nIts other files stay: {', '.join(old.files)}"
+    shown += about
+    if stay := [path for path in old.files if path not in files]:
+        more = f" and {len(stay) - 30} more" if len(stay) > 30 else ""
+        shown += f"\nIts other files stay: {', '.join(stay[:30])}{more}"
     return f"Skill {name}\n{shown}"
 
 
@@ -310,7 +440,13 @@ def admin_tools(admin: Admin) -> list[BaseTool]:
         return done
 
     @tool
-    async def save_skill(name: str, description: str, text: str, runtime: ToolRuntime) -> str:
+    async def save_skill(
+        name: str,
+        description: str,
+        text: str,
+        runtime: ToolRuntime,
+        files: dict[str, str | None] | None = None,
+    ) -> str:
         """Write a skill, or replace all of an existing one. Only admins can, and they approve it.
 
         To change one, look at it with list_skills first, and keep what they do not want changed.
@@ -320,8 +456,14 @@ def admin_tools(admin: Admin) -> list[BaseTool]:
             description: What it is for and when to use it, as agents see only this until they open
                 the skill.
             text: The instructions, complete, in Markdown.
+            files: Other text files to add or replace, by their path in the skill, such as
+                "scripts/count.py" or "references/prices.md". Agents run scripts in the sandbox,
+                in Python, Bash or JavaScript. None in place of the text removes a file. Files
+                that you leave out stay as they are.
         """
         args = {"name": name, "description": description, "text": text}
+        if files:
+            args["files"] = files
         done = "Saved. It counts from the next message on, for every agent that has it."
         return await make(runtime, "save_skill", args, done)
 

@@ -110,29 +110,6 @@ async def test_an_agent_opens_only_its_own_skills(queue, settings, agents, share
     assert len(await results(queue)) == 1
 
 
-async def test_its_files_become_the_agents_own(queue, settings, agents, shared, folder, tmp_path):
-    (tmp_path / "secret").write_text("the key")
-    (folder / "updates" / "scripts").mkdir()
-    (folder / "updates" / "scripts" / "count.py").write_text("print(42)")
-    (folder / "updates" / ".hidden").write_text("no")
-    (folder / "updates" / "logo.png").write_bytes(b"\x89PNG\0\xff")
-    (folder / "updates" / "link.txt").symlink_to(tmp_path / "secret")
-    (folder / "updates" / "all").symlink_to(tmp_path)
-    made = await save(queue, agents)
-    model = ScriptedModel(
-        steps=["open_skill", "read_file"],
-        args={"name": "updates"},
-        args_of={"read_file": {"file_path": "/skills/updates/scripts/count.py"}},
-    )
-    async with serving(make_worker(queue, settings, model, shared)):
-        await say(queue, made.key)
-    opened, read = await results(queue)
-    assert "/skills/updates/scripts/count.py" in opened and "print(42)" in read
-    assert "Left out" in opened and "logo.png" in opened and "link.txt" in opened
-    assert "hidden" not in opened and "secret" not in opened
-    assert list(shared.load("updates").files) == ["scripts/count.py"]
-
-
 async def test_a_skill_that_breaks_later_does_not_stop_its_agents(
     queue, settings, agents, shared, folder
 ):

@@ -96,6 +96,7 @@ BACKGROUND = {
 TOOLS = {
     "ask_agent": "Ask an agent",
     "run_python": "Run Python",
+    "run_bash": "Run a command",
     "write_draft": "Write a draft",
     "skip_email": "Leave an email",
     "remember": "Remember a note",

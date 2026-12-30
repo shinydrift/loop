@@ -11,10 +11,17 @@ COPY requirements.txt /
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: --target /packages \
     -r /requirements.txt
 
+FROM node:22-bookworm-slim AS node
+
 # All that the code can see.
 FROM python:3.13-slim-bookworm AS inside
-RUN mkdir /work
+RUN apt-get update && apt-get install -y --no-install-recommends file jq unzip zip \
+    && rm -rf /var/lib/apt/lists/*
+RUN mkdir /work /skills
 COPY --from=build /packages /opt/packages
+# For scripts in JavaScript.
+COPY --from=node /usr/local/bin/node /opt/node
+COPY --chmod=755 node.sh /usr/local/bin/node
 COPY inside.py /opt/inside.py
 
 FROM python:3.13-slim-bookworm

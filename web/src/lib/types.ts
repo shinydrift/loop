@@ -341,7 +341,17 @@ export type Skill = {
   text: string
   /** Goes along with a change, so that it undoes nobody else's. */
   seen: string
-  files: string[]
+  files: { path: string; size: string }[]
+  /** Files that cannot be used. */
+  left_out: string[]
+  license: string
+  /** What it says that it needs. */
+  compatibility: string
+  metadata: { name: string; value: string }[]
+  /** The tools that its author wants to run without a question. loop only shows them. */
+  allowed_tools: string[]
+  /** Whether agents that have it can run code because of it. */
+  brings_code: boolean
 }
 
 export type People = {

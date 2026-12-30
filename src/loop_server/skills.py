@@ -1,28 +1,48 @@
 """Skills: instructions for one kind of work, written once and shared by several agents.
 
-Some are folders with a SKILL.md, as described on agentskills.io, on the server's disk. Others are
-written by admins in Slack and kept in the database (see admin.py), and go before a folder of the
-same name. An agent is told the names and descriptions of its skills with each message, and opens
-one when the work calls for it. A skill never brings tools or access: what its header says about
-those is ignored.
+They are as described on agentskills.io: a SKILL.md with a header, and any other files next to it.
+Some are folders on the server's disk. Others are written or uploaded by admins and kept in the
+database (see admin.py), and go before a folder of the same name. An agent is told the names and
+descriptions of its skills with each message, and opens one when the work calls for it. It reads
+their files under /skills, and its code finds them there too (see sandbox.py). A skill can bring the
+sandbox, which reaches nothing, but no other tools or access, whatever its header says.
 """
 
+import asyncio
+import base64
+import hashlib
+import io
 import logging
 import re
+import stat
+import zipfile
+import zlib
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 import yaml
-from deepagents.backends import StateBackend
+from deepagents.backends import CompositeBackend, StateBackend
+from deepagents.backends.protocol import (
+    BackendProtocol,
+    EditResult,
+    FileData,
+    GlobResult,
+    GrepResult,
+    LsResult,
+    ReadResult,
+    WriteResult,
+)
+from deepagents.backends.utils import _get_backend_read_file_type, create_file_data
 from langchain_core.tools import BaseTool, tool
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 from loop_server.guard import Access
-from loop_server.sandbox import safe_path
+from loop_server.sandbox import SKILLS, safe_path
 
 log = logging.getLogger(__name__)
 
@@ -32,14 +52,20 @@ NAME = r"[a-z0-9]+(-[a-z0-9]+)*"
 MAX_NAME = 64
 MAX_DESCRIPTION = 1_024
 MAX_TEXT = 40_000
-MAX_FILES = 30
-MAX_FILE_CHARACTERS = 500_000
+MAX_COMPATIBILITY = 500
+MAX_FILES = 300
+# Of all files of a skill together.
+MAX_BYTES = 10_000_000
+# Of those, how many an agent is told by name. It can list the others.
+MAX_NAMED = 50
+MAIN = "SKILL.md"
 
 INSTRUCTIONS = """
 
 A message may also end with your skills: instructions for one kind of work each. When the work fits
-one, open it with open_skill before you begin, and follow it. Do not open one that does not fit. A
-skill gives you no new tools. If it calls for something you cannot do, do the rest and say what is
+one, open it with open_skill before you begin, and follow it. Do not open one that does not fit. The
+files of a skill are under /skills, for reading and for the code that you run. A skill gives you no
+access to anything else. If it calls for something you cannot do, do the rest and say what is
 missing."""
 
 # For agents that are started by what strangers send.
@@ -58,18 +84,60 @@ class BadSkill(Exception):
 
 
 @dataclass(frozen=True)
+class Header:
+    """What the header of a skill may say besides its name and description."""
+
+    license: str = ""
+    # What it needs, in words.
+    compatibility: str = ""
+    metadata: Mapping[str, str] = field(default_factory=dict)
+    # The tools that its author wants to run without a question. This is only shown: what needs a
+    # yes here, still does.
+    allowed_tools: Sequence[str] = ()
+
+
+@dataclass(frozen=True)
+class File:
+    size: int
+    # Another one whenever its content is another one.
+    hash: str
+
+
+@dataclass(frozen=True)
 class Skill:
     name: str
     description: str
     text: str
-    # By their path inside the skill's folder.
-    files: dict[str, str] = field(default_factory=dict)
+    header: Header = field(default_factory=Header)
+    # By their path inside the skill.
+    files: Mapping[str, File] = field(default_factory=dict)
     left_out: list[str] = field(default_factory=list)
+    # Where the files are. None if in the database.
+    folder: Path | None = None
+
+    @property
+    def brings_code(self) -> bool:
+        """Whether agents need the sandbox to follow it."""
+        return bool(self.files) or any(
+            re.match(r"(bash|shell|python|execute)\b", one, re.I)
+            for one in self.header.allowed_tools
+        )
+
+
+@dataclass(frozen=True)
+class Package:
+    """A whole skill that somebody uploads."""
+
+    name: str
+    description: str
+    text: str
+    header: Header
+    files: Mapping[str, bytes]
 
 
 @dataclass(frozen=True)
 class Written:
-    """The newest version of a skill that an admin wrote."""
+    """The newest version of a skill that an admin wrote or uploaded."""
 
     name: str
     description: str
@@ -77,6 +145,8 @@ class Written:
     is_removed: bool
     saved_by: str
     created_at: datetime
+    header: Mapping[str, Any]
+    files: Mapping[str, Mapping[str, Any]] | None
 
 
 @dataclass(frozen=True)
@@ -87,6 +157,8 @@ class Skills:
     folder: Path | None
     # Without it, only the folder counts.
     pool: AsyncConnectionPool | None = None
+    # Where the content of files is, if not there.
+    kept: AsyncConnectionPool | None = None
     # From the database, by name, once current() has read them.
     written: Mapping[str, Written] = field(default_factory=dict)
 
@@ -98,7 +170,7 @@ class Skills:
             cur = conn.cursor(row_factory=class_row(Written))
             await cur.execute(
                 "select distinct on (name) name, description, text, is_removed, saved_by, "
-                "created_at from skill_versions order by name, seq desc"
+                "created_at, header, files from skill_versions order by name, seq desc"
             )
             return replace(self, written={one.name: one for one in await cur.fetchall()})
 
@@ -123,22 +195,66 @@ class Skills:
         return name in self.written and name not in self.names()
 
     def load(self, name: str) -> Skill:
-        if not re.fullmatch(NAME, name) or len(name) > MAX_NAME:
-            raise BadSkill(
-                f"The name has to be lower-case letters, digits and single dashes, up to "
-                f"{MAX_NAME} characters."
-            )
+        check_name(name)
         folder = self.folder / name if self.folder else None
         if found := self.by_admin(name):
-            # The other files stay those in the folder, if it has one.
+            header = Header(**found.header)
+            if found.files is not None:
+                files = {path: File(**one) for path, one in found.files.items()}
+                return Skill(name, found.description, found.text, header, files)
             files, left_out = _files(folder) if folder and folder.is_dir() else ({}, [])
-            return Skill(name, found.description, found.text, files, left_out)
-        text = _read(folder / "SKILL.md") if folder else None
+            text = found.text
+            return Skill(name, found.description, text, header, files, left_out, folder)
+        text = _read(folder / MAIN) if folder else None
         if text is None:
             raise BadSkill("There is no SKILL.md that can be read as text.")
-        description, text = _parse(name, text)
+        found_name, description, text, header = parse(text)
+        if found_name != name:
+            raise BadSkill(f'The name in SKILL.md has to be that of its folder, "{name}".')
         files, left_out = _files(folder)
-        return Skill(name, description, text, files, left_out)
+        return Skill(name, description, text, header, files, left_out, folder)
+
+    async def contents(self, skill: Skill, only: str | None = None) -> dict[str, bytes]:
+        """What is in its files, or in one of them."""
+        paths = [path for path in skill.files if only in (None, path)]
+        if skill.folder:
+            read = await asyncio.to_thread(
+                lambda: {path: _bytes(skill.folder / path) for path in paths}
+            )
+            return {path: data for path, data in read.items() if data is not None}
+        pool = self.pool or self.kept
+        if not paths or pool is None:
+            return {}
+        async with pool.connection() as conn:
+            cur = await conn.execute(
+                "select hash, data from skill_files where hash = any(%s)",
+                ([skill.files[path].hash for path in paths],),
+            )
+            found = {row["hash"]: bytes(row["data"]) for row in await cur.fetchall()}
+        return {
+            path: found[skill.files[path].hash] for path in paths if skill.files[path].hash in found
+        }
+
+    def bring_code(self, names: Sequence[str]) -> bool:
+        return any(skill.brings_code for skill in self._usable(names))
+
+    def _usable(self, names: Sequence[str]) -> list[Skill]:
+        found = []
+        for name in names:
+            try:
+                found.append(self.load(name))
+            except BadSkill:
+                pass
+        return found
+
+    async def files_of(self, names: Sequence[str]) -> dict[str, bytes]:
+        """All files of these skills, by their path under /skills. With the SKILL.md of each."""
+        found = {}
+        for skill in self._usable(names):
+            found[f"{skill.name}/{MAIN}"] = as_file(skill).encode()
+            for path, data in (await self.contents(skill)).items():
+                found[f"{skill.name}/{path}"] = data
+        return found
 
     def problem(self, name: str) -> str | None:
         try:
@@ -167,22 +283,31 @@ def make_skills(settings: Settings, pool: AsyncConnectionPool | None = None) -> 
     return Skills(folder, pool) if folder or pool else None
 
 
-def _read(path: Path) -> str | None:
+def _bytes(path: Path) -> bytes | None:
     # A link could lead to the server's secrets, and a skill may have been downloaded.
     if path.is_symlink() or not path.is_file():
         return None
     try:
-        # No character takes more than four bytes.
-        if path.stat().st_size > MAX_FILE_CHARACTERS * 4:
-            return None
-        text = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
+        return path.read_bytes() if path.stat().st_size <= MAX_BYTES else None
+    except OSError:
+        return None
+
+
+def _read(path: Path) -> str | None:
+    data = _bytes(path)
+    return None if data is None else _as_text(data)
+
+
+def _as_text(data: bytes) -> str | None:
+    try:
+        text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    except UnicodeDecodeError:
         return None
     return None if "\0" in text else text
 
 
-def _parse(name: str, text: str) -> tuple[str, str]:
-    """The description, and the text below the header."""
+def parse(text: str) -> tuple[str, str, str, Header]:
+    """The name, the description, the text below the header, and what else the header says."""
     found = re.match(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", text, re.S)
     try:
         header = yaml.safe_load(found[1]) if found else None
@@ -193,8 +318,6 @@ def _parse(name: str, text: str) -> tuple[str, str]:
             'SKILL.md has to begin with a header between two lines of "---", with a name and a '
             "description. Put a description that has a colon in quotes."
         )
-    if header.get("name") != name:
-        raise BadSkill(f'The name in SKILL.md has to be that of its folder, "{name}".')
     description = header.get("description")
     description = one_line(description if isinstance(description, str) else "")
     body = text[found.end() :].strip()
@@ -203,7 +326,141 @@ def _parse(name: str, text: str) -> tuple[str, str]:
             f"The text below the header has to have 1 to {MAX_TEXT} characters. Move the rest to "
             "other files in the folder."
         )
-    return description, body
+    return str(header.get("name")), description, body, _header(header)
+
+
+def _header(header: Mapping[str, Any]) -> Header:
+    """The optional fields. Those that are not in the specification are left out."""
+
+    def words(name: str) -> str:
+        value = header.get(name)
+        if value is not None and not isinstance(value, str | int | float):
+            raise BadSkill(f'"{name}" in SKILL.md has to be text.')
+        return " ".join(str(value if value is not None else "").replace("\0", "").split())
+
+    if len(needs := words("compatibility")) > MAX_COMPATIBILITY:
+        raise BadSkill(f'"compatibility" in SKILL.md can have {MAX_COMPATIBILITY} characters.')
+    metadata = header.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise BadSkill('"metadata" in SKILL.md has to be a list of names, each with a value.')
+    tools = header.get("allowed-tools") or ""
+    # Other products also take a list here.
+    tools = " ".join(map(str, tools)) if isinstance(tools, list) else str(tools)
+    return Header(
+        license=words("license"),
+        compatibility=needs,
+        metadata={
+            str(name).replace("\0", ""): str(value).replace("\0", "")
+            for name, value in metadata.items()
+        },
+        # What is in brackets may have spaces, as in "Bash(git add:*)".
+        allowed_tools=re.findall(r"[^\s,()]+(?:\([^)]*\))?", tools.replace("\0", "")),
+    )
+
+
+def as_file(skill: Skill) -> str:
+    """Its SKILL.md."""
+    said = skill.header
+    header = {
+        "name": skill.name,
+        "description": skill.description,
+        "license": said.license,
+        "compatibility": said.compatibility,
+        "metadata": dict(said.metadata),
+        "allowed-tools": " ".join(said.allowed_tools),
+    }
+    shown = {name: value for name, value in header.items() if value}
+    text = yaml.safe_dump(shown, sort_keys=False, allow_unicode=True, width=10_000)
+    return f"---\n{text}---\n\n{skill.text}\n"
+
+
+def unzip(data: bytes) -> dict[str, bytes]:
+    """The files in it. It may have been made to do harm."""
+    files, room = {}, MAX_BYTES + MAX_TEXT * 4
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for one in archive.infolist():
+                if one.is_dir() or _is_hidden(one.filename):
+                    continue
+                if stat.S_ISLNK(one.external_attr >> 16):
+                    raise BadSkill(f"{one.filename!r} is a link. Put the file itself there.")
+                if len(files) > MAX_FILES:
+                    raise BadSkill(f"A skill can have {MAX_FILES} files.")
+                with archive.open(one) as packed:
+                    # What it says about its size may be wrong.
+                    content = packed.read(room + 1)
+                if len(content) > room:
+                    raise BadSkill(TOO_LARGE)
+                room -= len(content)
+                files[one.filename] = content
+    # The last ones are a password, a method that Python does not know, and broken content.
+    except (zipfile.BadZipFile, OSError, RuntimeError, EOFError, zlib.error, ValueError) as error:
+        raise BadSkill(f"The zip file cannot be read: {error}") from None
+    return files
+
+
+TOO_LARGE = f"The files of a skill can have {MAX_BYTES // 1_000_000} MB together."
+
+
+def package(files: Mapping[str, bytes]) -> Package:
+    """The skill in these files, which may be in a folder."""
+    files = {path: data for path, data in files.items() if not _is_hidden(path)}
+    mains = sorted((path for path in files if PurePosixPath(path).name == MAIN), key=_depth)
+    if not mains:
+        raise BadSkill("There is no SKILL.md in it.")
+    if len(mains) > 1 and _depth(mains[0]) == _depth(mains[1]):
+        raise BadSkill("There is more than one skill in it. Upload one at a time.")
+    root = mains[0].removesuffix(MAIN)
+    if (text := _as_text(files[mains[0]])) is None:
+        raise BadSkill("SKILL.md cannot be read as text.")
+    name, description, text, header = parse(text)
+    check_name(name)
+    others = {
+        path.removeprefix(root): data
+        for path, data in files.items()
+        if path.startswith(root) and path != mains[0]
+    }
+    check_files({path: len(data) for path, data in others.items()})
+    return Package(name, description, text, header, others)
+
+
+def check_name(name: str) -> None:
+    if not re.fullmatch(NAME, name) or len(name) > MAX_NAME:
+        raise BadSkill(
+            f"The name has to be lower-case letters, digits and single dashes, up to {MAX_NAME} "
+            "characters."
+        )
+
+
+def check_files(sizes: Mapping[str, int]) -> None:
+    """Whether a skill can have these, by their path."""
+    for path in sizes:
+        # The path is also that of a file on a disk, once an agent runs code.
+        plain = safe_path(path) == f"/{path}"
+        if not plain or path == MAIN or _is_hidden(path):
+            raise BadSkill(f"A file of a skill cannot be called {path[:200]!r}.")
+        if any(str(folder) in sizes for folder in PurePosixPath(path).parents):
+            raise BadSkill(f"{path!r} is in a folder that is also a file.")
+    if len(sizes) > MAX_FILES:
+        raise BadSkill(f"A skill can have {MAX_FILES} files.")
+    if sum(sizes.values()) > MAX_BYTES:
+        raise BadSkill(TOO_LARGE)
+
+
+def hash_of(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _depth(path: str) -> int:
+    return path.count("/")
+
+
+def _is_hidden(path: str) -> bool:
+    """What systems and tools leave behind."""
+    return any(
+        part in ("__pycache__", "__MACOSX") or (part.startswith(".") and part not in (".", ".."))
+        for part in path.split("/")
+    )
 
 
 def one_line(description: str) -> str:
@@ -214,25 +471,23 @@ def one_line(description: str) -> str:
     return description
 
 
-def _files(folder: Path) -> tuple[dict[str, str], list[str]]:
+def _files(folder: Path) -> tuple[dict[str, File], list[str]]:
     """What else is in the folder, and the names of what cannot be used."""
-    files, left_out, room = {}, [], MAX_FILE_CHARACTERS
+    files, left_out, room = {}, [], MAX_BYTES
     for path in sorted(folder.rglob("*")):
-        inside = path.relative_to(folder)
-        hidden = any(part.startswith(".") or part == "__pycache__" for part in inside.parts)
-        if hidden or str(inside) == "SKILL.md" or (path.is_dir() and not path.is_symlink()):
+        inside = path.relative_to(folder).as_posix()
+        if _is_hidden(inside) or inside == MAIN or (path.is_dir() and not path.is_symlink()):
             continue
-        text = _read(path)
-        if (
-            text is None
-            or len(text) > room
-            or len(files) >= MAX_FILES
-            or not safe_path(str(inside))
-        ):
-            left_out.append(str(inside))
+        try:
+            about = path.lstat()
+        except OSError:
+            continue
+        fits = about.st_size <= room and len(files) < MAX_FILES
+        if stat.S_ISREG(about.st_mode) and fits and safe_path(inside):
+            files[inside] = File(about.st_size, f"{about.st_size}-{about.st_mtime_ns}")
+            room -= about.st_size
         else:
-            files[str(inside)] = text
-            room -= len(text)
+            left_out.append(inside)
     return files, left_out
 
 
@@ -266,15 +521,16 @@ def list_tool(skills: Skills) -> BaseTool:
     return list_skills
 
 
-def open_tool(having: Callable[[], Awaitable[tuple[Skills, Sequence[str]]]]) -> BaseTool:
-    """For an agent that has these skills. It can open no others.
+# Finds out which skills an agent has, when it uses one.
+type Having = Callable[[], Awaitable[tuple[Skills, Sequence[str]]]]
 
-    having: finds out which, when it opens one.
-    """
+
+def open_tool(having: Having) -> BaseTool:
+    """For an agent that has these skills. It can open no others."""
 
     @tool
     async def open_skill(name: str) -> str:
-        """Get the instructions of one of your skills. Its other files become yours as well.
+        """Get the instructions of one of your skills, and the names of its other files.
 
         Args:
             name: As under "Your skills".
@@ -286,17 +542,12 @@ def open_tool(having: Callable[[], Awaitable[tuple[Skills, Sequence[str]]]]) -> 
             skill = skills.load(name)
         except BadSkill as error:
             return f"This skill cannot be used right now. Say so if it is needed. {error}"
-        if skill.files:
-            saved = [(_place(skill, file), text.encode()) for file, text in skill.files.items()]
-            StateBackend().upload_files(saved)
         return _shown(skill, opened=True)
 
     return open_skill
 
 
-def has(
-    skills: Skills, names: Sequence[str]
-) -> Callable[[], Awaitable[tuple[Skills, Sequence[str]]]]:
+def has(skills: Skills, names: Sequence[str]) -> Having:
     """For open_tool, where this does not change."""
 
     async def having() -> tuple[Skills, Sequence[str]]:
@@ -305,17 +556,118 @@ def has(
     return having
 
 
-def _place(skill: Skill, file: str) -> str:
-    return f"/skills/{skill.name}/{file}"
+def attach(having: Having) -> Callable[[], Awaitable[dict[str, bytes]]]:
+    """For the tools that run code: the files of all skills that the agent has."""
+
+    async def files() -> dict[str, bytes]:
+        skills, names = await having()
+        return await skills.files_of(names)
+
+    return files
 
 
 def _shown(skill: Skill, opened: bool = False) -> str:
-    parts = [skill.text]
+    parts, said = [skill.text], skill.header
+    if said.compatibility:
+        parts.append(f"[It says about what it needs: {said.compatibility}]")
+    if not opened:
+        about = {
+            "License": said.license,
+            "Tools that it names": " ".join(said.allowed_tools),
+            "Also in its header": ", ".join(f"{k}: {v}" for k, v in said.metadata.items()),
+        }
+        parts += [f"[{what}: {value}]" for what, value in about.items() if value]
     if skill.files:
-        names = [_place(skill, file) if opened else file for file in skill.files]
-        title = "Files of this skill, now among yours" if opened else "Its other files"
-        parts.append(f"[{title}: {', '.join(names)}]")
+        names = list(skill.files)
+        more = f" and {len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
+        listed = ", ".join(names[:MAX_NAMED]) + more
+        title = "Its other files"
+        if opened:
+            title = f"Its files are in {SKILLS}{skill.name}, which the paths above start from"
+        parts.append(f"[{title}: {listed}]")
     if skill.left_out:
-        names = ", ".join(repr(name[:200]) for name in skill.left_out[:MAX_FILES])
-        parts.append(f"[Left out, as they are not text or too large: {names}]")
+        names = ", ".join(repr(name[:200]) for name in skill.left_out[:MAX_NAMED])
+        parts.append(f"[Left out, as they are links, too many or too large: {names}]")
     return "\n\n".join(parts)
+
+
+class Files(StateBackend):
+    """The files of a conversation, in the agent's saved state."""
+
+    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        result = super().read(file_path, offset, limit)
+        # Pictures and PDFs have a type of their own, which models can look at.
+        if (
+            result.file_data
+            and result.file_data.get("encoding") == "base64"
+            and _get_backend_read_file_type(file_path) == "text"
+        ):
+            return ReadResult(error=f"'{file_path}' is not text. Look into it with code.")
+        return result
+
+
+class _Some(Files):
+    """Files that are not in the state."""
+
+    def __init__(self, files: Mapping[str, bytes]) -> None:
+        super().__init__()
+        self.files = files
+
+    def _read_files(self) -> dict[str, FileData]:
+        return {f"/{path}": _as_data(data) for path, data in self.files.items()}
+
+
+def _as_data(data: bytes) -> FileData:
+    try:
+        return create_file_data(data.decode())
+    except UnicodeDecodeError:
+        return create_file_data(base64.b64encode(data).decode(), encoding="base64")
+
+
+ONLY_READ = "The files of skills cannot be changed. Write to another folder."
+
+
+class SkillFiles(BackendProtocol):
+    """The files of the skills that an agent has, as they are now. It can only read them."""
+
+    def __init__(self, having: Having) -> None:
+        self.having = having
+
+    async def _files(self) -> _Some:
+        return _Some(await attach(self.having)())
+
+    async def als(self, path: str) -> LsResult:
+        return (await self._files()).ls(path)
+
+    async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+        return (await self._files()).read(file_path, offset, limit)
+
+    async def agrep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+        ignore_case: bool = False,
+    ) -> GrepResult:
+        files, options = await self._files(), {"max_count": max_count, "ignore_case": ignore_case}
+        return await asyncio.to_thread(files.grep, pattern, path, glob, **options)
+
+    async def aglob(self, pattern: str, path: str | None = None) -> GlobResult:
+        return (await self._files()).glob(pattern, path)
+
+    async def awrite(self, file_path: str, content: str) -> WriteResult:
+        return WriteResult(error=ONLY_READ)
+
+    async def aedit(
+        self, file_path: str, old_string: str, new_string: str, replace_all: bool = False
+    ) -> EditResult:
+        return EditResult(error=ONLY_READ)
+
+
+def backend(having: Having | None) -> BackendProtocol:
+    """Where the file tools of an agent look: in its conversation and in its skills."""
+    if having is None:
+        return Files()
+    return CompositeBackend(default=Files(), routes={SKILLS: SkillFiles(having)})

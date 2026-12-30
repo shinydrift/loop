@@ -20,7 +20,7 @@ type Router = {
   visit: (url: string, options?: { stay?: boolean }) => void
   /** Ask again for what is shown now. */
   refresh: () => void
-  send: (url: string, form: URLSearchParams, done?: string) => Promise<boolean>
+  send: (url: string, form: URLSearchParams | string, done?: string) => Promise<boolean>
   /** Whether all that somebody edited is saved. If not, it says so, and they can go on anyway. */
   settle: () => Promise<boolean>
   /** Another one each time that somebody goes to a page. */
@@ -160,7 +160,7 @@ export function RouterProvider({ first, children }: { first: Payload; children: 
   }, [show])
 
   const send = React.useCallback(
-    async (url: string, form: URLSearchParams, done?: string) => {
+    async (url: string, form: URLSearchParams | string, done?: string) => {
       if (!(await settle())) return false
       const mine = ++latest.current
       setBusy(true)
