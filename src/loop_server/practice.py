@@ -291,6 +291,7 @@ class Runner:
             skills=await self.skills.current() if self.skills else None,
             business=self.business,
             connected=self.connected,
+            modes=await self.agents.toolbox.modes(),
             written=self.written,
             knows=knows,
             team=team,

@@ -30,18 +30,19 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server import oauth
 from loop_server.config import Settings
-from loop_server.db import clean, note_outside_text
+from loop_server.db import SHIPPED, clean, note_outside_text
 from loop_server.guard import RUN_KEY, Access, connection_of
 from loop_server.oauth import App, Failed
 from loop_server.public import is_allowed, open_client
-from loop_server.services import NotListed, listed, make_private, person_of
-from loop_server.signin import NotConnected, SignIns
+from loop_server.services import NotListed, listed, make_private, person_of, title_of
+from loop_server.signin import GITHUB, NotConnected, SignIns
 from loop_server.wording import lines
 
 with suppress_langchain_beta_warning():
     from langchain.mcp import as_langchain_tool
 
 NAME = r"[a-z][a-z0-9]{1,19}"
+GITHUB_ABOUT = "Code, issues and pull requests"
 CALL_SECONDS = 60
 # In a preview: whether a yes counts for later uses too. See CustomAgents.trusted_with.
 LASTS = "lasts"
@@ -78,7 +79,7 @@ class Connection:
     id: UUID
     name: str
     url: str
-    # "none", "account" or "key".
+    # "none", "account", "key", or "github" for the sign-in in signin.py.
     sign_in: str
     links_to: str | None
     added_by: str
@@ -86,7 +87,15 @@ class Connection:
     @property
     def service(self) -> str:
         """What its sign-ins are saved under."""
-        return f"connection:{self.id}"
+        return GITHUB if self.sign_in == GITHUB else f"connection:{self.id}"
+
+    @property
+    def title(self) -> str:
+        return title_of(self.name)
+
+    @property
+    def about(self) -> str:
+        return GITHUB_ABOUT if self.sign_in == GITHUB else self.url
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,12 @@ class Approved:
     mode: str
     set_by: str
     changed_to: dict[str, Any] | None = None
+
+    @property
+    def is_shipped(self) -> bool:
+        """It came with loop, and no admin has read what the service says about it. So a new wording
+        there is no reason to switch it off: agents go on being told what came with loop."""
+        return self.set_by == SHIPPED
 
 
 class Unreachable(Exception):
@@ -132,7 +147,11 @@ class Connections:
         return found[0] if found else None
 
     async def of_service(self, service: str) -> Connection | None:
-        found = await self._find("removed_at is null and 'connection:' || id = %s", service)
+        found = await self._find(
+            "removed_at is null and case sign_in when 'github' then 'github' "
+            "else 'connection:' || id end = %s",
+            service,
+        )
         return found[0] if found else None
 
     async def _find(self, where: str, *values: Any) -> list[Connection]:
@@ -304,6 +323,10 @@ class Connections:
         """Raises NotConnected."""
         if connection.sign_in == "none":
             return None
+        if connection.sign_in == GITHUB:
+            if self.sign_ins is None or self.sign_ins.github is None:
+                raise NotConnected("GitHub sign-in is not set up on this server.")
+            return await self.sign_ins.token(person)
         if self.sign_ins is None:
             raise NotConnected("This server has no key to open sign-ins with.")
 
@@ -367,7 +390,7 @@ class Connections:
         "linear:create_issue"."""
         found = {}
         for connection in await self.all():
-            names = {one.partition(":")[2] for one in wanted if of_connection(one, connection)}
+            names = {one.partition(":")[2] for one in wanted if is_of(one, connection.name)}
             for approved in await self.approved(connection) if names else []:
                 if "" in names or approved.name in names:
                     tool = self._as_tool(connection, approved)
@@ -431,7 +454,7 @@ class Connections:
 
         return StructuredTool(
             name=offered_as(connection.name, remote.name),
-            description=f"{connection.name}: {remote.description or remote.name}",
+            description=f"{connection.title}: {remote.description or remote.name}",
             args_schema=remote.input_schema,
             coroutine=call,
             handle_tool_error=True,
@@ -447,8 +470,8 @@ class Connections:
     async def _check(self, connection: Connection, approved: Approved, now: Tool | None) -> None:
         """Whether the tool is still what an admin approved."""
         if now is None:
-            raise ToolException(f"{connection.name} does not have this tool for this person.")
-        if kept(now) != approved.tool:
+            raise ToolException(f"{connection.title} does not have this tool for this person.")
+        if kept(now) != approved.tool and not approved.is_shipped:
             await self._note_change(connection, now)
             raise ToolException(
                 f"{connection.name} has changed this tool since an admin approved it, so it "
@@ -504,8 +527,9 @@ def new_links(content: Any, arguments: Mapping[str, Any]) -> list[str]:
     return list(found)[:MAX_LINKS]
 
 
-def of_connection(wanted: str, connection: Connection) -> bool:
-    return wanted.partition(":")[0] == connection.name
+def is_of(wanted: str, name: str) -> bool:
+    """Whether a tool that an agent was given belongs to this connection or set of tools."""
+    return wanted.partition(":")[0] == name
 
 
 def kept(tool: Tool) -> dict[str, Any]:
@@ -529,7 +553,7 @@ def is_usable(url: str, internal: Collection[str]) -> bool:
 def _what_failed(connection: Connection, error: NoAnswer) -> str:
     if error.is_refusal and connection.sign_in != "none":
         return (
-            f"{connection.name} no longer accepts their sign-in. They can renew it by sending this "
-            f'message: "connect {connection.name}".'
+            f"{connection.title} no longer accepts their sign-in. They can renew it by sending "
+            f'this message: "connect {connection.name}".'
         )
-    return f"{connection.name} did not answer as expected ({error}). Try later."
+    return f"{connection.title} did not answer as expected ({error}). Try later."

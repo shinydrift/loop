@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { CardContent } from "@/components/ui/card"
 import { Switch } from "@/components/ui/switch"
 import type { Pick } from "@/lib/types"
+import { cn } from "@/lib/utils"
 
 /** Tools or skills to switch on, from edge to edge of a card, in a form that saves by itself. */
 export function Picks({ name, picks, may }: { name: string; picks: Pick[]; may: boolean }) {
@@ -17,7 +18,7 @@ export function Picks({ name, picks, may }: { name: string; picks: Pick[]; may: 
   const [kept, setKept] = React.useState<string[]>([])
   const { shown, search, pager } = useFound(
     onlyOn ? picks.filter((one) => kept.includes(one.name)) : picks,
-    (one) => `${one.title} ${one.name} ${one.about}`
+    (one) => `${one.group} ${one.title} ${one.name} ${one.about}`
   )
   const choose = (isOnly: boolean) => {
     setKept(on)
@@ -50,10 +51,12 @@ export function Picks({ name, picks, may }: { name: string; picks: Pick[]; may: 
         </div>
       )}
       <ul className="divide-y border-t">
-        {shown.map((one) => (
+        {shown.map((one, place) => (
           <PickRow
             key={one.name}
             one={one}
+            // The first of its system, also on the next page.
+            heading={one.group !== shown[place - 1]?.group ? one.group : ""}
             may={may}
             isOn={on.includes(one.name)}
             onChange={(isOn) => {
@@ -76,18 +79,24 @@ export function Picks({ name, picks, may }: { name: string; picks: Pick[]; may: 
 
 function PickRow({
   one,
+  heading,
   may,
   isOn,
   onChange,
 }: {
   one: Pick
+  heading: string
   may: boolean
   isOn: boolean
   onChange: (isOn: boolean) => void
 }) {
   const id = React.useId()
-  return (
-    <li className="relative flex items-center gap-4 px-6 py-3 text-sm">
+  // One tool of the set above it.
+  const isSingle = one.group !== "" && one.name.includes(":")
+  const row = (
+    <li
+      className={cn("relative flex items-center gap-4 px-6 py-3 text-sm", isSingle && "sm:pl-12")}
+    >
       <div className="min-w-0 flex-1 break-words">
         <label
           htmlFor={may ? id : undefined}
@@ -105,5 +114,13 @@ function PickRow({
       )}
       {may && <Switch id={id} checked={isOn} onCheckedChange={onChange} />}
     </li>
+  )
+  return heading ? (
+    <>
+      <li className="bg-muted/50 px-6 py-2 text-xs font-medium text-muted-foreground">{heading}</li>
+      {row}
+    </>
+  ) : (
+    row
   )
 }

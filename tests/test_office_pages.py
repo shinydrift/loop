@@ -282,7 +282,7 @@ async def test_connecting_a_system_and_choosing_its_tools(
     await admin.get(path)
     shown = await admin.send(path, do="remove")
     assert "sales" in shown and admin.page.headers["location"] == "/connections"
-    assert await connected.all() == []
+    assert [one.name for one in await connected.all()] == ["github"]
 
 
 async def test_a_suggestion_for_the_agent_of_someones_email(queue, agents, office):  # noqa: F811

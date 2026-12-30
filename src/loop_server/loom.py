@@ -148,7 +148,7 @@ def _as_person(remote: Tool, pool: AsyncConnectionPool, loom: Loom) -> BaseTool:
         run_id = UUID(get_config()["metadata"][RUN_KEY])
         person = await person_of(pool, run_id)
         # Loom may show each person something else, and holds text that customers wrote.
-        await make_private(pool, run_id, person)
+        await make_private(pool, run_id, person, "loom")
         try:
             token = loom.token(person)
         except OSError:

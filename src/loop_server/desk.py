@@ -17,49 +17,25 @@ from uuid import UUID, uuid4
 from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
-from loop_server.connections import MODES
+from loop_server.connections import GITHUB_ABOUT, MODES
 from loop_server.custom import PREFIX, CustomAgent, CustomAgents, Person, Refused, warning
 from loop_server.knowledge import Changes, Entry, Knowledge, one_line
 from loop_server.looks import COLORS, ICONS, set_look
-from loop_server.loom import Unavailable
+from loop_server.loom import Loom, Unavailable, make_loom
 from loop_server.manage import Manage, to_save
 from loop_server.models import Models
 from loop_server.people import as_person
+from loop_server.services import title_of
+from loop_server.signin import GITHUB
 from loop_server.skills import Skills
+from loop_server.toolbox import OFF, SETS, ToolSet
 from loop_server.traces import ITSELF
 from loop_server.tuning import Tuning, TuningAdmin
 from loop_server.visits import Visitor
-from loop_server.wording import changed_lines
+from loop_server.wording import changed_lines, label
 
 log = logging.getLogger(__name__)
 
-# The name of each tool, what it is for, and when a person is asked before it is used.
-TOOLS = {
-    "loom": ("Look up business data", "In Loom", "Asks others once"),
-    "loom_changes": ("Change business data", "In Loom", "Asks each time"),
-    "documents": ("Search documents", "Such as policies and guides", "Runs at once"),
-    "knowledge": (
-        "Keep knowledge",
-        "Facts and rules for its job, the same for everyone",
-        "Asks each time",
-    ),
-    "github": ("Read GitHub", "Code, issues and pull requests", "Asks others once"),
-    "run_python": (
-        "Run code",
-        "Python and Bash in a sandbox, and files to download",
-        "Runs at once",
-    ),
-    "current_time": ("Tell the time", "In any timezone", "Runs at once"),
-    "remember": ("Save notes", "About the person it works for", "Asks others"),
-    "forget": ("Remove notes", "About the person it works for", "Asks others"),
-}
-# Which of them need a setting, and which one.
-NEEDS = {
-    "loom": "loom_url",
-    "loom_changes": "loom_url",
-    "documents": "documents_url",
-    "knowledge": "knowledge_url",
-}
 DAYS = {
     "*": "Every day",
     "1-5": "Weekdays",
@@ -111,6 +87,8 @@ class Choice:
     about: str
     rule: str
     is_on: bool
+    # The system that a tool is listed under.
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -195,7 +173,7 @@ class Desk:
     ) -> None:
         self.pool = pool
         self.settings = settings
-        self.agents = CustomAgents(pool, skills)
+        self.agents = CustomAgents(pool, skills, _loom(settings))
         self.manage = Manage(self.agents)
         self.tuning = Tuning(pool)
         self.models = models
@@ -368,29 +346,59 @@ class Desk:
         return _channel(agent.channel, row and row["name"])
 
     async def tools(self, on: list[str], only: set[str] | None) -> list[Choice]:
-        found = []
-        for name, (title, about, rule) in TOOLS.items():
-            if name in NEEDS and not getattr(self.settings, NEEDS[name]):
+        """All that there are: GitHub, those that loop brings, and those of other systems. Each set
+        comes before its single tools."""
+        connected, own = await self._connected(on), []
+        for name, tools in (await self.agents.toolbox.all()).items():
+            one = SETS[name]
+            about, usable = one.about, [tool for tool in tools if tool.mode != OFF]
+            if one.needs and not getattr(self.settings, one.needs):
                 about = f"{about}. Not set up on this server"
-            found.append(Choice(name, title, about, rule, name in on))
+            own.append(
+                Choice(
+                    *(name, one.title, about, _rule([tool.mode for tool in usable], one)),
+                    *(name in on, one.group),
+                )
+            )
+            for tool in usable if len(tools) > 1 else ():
+                key = f"{name}:{tool.name}"
+                rule = MODES[tool.mode].capitalize()
+                own.append(Choice(key, tool.title, _first(tool.about), rule, key in on, one.group))
+        found = [*connected.pop("github", ()), *own]
+        found += [choice for choices in connected.values() for choice in choices]
+        there = {one.name for one in found}
+        gone = [
+            Choice(one, one, "Switched off, or no longer there", "", True, "Not usable now")
+            for one in on
+            if one not in there
+        ]
+        return [one for one in [*found, *gone] if only is None or one.name in only]
+
+    async def _connected(self, on: list[str]) -> dict[str, list[Choice]]:
+        """Those of connections, by its name."""
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select c.name, c.url, t.name as tool, t.mode from connections c "
+                "select c.name, c.url, c.sign_in, t.name as tool, t.mode, "
+                "t.tool->>'description' as about from connections c "
                 "left join connection_tools t on t.connection_id = c.id "
                 "where c.removed_at is null order by c.name, t.name"
             )
             rows = await cur.fetchall()
-        for name, url in dict.fromkeys((row["name"], row["url"]) for row in rows):
-            rule = "As set for each tool"
-            found.append(Choice(name, f"All of {name}", url, rule, name in on))
+        tools: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
-            if row["tool"]:
-                name, rule = f"{row['name']}:{row['tool']}", MODES[row["mode"]].capitalize()
-                about = f"Only this tool of {row['name']}"
-                found.append(Choice(name, row["tool"], about, rule, name in on))
-        there = {one.name for one in found}
-        gone = [Choice(one, one, "No longer there", "", True) for one in on if one not in there]
-        return [one for one in [*found, *gone] if only is None or one.name in only]
+            tools.setdefault(row["name"], []).append(row)
+        found = {}
+        for name, some in tools.items():
+            title, some_on = title_of(name), [row for row in some if row["tool"]]
+            rule = _rule([row["mode"] for row in some_on])
+            about = GITHUB_ABOUT if some[0]["sign_in"] == GITHUB else some[0]["url"]
+            whole = Choice(name, f"All of {title}", about, rule, name in on, title)
+            found[name] = [whole]
+            for row in some_on:
+                key, rule = f"{name}:{row['tool']}", MODES[row["mode"]].capitalize()
+                about = _first(row["about"] or "")
+                found[name].append(Choice(key, label(row["tool"]), about, rule, key in on, title))
+        return found
 
     async def skills_to_pick(self, on: list[str]) -> list[Choice]:
         skills = await self.agents.skills.current() if self.agents.skills else None
@@ -693,6 +701,15 @@ def differences(
     return changes
 
 
+def _loom(settings: Settings) -> Loom | None:
+    try:
+        return make_loom(settings)
+    except ValueError as error:
+        # The worker does not start then. The pages can do without.
+        log.warning("%s", error)
+        return None
+
+
 def _uuid(text: str) -> UUID | None:
     try:
         return UUID(text)
@@ -705,8 +722,30 @@ def _notes(args: Mapping[str, Any]) -> str:
 
 
 def _titles(tools: list[str]) -> str:
-    known = [one[0] for name, one in TOOLS.items() if name in tools]
-    return ", ".join([*known, *sorted(name for name in tools if name not in TOOLS)])
+    return ", ".join(sorted(map(tool_title, tools)))
+
+
+def tool_title(name: str) -> str:
+    """What people read for something that an agent was given."""
+    whole, _, one = name.partition(":")
+    title = SETS[whole].title if whole in SETS else title_of(whole)
+    return f"{title}: {label(one)}" if one else title
+
+
+def _rule(modes: list[str], own: ToolSet | None = None) -> str:
+    """How the tools of a set may be used, if that is the same for all."""
+    if own and not own.tools and not modes:
+        # Nothing is known about single tools, as Loom is not set up here.
+        modes = ["ask" if own.is_fixed else own.usual]
+    if not modes:
+        return "All off"
+    return MODES[modes[0]].capitalize() if len(set(modes)) == 1 else "Depends on the tool"
+
+
+def _first(text: str) -> str:
+    """Enough of a description to choose by."""
+    line = " ".join(text.split())
+    return line if len(line) <= 120 else f"{line[:119].rstrip()}…"
 
 
 def _triggers(agent: CustomAgent, form: Mapping[str, list[str]]) -> dict[str, Any]:

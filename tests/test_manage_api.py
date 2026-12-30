@@ -242,7 +242,7 @@ async def test_connections(call, tracker):  # noqa: F811
     assert {one["name"]: one["mode"] for one in now["tools"]}[off[0]] == "ask"
     await call(ADMIN, "PATCH", f"{path}/tools", 400, tools={"nothing": "ask"})
     await call(ADMIN, "PATCH", f"{path}/tools", 422, tools={off[0]: "sometimes"})
-    [listed] = await call(ANN, "GET", "/connections")
+    listed = (await call(ANN, "GET", "/connections"))[-1]
     assert [one["name"] for one in listed["tools"]] == [off[0]]
     await call(ADMIN, "DELETE", path, 204)
     await call(ADMIN, "GET", path, 404)

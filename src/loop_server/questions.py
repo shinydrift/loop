@@ -12,7 +12,7 @@ from loop_server.custom import CHANGES_KNOWLEDGE, AgentRemoved, CustomAgents, wa
 from loop_server.guard import connection_of
 from loop_server.manage import what_changes
 from loop_server.schedules import IN_REACH
-from loop_server.services import CHANGE_PREFIX, service_of
+from loop_server.services import CHANGE_PREFIX, service_of, title_of
 from loop_server.traces import ITSELF, NAME
 from loop_server.wording import lines, value
 
@@ -113,7 +113,9 @@ def question_for(tool: str) -> str:
     if tool.startswith(CHANGE_PREFIX):
         return "shall I make this change?"
     if connection := connection_of(tool):
-        return f"may I use `{tool.removeprefix(connection)[2:]}` of {connection} with this?"
+        return (
+            f"may I use `{tool.removeprefix(connection)[2:]}` of {title_of(connection)} with this?"
+        )
     if service := service_of(tool):
         return f"may I look this up in {service} with your access?"
     return QUESTIONS.get(tool) or f"may I use `{tool}` with this?"

@@ -18,6 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from loop_server import offers
 from loop_server.connection_admin import CHANGES as CONNECTION_CHANGES
 from loop_server.connection_admin import ConnectionAdmin
+from loop_server.custom import ACCESS as AGENT_CHANGES
 from loop_server.custom import MAX_SKILLS, By, CustomAgents, Person, Refused
 from loop_server.db import RunQueue, clean
 from loop_server.guard import Access, NotPossible, current_run_id
@@ -415,7 +416,10 @@ class Rules:
             return await self.tuning.refusal(by, tool_name, args)
         if tool_name in ACCESS:
             return await self.admin.refusal(by, tool_name, args)
-        return await self.agents.refusal(by, tool_name, args)
+        if tool_name in AGENT_CHANGES:
+            return await self.agents.refusal(by, tool_name, args)
+        # A tool that asks because an admin wants it to, such as run_python.
+        return None
 
     async def preview(self, by: By, tool_name: str, args: dict[str, Any]) -> dict[str, Any] | None:
         if tool_name == "change_agent":

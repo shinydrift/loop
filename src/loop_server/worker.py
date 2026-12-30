@@ -160,16 +160,15 @@ class Worker:
         others: Mapping[str, CompiledStateGraph] | None = None,
         build_custom: Callable[..., Awaitable[Built]] | None = None,
         models: Models | None = None,
-        build_itself: Callable[[BaseChatModel], CompiledStateGraph] | None = None,
+        build_itself: Callable[[BaseChatModel | None], Awaitable[CompiledStateGraph]] | None = None,
     ) -> None:
         """models: those that admins can choose from.
-        build_itself: makes the assistant with one of them."""
+        build_itself: makes the assistant as it is now, with one of them or the usual one."""
         self.queue = queue
         self.agents = {"assistant": agent, **(others or {})}
         self.build_custom = build_custom
         self.models = models
         self.build_itself = build_itself
-        self.itself_with: dict[str, CompiledStateGraph] = {}
         self.tuning = Tuning(queue.pool)
         self.settings = settings
         self.price = settings.price()
@@ -312,10 +311,9 @@ class Worker:
             # A run whose agent is missing fails. It must not reach the general one, which has
             # more tools.
             agent = self.agents.get(run.agent)
-            if chosen and self.build_itself:
-                if chosen not in self.itself_with:
-                    self.itself_with[chosen] = self.build_itself(self.models.get(chosen))
-                agent = self.itself_with[chosen]
+            if run.agent == "assistant" and self.build_itself:
+                # Each time, as an admin may have changed how its tools can be used.
+                agent = await self.build_itself(self.models.get(chosen) if chosen else None)
             if run.agent == "assistant" and self.build_custom:
                 knows = await whom_to_ask(self.custom, run.requested_by)
                 knows += await self.itself.as_text()

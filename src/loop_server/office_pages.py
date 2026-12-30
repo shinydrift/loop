@@ -310,11 +310,11 @@ def to_you(text: str) -> str:
     for theirs, yours in (
         (
             "They can renew it by sending this message",
-            "Renew it under Connections, or tell loop in Slack",
+            "Renew it under Tools, or tell loop in Slack",
         ),
         (
             "They can do it by sending this message",
-            "Do it under Connections, or tell loop in Slack",
+            "Do it under Tools, or tell loop in Slack",
         ),
         ("They have not connected", "You have not connected"),
         ("Their ", "Your "),

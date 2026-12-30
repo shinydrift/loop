@@ -69,6 +69,10 @@ def make_worker(queue, settings, models):
             return build_agents(model, queue, models=models)
 
         built, custom = build(model), CustomBuilder(model, queue)
+
+        async def itself(chosen):
+            return build(chosen or model)["assistant"]
+
         return Worker(
             queue,
             built["assistant"],
@@ -76,7 +80,7 @@ def make_worker(queue, settings, models):
             built,
             custom.build,
             models,
-            lambda model: build(model)["assistant"],
+            itself,
         )
 
     return make
@@ -254,8 +258,11 @@ async def test_a_plan_still_serves_only_its_person(queue, settings, agents, tuni
     models = Models(settings, lambda _: cheap)
     await tuning.set_model(None, PLAN, ADA)
     usual = build_agent(ScriptedModel(), AsyncPostgresSaver(queue.pool), queue, [])
-    itself = build_agent(cheap, AsyncPostgresSaver(queue.pool), queue, [])
-    worker = Worker(queue, usual, settings, None, None, models, lambda _: itself)
+
+    async def make_itself(_):
+        return build_agent(cheap, AsyncPostgresSaver(queue.pool), queue, [])
+
+    worker = Worker(queue, usual, settings, None, None, models, make_itself)
     async with serving(worker):
         [mine] = await finish(queue, await queue.enqueue("hi", requested_by=ALICE))
         [other] = await finish(queue, await queue.enqueue("hi", requested_by=BOB))

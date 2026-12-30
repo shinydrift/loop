@@ -64,7 +64,7 @@ const GROUPS = [
     pages: [
       { title: "Agents", path: "/agents", icon: BotIcon },
       { title: "Skills", path: "/skills", icon: GraduationCapIcon },
-      { title: "Connections", path: "/connections", icon: PlugIcon },
+      { title: "Tools", path: "/connections", icon: PlugIcon },
     ],
   },
   {

@@ -187,7 +187,15 @@ class ToolView(BaseModel):
 
 
 class ConnectionView(BaseModel):
+    """A connection to another system, or tools that loop brings, with "built_in" as sign_in."""
+
     name: str
+    title: str
+    # The system that it is listed under.
+    group: str
+    about: str
+    # Whether this server has what they need, such as a Loom.
+    is_ready: bool
     url: str
     links_to: str | None
     sign_in: str
@@ -556,6 +564,10 @@ def _connection(link: Link) -> ConnectionView:
     one = link.connection
     return ConnectionView(
         name=one.name,
+        title=link.title,
+        group=link.group,
+        about=link.about,
+        is_ready=link.is_ready,
         url=one.url,
         links_to=one.links_to,
         sign_in=one.sign_in,

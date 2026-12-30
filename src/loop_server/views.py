@@ -265,6 +265,7 @@ def _choices(choices: Sequence[Choice], can_change: bool) -> list[Data]:
             "about": one.about,
             "rule": one.rule,
             "is_on": one.is_on,
+            "group": one.group,
         }
         for one in choices
         if can_change or one.is_on
@@ -757,6 +758,12 @@ def _connected(link: Connected) -> Data:
     on = [tool for tool in link.tools if tool.mode != OFF]
     return {
         "name": link.connection.name,
+        "title": link.title,
+        "about": link.about,
+        "group": link.group,
+        "is_own": link.is_own,
+        "can_go": link.can_go,
+        "is_ready": link.is_ready,
         "url": link.connection.url,
         "links_to": link.connection.links_to or "",
         "added_by": link.connection.added_by,
@@ -792,7 +799,11 @@ def _account(visitor: Visitor, one: Account) -> Data:
 
 def _connection(visitor: Visitor, link: Connected, mine: Account | None, redirect: str) -> Data:
     modes = [{"value": OFF, "label": "Off"}]
-    modes += [{"value": mode, "label": text.capitalize()} for mode, text in MODES.items()]
+    modes += [
+        {"value": mode, "label": text.capitalize()}
+        for mode, text in MODES.items()
+        if mode in link.modes
+    ]
     return {
         **_connected(link),
         "problem": link.problem,
@@ -803,6 +814,7 @@ def _connection(visitor: Visitor, link: Connected, mine: Account | None, redirec
         "tools": [
             {
                 "name": tool.name,
+                "title": show_hidden(tool.title),
                 "about": show_hidden(tool.about),
                 "mode": tool.mode,
                 "set_by": tool.set_by,

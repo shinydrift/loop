@@ -13,6 +13,7 @@ from test_personal import (  # noqa: F401
     ALICE,
     BOB,
     ISSUES,
+    LIST_ISSUES,
     NOTE,
     github,
     mcp,
@@ -24,6 +25,7 @@ from test_worker import finish, serving
 
 from loop_server.agents import CustomBuilder, build_agents
 from loop_server.asking import whom_to_ask
+from loop_server.connections import Connections
 from loop_server.custom import CustomAgents
 from loop_server.db import MAX_ASKED
 from loop_server.memory import Memory
@@ -53,7 +55,8 @@ def asker(**options):
 
 def make_worker(queue, settings, model, its_model, **parts):
     agents = build_agents(model, queue, parts.get("sign_ins"), written=parts.get("written"))
-    builder = CustomBuilder(its_model, queue, **parts)
+    connected = Connections(queue.pool, parts.pop("sign_ins", None), internal=["127.0.0.1"])
+    builder = CustomBuilder(its_model, queue, connected=connected, **parts)
     return Worker(queue, agents["assistant"], settings, agents, builder.build)
 
 
@@ -187,7 +190,7 @@ async def test_what_an_agent_found_for_someone_stays_theirs(
     settings = settings.model_copy(update={"max_day_usd": 50})
     await make_agent(queue, "handbook", ["github"])
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
-    its_model = Teller(steps=["list_issues"], args=ISSUES, seen=[])
+    its_model = Teller(steps=[LIST_ISSUES], args=ISSUES, seen=[])
     async with serving(make_worker(queue, settings, asker(), its_model, sign_ins=sign_ins)):
         first = await queue.enqueue("issues?", requested_by=ALICE)
         [first] = await finish(queue, first)
@@ -216,11 +219,11 @@ async def test_someone_elses_agent_still_asks_before_it_uses_access(
     await sign_ins.save(BOB, "b", {"access_token": "bobs"})
     await Memory(queue.pool).add(BOB, "Bob likes frogs.")
     model = asker()
-    its_model = Teller(steps=["list_issues"], args=ISSUES, seen=[])
+    its_model = Teller(steps=[LIST_ISSUES], args=ISSUES, seen=[])
     async with serving(make_worker(queue, settings, model, its_model, sign_ins=sign_ins)):
         run = await queue.enqueue("issues?", requested_by=BOB)
         action = await pending(queue, run)
-        assert mcp == [] and action.tool == "list_issues"
+        assert mcp == [] and action.tool == LIST_ISSUES
         await queue.decide(action.run_id, action.id, False, decided_by=BOB)
         [run] = await finish(queue, run)
     assert mcp == [] and "declined" in run.output

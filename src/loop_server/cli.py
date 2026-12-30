@@ -18,7 +18,7 @@ from langgraph.graph.state import CompiledStateGraph
 from psycopg.errors import UndefinedTable
 
 from loop_server import conversations, email, evals, pulls, scores
-from loop_server.agents import CustomBuilder, build_agents
+from loop_server.agents import CustomBuilder, build_agents, build_itself, its_github
 from loop_server.api import create_app
 from loop_server.cases import Cases
 from loop_server.check import problem_with
@@ -46,6 +46,7 @@ from loop_server.signin import GMAIL, make_sign_ins
 from loop_server.skills import make_skills
 from loop_server.slack import run_slack
 from loop_server.supervise import WATCHED
+from loop_server.toolbox import Toolbox
 from loop_server.ui import create_ui
 from loop_server.worker import Worker
 
@@ -69,10 +70,14 @@ async def run_worker(settings: Settings) -> None:
         parts = (sign_ins, settings.sandbox_folder, loom, known, written, shared, connected)
         models = Models(settings)
 
-        def build(model: BaseChatModel) -> dict[str, CompiledStateGraph]:
-            return build_agents(model, queue, *parts, settings.assistant_skills, models)
+        own = (*parts, settings.assistant_skills, models)
 
-        agents, custom = build(model), CustomBuilder(model, queue, *parts)
+        async def itself(other: BaseChatModel | None) -> CompiledStateGraph:
+            github = await its_github(connected) if sign_ins and sign_ins.github else []
+            modes = await Toolbox(pool).modes()
+            return build_itself(other or model, queue, *own, github, modes)
+
+        agents, custom = build_agents(model, queue, *own), CustomBuilder(model, queue, *parts)
         tests = Runner(pool, settings, models, shared, loom, known, written, connected)
         testing = asyncio.create_task(tests.serve(stop))
         await Worker(
@@ -82,7 +87,7 @@ async def run_worker(settings: Settings) -> None:
             agents,
             custom.build,
             models,
-            lambda model: build(model)["assistant"],
+            itself,
         ).serve(stop)
         await testing
 

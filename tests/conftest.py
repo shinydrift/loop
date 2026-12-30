@@ -6,7 +6,7 @@ import pytest_asyncio
 from scripted import SCRIPTED
 
 from loop_server.config import Settings
-from loop_server.db import RunQueue, migrate, open_pool
+from loop_server.db import RunQueue, add_github, migrate, open_pool
 
 # Tests empty this database, so it has its own variable and must be named *_test.
 DATABASE_URL = os.environ.get(
@@ -35,9 +35,11 @@ async def queue(database_url):
                 "visits, api_keys, leavers, custom_agents, custom_agent_versions, "
                 "agent_offers, skill_versions, "
                 "assistant_versions, limit_versions, model_versions, sign_ins, "
-                "sign_in_links, connections, connection_tools, "
+                "sign_in_links, connections, connection_tools, tool_modes, "
                 "checkpoints, checkpoint_blobs, checkpoint_writes"
             )
+            # As on every server.
+            await add_github(conn)
         yield RunQueue(pool)
 
 

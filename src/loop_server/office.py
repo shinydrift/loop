@@ -8,25 +8,29 @@ is first shown in full. It is made once the person agrees, if it would still be 
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from psycopg.rows import class_row
 
 from loop_server.admin import Admin, Itself, Rules
 from loop_server.config import Settings
 from loop_server.connection_admin import SIGN_INS, ConnectionAdmin
-from loop_server.connections import MODES, Connection, Connections, kept, of_connection
+from loop_server.connections import MODES, Connection, Connections, is_of, kept
 from loop_server.custom import Person, Refused
+from loop_server.db import SHIPPED
 from loop_server.desk import Change, Choice, Desk, Review
 from loop_server.guard import NotPossible
 from loop_server.roles import ROLES
+from loop_server.signin import GITHUB
 from loop_server.skills import MAIN, BadSkill, File, Header, Package, as_file
+from loop_server.toolbox import SETS
 from loop_server.traces import ITSELF
 from loop_server.tuning import LIMITS, dollars
 from loop_server.visits import Visitor
-from loop_server.wording import changed_lines
+from loop_server.wording import changed_lines, label
 
 OFF = "off"
 CHANGED_MEANWHILE = "Somebody else changed this since you opened the page. Look at it again."
@@ -55,6 +59,10 @@ TITLES = {
     "switch_connection_tools": ("Switch tools of {name}", "Save it"),
     "answer_email_offer": ("Change the agent for your email", "Answer"),
 }
+
+
+# In place of a kind of sign-in, for the tools that loop brings.
+BUILT_IN = "built_in"
 
 
 @dataclass(frozen=True)
@@ -125,10 +133,14 @@ class Tool:
     takes: str = ""
     seen: str = ""
 
+    @property
+    def title(self) -> str:
+        return label(self.name)
+
 
 @dataclass(frozen=True)
 class Link:
-    """A connection to another system."""
+    """A connection to another system, or a set of tools that loop brings."""
 
     connection: Connection
     sign_in: str
@@ -136,6 +148,25 @@ class Link:
     tools: list[Tool]
     # Why the tools that are off are not known.
     problem: str = ""
+    about: str = ""
+    group: str = ""
+    # Whether this server has what they need.
+    is_ready: bool = True
+    # What an admin can choose for each tool, besides off.
+    modes: tuple[str, ...] = tuple(MODES)
+
+    @property
+    def is_own(self) -> bool:
+        """Whether loop brings these tools."""
+        return self.connection.sign_in == BUILT_IN
+
+    @property
+    def title(self) -> str:
+        return SETS[self.connection.name].title if self.is_own else self.connection.title
+
+    @property
+    def can_go(self) -> bool:
+        return self.connection.sign_in not in (BUILT_IN, GITHUB)
 
 
 class Office:
@@ -251,10 +282,50 @@ class Office:
         )
 
     async def links(self) -> list[Link]:
-        return [await self._link(one) for one in await self.connections.all()]
+        """All tools that there are, in the same order as where an agent is given them."""
+        links = [await self._link(one) for one in await self.connections.all()]
+        links.sort(key=lambda one: one.connection.name != "github")
+        own = [await self._own(name) for name in SETS]
+        return [*links[:1], *own, *links[1:]]
+
+    async def _own(self, name: str) -> Link:
+        one, needs = SETS[name], SETS[name].needs
+        tools = [
+            Tool(
+                name=tool.name,
+                about=tool.about,
+                mode=tool.mode,
+                set_by=tool.set_by,
+                only_reads=tool.only_reads,
+                has_changed=False,
+                is_there=True,
+                takes=tool.takes,
+                seen=_digest({"tool": tool.calls}),
+            )
+            for tool in await self.agents.toolbox.tools(name)
+        ]
+        # In place of a connection, so that everything about both is the same.
+        itself = Connection(UUID(int=0), name, "", BUILT_IN, None, ITSELF)
+        agents = await self._agents_with(name)
+        return Link(
+            *(itself, "part of loop", agents, tools),
+            about=one.about,
+            group=one.group,
+            is_ready=not needs or bool(getattr(self.settings, needs)),
+            modes=tuple(one.modes),
+        )
+
+    async def _agents_with(self, name: str) -> list[str]:
+        return [
+            agent.name
+            for agent in await self.agents.all()
+            if agent.is_shown_to(None) and any(is_of(one, name) for one in agent.tools)
+        ]
 
     async def link(self, visitor: Visitor, name: str) -> Link:
         """With the tools that are off too, for an admin who is signed in there."""
+        if name in SETS:
+            return await self._own(name)
         connection = await self.connections.named(name)
         if connection is None:
             raise Refused(f"There is no connection {name}.")
@@ -264,12 +335,13 @@ class Office:
         try:
             offered = await self.connecting.offered(connection, visitor.person)
         except Refused as error:
-            return Link(connection, found.sign_in, found.agents, found.tools, str(error))
+            return replace(found, problem=str(error))
         on, tools = {one.name: one for one in found.tools}, []
         for tool in offered.values():
             there, seen = on.pop(tool.name, None), _digest(kept(tool))
             # Also before an agent's work brings that to light.
             is_other = bool(there and (there.has_changed or there.seen != seen))
+            is_other = is_other and there.set_by != SHIPPED
             tools.append(
                 Tool(
                     name=tool.name,
@@ -286,7 +358,7 @@ class Office:
             )
         gone = [Tool(**{**vars(one), "is_there": False}) for one in on.values()]
         tools = sorted([*tools, *gone], key=lambda one: (one.mode == OFF, one.name))
-        return Link(connection, found.sign_in, found.agents, tools)
+        return replace(found, tools=tools)
 
     async def _link(self, connection: Connection) -> Link:
         tools = [
@@ -296,7 +368,7 @@ class Office:
                 # One that the service changed is off until an admin looks at it again.
                 mode=OFF if one.changed_to else one.mode,
                 set_by=one.set_by,
-                only_reads=False,
+                only_reads=one.is_shipped,
                 has_changed=one.changed_to is not None,
                 is_there=True,
                 takes=_takes(one.tool),
@@ -304,13 +376,13 @@ class Office:
             )
             for one in await self.connections.approved(connection)
         ]
-        agents = [
-            agent.name
-            for agent in await self.agents.all()
-            if agent.is_shown_to(None) and any(of_connection(t, connection) for t in agent.tools)
-        ]
+        agents = await self._agents_with(connection.name)
         how = SIGN_INS[connection.sign_in].format(name=connection.name)
-        return Link(connection, how.partition(",")[0], agents, tools)
+        return Link(
+            *(connection, how.partition(",")[0], agents, tools),
+            about=connection.about,
+            group=connection.title,
+        )
 
     # What people change. All of it raises Refused.
 
@@ -363,7 +435,7 @@ class Office:
         change, args = "switch_connection_tools", {"name": connection, mode: [tool]}
         shown = await self._look(visitor, change, args)
         # Nobody should let agents use a tool that is not the one they read about.
-        if (new := shown["tools"][tool]) and _digest(new["tool"]) != seen:
+        if (new := shown.get("tools", {}).get(tool)) and _digest(new["tool"]) != seen:
             raise Refused("The service changed this tool since you opened the page. Look again.")
         await self.connecting.change(Person(visitor.person), change, args, shown)
 

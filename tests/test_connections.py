@@ -235,6 +235,11 @@ async def make_agent(queue, agents, person=ALICE, **changes):
     return made
 
 
+async def others(connected):
+    """Without GitHub, which every server has."""
+    return [one.name for one in await connected.all() if one.name != "github"]
+
+
 # What admins do
 
 
@@ -267,7 +272,7 @@ async def test_an_admin_connects_a_system_and_chooses_tools(tracker, agents, do,
     listed = await do(BOB, "list_connections", list_connections={})
     assert "Tools on: create_ticket" in listed.results[0]
     done = await do(ADA, "remove_connection", remove_connection={"name": "tracker"})
-    assert "Agents that have it: none yet" in done.asked[0] and await connected.all() == []
+    assert "Agents that have it: none yet" in done.asked[0] and await others(connected) == []
 
 
 @pytest.mark.parametrize(
@@ -284,7 +289,7 @@ async def test_an_admin_connects_a_system_and_chooses_tools(tracker, agents, do,
 async def test_what_cannot_be_connected(agents, do, connected, person, name, url, reason):
     done = await do(person, "add_connection", add_connection={"name": name, "url": url})
     assert done.asked == [] and reason in done.results[0]
-    assert await connected.all() == []
+    assert await others(connected) == []
 
 
 async def test_an_address_that_leads_on_or_has_no_server(tracker, connected, agents, do):
@@ -293,7 +298,7 @@ async def test_an_address_that_leads_on_or_has_no_server(tracker, connected, age
         args = {"name": "tracker", "url": f"{tracker.url}/{path}"}
         done = await do(ADA, "add_connection", add_connection=args)
         assert reason in done.results[0]
-    assert await connected.all() == []
+    assert await others(connected) == []
 
 
 async def test_what_is_saved_is_what_the_admin_saw(tracker, connected, add, do, queue, agents):
@@ -548,7 +553,9 @@ async def test_an_app_that_an_admin_set_up_by_hand(tracker, connected, agents, c
     await fill_in(chat, "UALICE", message, id="made-by-hand", secret="top-secret")
     link = await connected.start_link(made, ALICE)
     assert parse_qs(urlsplit(link).query)["client_id"] == ["made-by-hand"]
-    stored = await (await sql(queue, "select app from connections")).fetchone()
+    stored = await (
+        await sql(queue, "select app from connections where name = 'tracker'")
+    ).fetchone()
     assert b"top-secret" not in bytes(stored["app"])
     state = parse_qs(urlsplit(link).query)["state"][0]
     _, verifier = await connected.sign_ins.take_link(state, made.service)

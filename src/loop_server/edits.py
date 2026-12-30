@@ -52,7 +52,7 @@ class Edits:
         try:
             person = await person_of(self.queue.pool, run_id)
             # Even the reason why something cannot be done says something about the data.
-            await make_private(self.queue.pool, run_id, person)
+            await make_private(self.queue.pool, run_id, person, "loom")
             result = await self._run(tool_name, args, person, only_look=True)
             if result["status"] != "previewed":
                 raise NotPossible(_reasons(result))

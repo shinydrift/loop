@@ -19,19 +19,22 @@ from test_custom import ask, sql
 from test_slack import slack  # noqa: F401
 from test_worker import finish, serving
 
-from loop_server import leavers, services
-from loop_server.agents import CustomBuilder, build_agents
+from loop_server import leavers
+from loop_server.agents import CustomBuilder, build_agents, build_itself, its_github
 from loop_server.config import Settings
+from loop_server.connections import Connections
 from loop_server.conversations import Conversations
 from loop_server.custom import CustomAgents
 from loop_server.memory import Memory
 from loop_server.schedules import Schedules
 from loop_server.signin import GitHubSignIn, NotConnected, SignIns
 from loop_server.slack import Members, forget_leavers, make_app, make_client
+from loop_server.toolbox import Toolbox
 from loop_server.worker import Worker
 
 ALICE, BOB = "alice@acme.test", "bob@acme.test"
 KEY = Fernet.generate_key().decode()
+LIST_ISSUES = "github__list_issues"
 ISSUES = {"owner": "acme", "repo": "shop"}
 # GitHub refuses calls that do not have these in the headers too.
 InOwner = Annotated[str, Field(json_schema_extra={"x-mcp-header": "owner"})]
@@ -98,8 +101,12 @@ def sign_ins(queue, github):
     return SignIns(queue.pool, KEY, GitHubSignIn("app", github.url, github.url))
 
 
+async def point_github(queue, url):
+    await sql(queue, "update connections set url = %s where name = 'github'", url)
+
+
 @pytest_asyncio.fixture
-async def mcp(monkeypatch):
+async def mcp(queue):
     """GitHub's MCP server, reached over HTTP. Remembers whose token came with each call."""
     server = FastMCP("github")
     seen = []
@@ -118,19 +125,24 @@ async def mcp(monkeypatch):
     while not running.started:
         await asyncio.sleep(0.02)
     port = running.servers[0].sockets[0].getsockname()[1]
-    real = services.github_tools
-    url = f"http://127.0.0.1:{port}/mcp"
-    monkeypatch.setattr(services, "github_tools", lambda pool, signs: real(pool, signs, url))
+    await point_github(queue, f"http://127.0.0.1:{port}/mcp")
     yield seen
     running.should_exit = True
     await task
 
 
 def make_worker(queue, settings, sign_ins, model=None, its_model=None):
-    model = model or ScriptedModel(steps=["list_issues"], args=ISSUES)
+    model = model or ScriptedModel(steps=[LIST_ISSUES], args=ISSUES)
+    connected = Connections(queue.pool, sign_ins, internal=["127.0.0.1"])
     agents = build_agents(model, queue, sign_ins)
-    builder = CustomBuilder(its_model or model, queue, sign_ins)
-    return Worker(queue, agents["assistant"], settings, agents, builder.build)
+    builder = CustomBuilder(its_model or model, queue, connected=connected)
+
+    async def itself(_):
+        github = await its_github(connected) if sign_ins else []
+        modes = await Toolbox(queue.pool).modes()
+        return build_itself(model, queue, sign_ins, connected=connected, github=github, modes=modes)
+
+    return Worker(queue, agents["assistant"], settings, agents, builder.build, build_itself=itself)
 
 
 async def tool_results(queue):
@@ -244,8 +256,10 @@ async def test_each_person_gets_their_own_access(queue, settings, github, sign_i
 
 async def test_what_github_wants_in_the_headers_is_sent(queue, settings, sign_ins, mcp):
     # loop's own copy of the tool says nothing about headers. Only GitHub's list does.
-    [ours] = [tool for tool in services.GITHUB_TOOLS if tool.name == "list_issues"]
-    assert "x-mcp-header" not in str(ours.input_schema)
+    connected = Connections(queue.pool)
+    there = await connected.approved(await connected.named("github"))
+    [ours] = [one for one in there if one.name == "list_issues"]
+    assert "x-mcp-header" not in str(ours.tool)
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     async with serving(make_worker(queue, settings, sign_ins)):
         await finish(queue, await queue.enqueue("issues?", requested_by=ALICE))
@@ -253,21 +267,20 @@ async def test_what_github_wants_in_the_headers_is_sent(queue, settings, sign_in
 
 
 @pytest.mark.parametrize("status", [401, 500])
-async def test_when_github_does_not_answer(queue, settings, sign_ins, monkeypatch, status):
+async def test_when_github_does_not_answer(queue, settings, sign_ins, status):
     async def refuse(_):
         return web.Response(status=status, text="alices")
 
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", refuse)
-    real = services.github_tools
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     async with TestServer(app) as server:
-        url = str(server.make_url("/mcp"))
-        monkeypatch.setattr(services, "github_tools", lambda pool, signs: real(pool, signs, url))
+        await point_github(queue, str(server.make_url("/mcp")))
         async with serving(make_worker(queue, settings, sign_ins)):
             [run] = await finish(queue, await queue.enqueue("issues?", requested_by=ALICE))
     [result] = await tool_results(queue)
-    assert run.status == "succeeded" and "did not answer" in result and "alices" not in result
+    assert run.status == "succeeded" and "alices" not in result
+    assert ("no longer accepts" if status == 401 else "did not answer") in result
 
 
 async def test_each_message_in_a_conversation_uses_the_senders_access(
@@ -319,7 +332,7 @@ async def test_custom_agents_and_schedules_use_the_right_persons_access(
 
 async def test_a_failing_service_does_not_end_the_run(queue, settings, sign_ins, mcp):
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
-    model = ScriptedModel(steps=["list_issues"], args={**ISSUES, "repo": "broken"})
+    model = ScriptedModel(steps=[LIST_ISSUES], args={**ISSUES, "repo": "broken"})
     async with serving(make_worker(queue, settings, sign_ins, model)):
         [run] = await finish(queue, await queue.enqueue("x", requested_by=ALICE))
     assert run.status == "succeeded"
@@ -331,7 +344,7 @@ async def test_tools_are_only_offered_when_sign_in_is_set_up(queue, settings, si
         model = ScriptedModel(offered=[])
         async with serving(make_worker(queue, settings, with_sign_ins, model)):
             await finish(queue, await queue.enqueue("hi"))
-        assert ("list_issues" in model.offered) == offered
+        assert (LIST_ISSUES in model.offered) == offered
 
 
 async def test_what_ends_when_someone_leaves(queue, slack, sign_ins):  # noqa: F811
@@ -393,8 +406,8 @@ async def test_someone_elses_agent_asks_once_before_it_reads_github_as_me(
         await chat.event("UALICE", "triage: look", "D1", ts="5.0")
         [question] = await chat.said("D1")
         [shown] = chat.calls["chat.postMessage"]
-        assert "in GitHub with your access" in question
-        assert "bob@acme.test wrote the instructions" in str(shown)
+        assert "`list_issues` of GitHub" in question
+        assert "with your account there" in str(shown)
         assert mcp == []
         await chat.click("UALICE", shown, "approve")
         await chat.said("D1", 2)
@@ -404,7 +417,7 @@ async def test_someone_elses_agent_asks_once_before_it_reads_github_as_me(
         # A new version has to ask again.
         await agents.save(await ask(queue, BOB, "C9"), {**job, "instructions": "y"})
         await chat.event("UALICE", "triage: again", "D1", ts="7.0")
-        assert "in GitHub with your access" in (await chat.said("D1", 4))[-1]
+        assert "`list_issues` of GitHub" in (await chat.said("D1", 4))[-1]
         assert len(mcp) == 2
         # One that was removed before the question got to Slack does not hold up the others.
         await sql(queue, "update custom_agents set removed_at = now()")
@@ -412,7 +425,7 @@ async def test_someone_elses_agent_asks_once_before_it_reads_github_as_me(
         await chat.said("D1", 5)
         # The answer to Bob, in another channel, can come before or after it.
         to_alice = [post for post in chat.calls["chat.postMessage"] if post["channel"] == "D1"]
-        assert "was removed" in str(to_alice[-1])
+        assert len(to_alice) == 4 + 1 and "list_issues" in str(to_alice[-1])
 
 
 def test_settings_need_a_good_key():
@@ -454,7 +467,7 @@ async def test_after_reading_github_notes_and_schedules_need_a_yes(queue, settin
     memory = Memory(queue.pool)
     kept = await memory.add(ALICE, "Likes tea.")
     model = ScriptedModel(
-        steps=["remember", "list_issues", "remember", "schedule_task", "forget"],
+        steps=["remember", LIST_ISSUES, "remember", "schedule_task", "forget"],
         args=ISSUES,
         args_of={"remember": NOTE, "schedule_task": HOURLY, "forget": {"note_id": kept.id}},
     )
@@ -511,9 +524,7 @@ async def test_an_agent_on_a_schedule_does_not_wait_for_a_yes_nobody_can_give(
     await sql(queue, "update runs set status = 'stopped', finished_at = now()")
     await sql(queue, "update custom_agents set next_at = now() - interval '1 day'")
     assert await agents.fire_due()
-    model = ScriptedModel(
-        steps=["list_issues", "remember"], args=ISSUES, args_of={"remember": NOTE}
-    )
+    model = ScriptedModel(steps=[LIST_ISSUES, "remember"], args=ISSUES, args_of={"remember": NOTE})
     async with serving(make_worker(queue, settings, sign_ins, model)):
         cur = await sql(queue, "select id from runs where post_to is not null")
         [run] = await finish(queue, await queue.get((await cur.fetchone())["id"]))
@@ -551,7 +562,7 @@ async def test_slack_shows_what_would_be_forgotten_and_limits_links(
     await sign_ins.save(ALICE, "a", {"access_token": "alices"})
     note = await Memory(queue.pool).add(ALICE, "Likes tea.")
     model = ScriptedModel(
-        steps=["list_issues", "forget"], args=ISSUES, args_of={"forget": {"note_id": note.id}}
+        steps=[LIST_ISSUES, "forget"], args=ISSUES, args_of={"forget": {"note_id": note.id}}
     )
     async with serving(make_worker(queue, settings, sign_ins, model)):
         for channel, shown in (("D1", True), ("C1", False)):

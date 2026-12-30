@@ -154,7 +154,7 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
               {data.reads_strangers
                 ? "Text that strangers wrote starts this agent, so only an admin can give it tools."
                 : data.tools.length
-                  ? "“Others” are all but the person who saved the agent last."
+                  ? "When someone else uses this agent, it asks them before it uses their accounts or notes."
                   : "None"}
             </CardDescription>
             {data.warning && (

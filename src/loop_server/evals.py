@@ -36,7 +36,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from loop_server import email, memory, pulls, simulated
 from loop_server.agent import build_agent
-from loop_server.agents import CustomBuilder, build_agents
+from loop_server.agents import CustomBuilder, build_agents, its_github
 from loop_server.asking import SENDER
 from loop_server.config import Settings
 from loop_server.connections import Connections
@@ -237,6 +237,8 @@ class Reach:
     # Of these only the tools, which reach nothing. See standins.py.
     business: Loom | None = None
     connected: Connections | None = None
+    # How admins want the tools of loop to be used. See toolbox.py.
+    modes: Mapping[str, str] = field(default_factory=dict)
     # These can only be read, so they are the real ones.
     written: Documents | None = None
     # What each agent knows, and the agents that cases can name.
@@ -907,7 +909,7 @@ def _check(
         for helper in case.agents:
             if not helper.instructions and helper.name not in reach.team:
                 raise BadCase(f"{name}: the team has no agent {helper.name}. Say what it does.")
-            if unknown := set(helper.tools) - set(TOOLS):
+            if unknown := set(helper.tools) - {*TOOLS, "github"}:
                 raise BadCase(f"{name}: there is no tool {', '.join(sorted(unknown))}.")
 
 
@@ -983,15 +985,21 @@ class CaseBuilder(CustomBuilder):
         super().__init__(
             *(model, queue, None, settings.sandbox_folder, reach.business),
             *(Kept(reach.knows), reach.written, shared),
-            Offered(stand_in, reach.connected) if stand_in and reach.connected else None,
         )
-        for name in ("github", "loom", "loom_changes"):
+        # Which tools there are, and how they may be used, is as on this server.
+        there = reach.connected or Connections(queue.pool)
+        self.connected = Offered(stand_in, there) if stand_in else None
+        self.modes = reach.modes
+        for name in ("loom", "loom_changes"):
             self.tools[name] = stand_in.wrap(self.tools[name]) if stand_in else []
         self.tools["knowledge"] = [saves_nothing(tool) for tool in self.tools["knowledge"]]
         self.changes = None
 
     async def _agent(self, key: str, person: str | None) -> CustomAgent:
         return replace(await super()._agent(key, person), owner=person, saved_by=person)
+
+    async def _modes(self) -> Mapping[str, str]:
+        return self.modes
 
     async def _preview(self, run_id: UUID, tool_name: str, args: dict[str, Any]) -> None:
         """Nobody looks at it, and it would come from the real system."""
@@ -1011,12 +1019,15 @@ async def working(
     the team's documents."""
     skills = list(group.skills)
     settings = settings.model_copy(update={"assistant_skills": skills})
+    there = reach.connected or Connections(queue.pool)
+    has_systems = stand_in and group.has_systems
     agents = build_agents(
         *(model, queue),
         sandbox_folder=settings.sandbox_folder,
         shared=shared if skills else None,
         assistant_skills=skills,
-        stand_in=stand_in.wrap if stand_in and group.has_systems else None,
+        github=await its_github(Offered(stand_in, there)) if has_systems else (),
+        modes=reach.modes,
     )
     # Cases that are not for an agent that somebody made go to an example of one.
     saver = AsyncPostgresSaver(queue.pool)
