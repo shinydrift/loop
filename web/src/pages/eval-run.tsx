@@ -13,7 +13,7 @@ import { Form } from "@/components/form"
 import { Markdown } from "@/components/markdown"
 import { Nothing, PageHead, Problem, Stat } from "@/components/parts"
 import { WhatHappened } from "@/components/steps"
-import { Turn } from "@/components/turns"
+import { AnsweredBy, Turn } from "@/components/turns"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -265,12 +265,12 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
                     <Turn
                       key={index}
                       who="Test"
-                      agent={data.agent}
                       asked={{ text: turn.said, isText: turn.is_text }}
                       answer={{ text: turn.answer }}
                     >
                       <WhatHappened
                         steps={turn.steps}
+                        end={<AnsweredBy agent={data.agent} />}
                         note={turn.steps.length ? undefined : "The steps were not kept."}
                       />
                     </Turn>

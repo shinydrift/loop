@@ -5,7 +5,7 @@ import { AgentName } from "@/components/agent"
 import { Form } from "@/components/form"
 import { OutcomeBadge, PageHead } from "@/components/parts"
 import { WhatHappened } from "@/components/steps"
-import { Turn } from "@/components/turns"
+import { AnsweredBy, Turn } from "@/components/turns"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import {
@@ -82,12 +82,9 @@ function Message({ one, data }: { one: One; data: Conversation }) {
       className="scroll-mt-20"
       who={one.person ?? "The team"}
       at={one.at}
-      agent={one.agent}
-      answeredAt={one.answered_at}
       asked={{ text: one.asked, isText: one.asked_is_text, hasLinks: one.has_links }}
       missing="Deleted, as it is old"
       answer={{ text: one.answer, isText: one.answer_is_text, hasLinks: one.has_links }}
-      state={one.outcome !== "Done" && <OutcomeBadge outcome={one.outcome} />}
     >
       {/* What was loaded before it went on is out of date. */}
       <StepsOf
@@ -138,6 +135,11 @@ function StepsOf({
         undefined
       }
       actions={actions}
+      end={
+        <AnsweredBy agent={one.agent} at={one.answered_at}>
+          {one.outcome !== "Done" && <OutcomeBadge outcome={one.outcome} />}
+        </AnsweredBy>
+      }
       onOpen={() => void load()}
     />
   )
@@ -160,7 +162,9 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
         onClick={() => setOpen(true)}
       >
         <ThumbsDownIcon />
-        {turn.bad ? "You marked it as bad" : "Not a good answer"}
+        <span className={turn.bad ? undefined : "max-sm:sr-only"}>
+          {turn.bad ? "You marked it as bad" : "Not a good answer"}
+        </span>
       </Button>
       <Dialog open={isOpen} onOpenChange={setOpen}>
         <DialogContent>
