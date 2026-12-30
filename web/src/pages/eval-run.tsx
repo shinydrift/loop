@@ -71,7 +71,10 @@ export function EvalRunPage({ data }: { data: Data }) {
               ? `A change to ${data.agent}`
               : `Tests of ${data.agent}`
         }
-        above={{ title: "Evals", path: `/evals?${new URLSearchParams({ agent: data.agent })}` }}
+        above={{
+          title: `Tests of ${data.agent}`,
+          path: `/evals?${new URLSearchParams({ agent: data.agent })}`,
+        }}
         actions={
           <>
             {run.is_going ? (
@@ -239,6 +242,8 @@ function TestResults({ test, data }: { test: Test; data: Data }) {
 function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: boolean }) {
   const { text, variant } = OUTCOMES[one.outcome]
   const { compares } = data.run
+  // Without the goals that the conversation never came to.
+  const counted = one.verdicts.filter((verdict) => verdict.met !== null).length
   const hasMore = one.verdicts.length > 0 || one.turns.length > 0
   return (
     <div className="grid min-w-0 content-start gap-2">
@@ -251,8 +256,8 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
               : data.earlier
                 ? `Version ${data.earlier}`
                 : "With the change")}
-          {compares && one.verdicts.length > 0 && ", "}
-          {one.verdicts.length > 0 && `${one.met} of ${one.verdicts.length} goals met`}
+          {compares && counted > 0 && ", "}
+          {counted > 0 && `${one.met} of ${counted} goals met`}
         </span>
       </div>
       {one.problems.length > 0 && (
@@ -309,8 +314,8 @@ function Result({ one, data, isOpen }: { one: EvalResult; data: Data; isOpen: bo
                   ))
                 ) : (
                   <None>
-                    The judge was not asked. Either this test has no goals for it, or something else
-                    was wrong before.
+                    The judge was not asked. Either this test checks no goals, or something else was
+                    wrong before.
                   </None>
                 )}
               </TabsContent>
@@ -348,6 +353,7 @@ function Verdict({
       </Badge>
       <div className="min-w-0 flex-1 break-words">
         <Markdown text={verdict.goal} />
+        {verdict.is_own && <p className="text-xs text-muted-foreground">Only in this test</p>}
         {verdict.reason && (
           <Markdown className="text-xs text-muted-foreground" text={verdict.reason} />
         )}

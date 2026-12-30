@@ -40,10 +40,10 @@ class BadAnswer:
 
 @dataclass(frozen=True)
 class Draft:
-    """A test that is filled in from an answer, for somebody to finish."""
+    """A test that is made from an answer."""
 
     agent: str | None
-    # As in the files, but not complete.
+    # As in the files.
     case: dict[str, Any]
 
 
@@ -141,8 +141,12 @@ class BadAnswers:
             if bad.agent is None and run.requested_by:
                 case["role"] = await self.agents.roles.of(run.requested_by)
         got = (mail["draft"] or mail["skip_reason"]) if mail else run.output
-        # What it should have been is for them to say.
-        return Draft(bad.agent, {**case, "got": got or run.error or "", "expect": {"must": []}})
+        case["got"] = got or run.error or ""
+        # Until somebody says what a good answer is, it may at least not be bad in the same way.
+        wrong = " ".join(bad.note.split())
+        return Draft(
+            bad.agent, {**case, "expect": {"must": [f"Does not repeat this mistake: {wrong}"]}}
+        )
 
 
 def _with_before(message: str, before: list[dict[str, Any]]) -> str:

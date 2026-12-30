@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
@@ -9,12 +10,12 @@ from fastapi.responses import RedirectResponse, Response
 from loop_server.connect import HEADERS
 from loop_server.custom import CustomAgent, Refused
 from loop_server.desk import DAYS, Desk
-from loop_server.eval_pages import RUNS, Tests
+from loop_server.eval_pages import RUNS, Tested, Tests
 from loop_server.forms import Form, first, reader
 from loop_server.visits import Visitor
 
 PATH = "/agents"
-TABS = ("setup", "versions", "knows")
+TABS = ("setup", "goals", "versions", "knows")
 
 
 def add(
@@ -48,11 +49,23 @@ def add(
         form: Form | None = None,
         text: str = "",
     ) -> Response:
+        one = await desk.page(visitor, agent, form)
+        # What only those who may change it get to see.
+        goals, standings, summary = [], [], None
+        if one.row.can_change:
+            goals = await tests.goals.seen(visitor.person)
+            standings = await tests.goals.look(visitor.person)
+            summary = await tests.summary(Tested(agent))
         return page(
             "agent",
             400 if problem else 200,
             visitor,
-            one=await desk.page(visitor, agent, form),
+            one=one,
+            goals=goals,
+            standings=[each for each in standings if each.agent_id == agent.id],
+            tests=summary,
+            can_test=bool(desk.settings.max_eval_usd),
+            reads_answers=bool(desk.settings.max_goal_usd),
             tab=tab,
             all_days=DAYS,
             problem=problem,
@@ -116,12 +129,12 @@ def add(
             return refused(visitor, Refused("There is no such change."), 400)
         tab, make = change
         try:
-            review = await make(desk, visitor, found, form)
+            review = await make(tests if tab == "goals" else desk, visitor, found, form)
         except Refused as error:
             if "auto" in form:
                 return refused(visitor, error, 400)
             kept, text = form if tab == "setup" and "instructions" in form else None, ""
-            if tab == "knows":
+            if tab in ("knows", "goals"):
                 text = first(form, "text")
             return await agent_page(visitor, found, tab, str(error), kept, text)
         if review is None:
@@ -176,6 +189,22 @@ async def _unteach(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form)
     await desk.unteach(visitor, agent, first(form, "text"))
 
 
+async def _goals(tests: Tests, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
+    on, shown = _ids(form.get("goals", [])), _ids(first(form, "shown").split())
+    await tests.goals.choose_for(visitor.person, agent.id, on, shown)
+
+
+async def _goal(tests: Tests, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
+    await tests.goals.add(visitor.person, first(form, "text"), [agent.name])
+
+
+def _ids(texts: list[str]) -> list[UUID]:
+    try:
+        return [UUID(one) for one in texts]
+    except ValueError:
+        raise Refused("There is no such goal.") from None
+
+
 async def _rename(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -> None:
     form["to"] = [await desk.rename(visitor, agent, first(form, "name"))]
 
@@ -199,7 +228,7 @@ async def _agree(desk: Desk, visitor: Visitor, agent: CustomAgent, form: Form) -
 
 
 # What the page saves without another look. All of it can be put back.
-BY_ITSELF = ("setup", "model", "rename", "look")
+BY_ITSELF = ("setup", "model", "rename", "look", "goals")
 
 # By what the form says, the part of the page that it is on, and what makes it. That returns what
 # to look at first, or nothing once it is done.
@@ -215,6 +244,8 @@ CHANGES = {
     "pause": ("setup", _pause),
     "resume": ("setup", _pause),
     "restore": ("versions", _restore),
+    "goals": ("goals", _goals),
+    "goal": ("goals", _goal),
     "teach": ("knows", _teach),
     "unteach": ("knows", _unteach),
 }

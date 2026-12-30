@@ -5,6 +5,7 @@ import re
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -15,6 +16,7 @@ from scripted import ScriptedModel
 
 from loop_server import cli
 from loop_server.evals import BadCase, Case, Shown, evaluate, turns_from
+from loop_server.goals import Goal
 
 ROOT = Path(__file__).parent.parent
 KEPT = "person: yes, in role"
@@ -51,6 +53,7 @@ async def hold(settings, given, agent=None, person=(), judge=(f"1: yes, ok\n{KEP
         settings,
         lambda _: next(models),
         options.pop("max_usd", Decimal(50)),
+        **options,
     )
     return results[0], costs, people, judges
 
@@ -194,3 +197,18 @@ async def test_the_command_tells_void_from_failed(queue, settings, monkeypatch, 
         await run("1: yes\nperson: no, wandered off", "two")
     text = capsys.readouterr().out
     assert "void two" in text and "0 of 1 cases passed" in text and "1 void" in text
+
+
+async def test_a_conversation_is_judged_by_the_goals_of_the_agent(queue, settings):
+    goals = [Goal(uuid4(), text, "ann@acme.test", None) for text in ("is polite", "is right")]
+    given = {"conversation": {"wants": "The price."}, "goals": [str(goals[0].id)]}
+    result, _, _, judge = await hold(
+        settings, given, None, ["How much?\n[done]"], [f"1: yes, it is\n{KEPT}"], goals=goals
+    )
+    assert [(text, one.met) for text, one in result.verdicts] == [("is polite", True)]
+    asked = "\n".join(message.text for message in judge.seen[0])
+    assert "Goals of the assistant:\n1: is polite" in asked and "is right" not in asked
+    result, *_ = await hold(
+        settings, given, None, ["How much?\n[done]"], [f"1: untested\n{KEPT}"], goals=goals
+    )
+    assert result.void and "None of the agent's goals" in result.problems[0]

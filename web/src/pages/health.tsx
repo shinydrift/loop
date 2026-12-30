@@ -1,3 +1,4 @@
+import * as React from "react"
 import {
   ArrowRightIcon,
   CircleCheckIcon,
@@ -5,16 +6,19 @@ import {
   CirclePauseIcon,
   CirclePlayIcon,
   CircleXIcon,
+  PlusIcon,
+  Trash2Icon,
 } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts"
 
 import { AgentName } from "@/components/agent"
-import { Choose } from "@/components/form"
+import { Choose, Field, Form } from "@/components/form"
 import { ListCard, PageHead, Stat } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardFooter,
@@ -29,6 +33,16 @@ import {
   ChartTooltipBox,
 } from "@/components/ui/chart"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
 import {
   Table,
   TableBody,
@@ -160,6 +174,8 @@ export function HealthPage({ data, isAdmin }: { data: Health; isAdmin: boolean }
         </Table>
       </ListCard>
 
+      {data.limited.length > 0 && <Limits data={data} />}
+
       <ListCard
         title="Tools that failed or were slow"
         about="Slow means typically 10 seconds or more."
@@ -214,6 +230,131 @@ export function HealthPage({ data, isAdmin }: { data: Health; isAdmin: boolean }
         )}
       </ListCard>
     </>
+  )
+}
+
+/** What people want to be told about. Nothing is stopped by these. */
+function Limits({ data }: { data: Health }) {
+  const { busy, path } = useRouter()
+  const action = `${path}?${new URLSearchParams({ days: String(data.days), agent: data.agent })}`
+  return (
+    <Card className="gap-4 overflow-hidden pt-5 pb-0">
+      <CardHeader>
+        <CardTitle>Limits</CardTitle>
+        <CardDescription>
+          Over the last 7 days. An agent past its limit goes on, and shows at the top of this page.
+        </CardDescription>
+        <CardAction>
+          <NewLimit data={data} action={action} />
+        </CardAction>
+      </CardHeader>
+      <CardContent className="border-t px-0">
+        {data.limits.length ? (
+          <ul className="divide-y">
+            {data.limits.map((one) => (
+              <li key={one.id} className="flex items-center gap-4 px-6 py-2.5 text-sm">
+                <div className="min-w-0 flex-1 break-words">
+                  <div className="font-medium">{one.title}</div>
+                  <div className="text-xs text-muted-foreground">
+                    <AgentName name={one.agent} />. {one.now && `Now ${one.now}. `}
+                    {one.note}
+                  </div>
+                </div>
+                <Badge
+                  variant={
+                    one.state === "Met"
+                      ? "success"
+                      : one.state === "Missed"
+                        ? "destructive"
+                        : "secondary"
+                  }
+                >
+                  {one.state === "Met" ? "Kept" : one.state === "Missed" ? "Broken" : one.state}
+                </Badge>
+                <Form action={action} hidden={{ remove: one.id }} done="Limit removed">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    disabled={busy}
+                    aria-label={`Remove the limit of ${one.agent}: ${one.title}`}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                </Form>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="p-8 text-center text-sm text-muted-foreground">
+            None yet. Set one for what an agent may cost, how long it takes or how often it fails.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function NewLimit({ data, action }: { data: Health; action: string }) {
+  const { busy } = useRouter()
+  const [open, setOpen] = React.useState(false)
+  const first = data.limited.includes(data.agent) ? data.agent : data.limited[0]
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm">
+          <PlusIcon />
+          New limit
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>New limit</DialogTitle>
+          <DialogDescription>It takes the place of an earlier one for the same.</DialogDescription>
+        </DialogHeader>
+        <Form action={action} done="Limit set" onDone={() => setOpen(false)} className="grid gap-5">
+          <Field label="Agent">
+            {(id) => (
+              <Choose
+                id={id}
+                name="for"
+                className="w-full"
+                value={first}
+                options={data.limited.map((name) => ({ value: name, label: name }))}
+              />
+            )}
+          </Field>
+          <Field label="What to watch">
+            {(id) => (
+              <Choose
+                id={id}
+                name="measure"
+                className="w-full"
+                value={data.measures[0].value}
+                options={data.measures}
+              />
+            )}
+          </Field>
+          <Field label="Limit" hint="A number, or a time such as 09:15 for a time of day.">
+            {(id) => (
+              <Input
+                id={id}
+                name="target"
+                className="max-w-32"
+                required
+                maxLength={12}
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button disabled={busy}>Set it</Button>
+          </DialogFooter>
+        </Form>
+      </DialogContent>
+    </Dialog>
   )
 }
 

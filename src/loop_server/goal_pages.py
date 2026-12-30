@@ -1,4 +1,4 @@
-"""The page of the web application on what agents are meant to achieve."""
+"""The pages of the web application on goals: all of them, and one with the agents that have it."""
 
 from collections.abc import Awaitable, Callable
 from uuid import UUID
@@ -7,11 +7,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from psycopg.errors import QueryCanceled
 
-from loop_server import forms
 from loop_server.config import Settings
 from loop_server.connect import HEADERS
 from loop_server.custom import Refused
-from loop_server.goals import MEASURES, READ, Goals
+from loop_server.forms import first, reader
+from loop_server.goals import ENOUGH, Goals
 from loop_server.visits import Visitor
 
 PATH = "/goals"
@@ -25,53 +25,71 @@ def add(
     visitor_of: Callable[[Request], Awaitable[Visitor | None]],
     signed_out: Callable[[Request], Response],
 ) -> None:
-    async def show(visitor: Visitor, problem: str = "", form: forms.Form | None = None) -> Response:
-        filled_in = {
-            name: forms.first(form or {}, name) for name in ("agent", "measure", "target", "text")
-        }
+    def refused(visitor: Visitor, error: Refused, status: int = 404) -> Response:
+        return page("note", status, visitor, title="That did not work", text=str(error))
+
+    async def show(visitor: Visitor, name: str, **values) -> Response:
         try:
             standings = await goals.look(visitor.person)
         except QueryCanceled:
             text = "Try again a little later."
             return page("note", 503, visitor, title="This took too long", text=text)
         return page(
-            "goals",
-            400 if problem else 200,
-            visitor,
+            name,
+            visitor=visitor,
             standings=standings,
             subjects=await goals.subjects(visitor.person),
-            measures={name: label for name, (label, _) in MEASURES.items()},
             most_usd=settings.max_goal_usd,
-            problem=problem,
-            **filled_in,
+            enough=ENOUGH,
+            **values,
         )
 
     @app.get(PATH)
     async def goals_page(request: Request) -> Response:
         visitor = await visitor_of(request)
-        return await show(visitor) if visitor else signed_out(request)
+        if visitor is None:
+            return signed_out(request)
+        return await show(visitor, "goals", shown=await goals.seen(visitor.person))
 
-    @app.post(PATH)
-    async def change(request: Request) -> Response:
+    @app.get(f"{PATH}/{{id}}")
+    async def goal_page(request: Request, id: str) -> Response:
         visitor = await visitor_of(request)
         if visitor is None:
             return signed_out(request)
+        for one in await goals.seen(visitor.person):
+            if str(one.goal.id) == id:
+                return await show(visitor, "goal", one=one)
+        return refused(visitor, Refused("There is no such goal, or it is not yours to see."))
+
+    sent = reader(page, visitor_of, signed_out)
+
+    @app.post(PATH)
+    async def change(request: Request) -> Response:
+        if isinstance(got := await sent(request), Response):
+            return got
+        visitor, form = got
+        person, do = visitor.person, first(form, "do")
         try:
-            form = await forms.read(request, visitor)
-        except forms.BadForm as error:
-            title = "That did not work"
-            return page("note", error.status, visitor, title=title, text=str(error))
-        try:
-            if id := forms.first(form, "remove"):
-                await goals.remove(visitor.person, UUID(id))
+            if do == "add":
+                await goals.add(person, first(form, "text"), form.get("agent", []))
+                return RedirectResponse(PATH, 303, HEADERS)
+            id = _uuid(first(form, "id"))
+            if do == "change":
+                await goals.change(person, id, first(form, "text"))
+            elif do == "give":
+                await goals.give_to(person, id, form.get("agent", []), form.get("shown", []))
+            elif do == "remove":
+                await goals.remove(person, id)
+                return RedirectResponse(PATH, 303, HEADERS)
             else:
-                measure = forms.first(form, "measure")
-                if measure == READ and not settings.max_goal_usd:
-                    raise Refused("Reading answers is turned off on this server.")
-                values = (forms.first(form, name) for name in ("target", "text"))
-                await goals.add(visitor.person, forms.first(form, "agent"), measure, *values)
+                raise Refused("There is no such change.")
         except Refused as error:
-            return await show(visitor, str(error), form)
-        except ValueError:
-            return await show(visitor, "There is no such goal.")
-        return RedirectResponse(PATH, 303, HEADERS)
+            return refused(visitor, error, 400)
+        return RedirectResponse(f"{PATH}/{id}", 303, HEADERS)
+
+
+def _uuid(text: str) -> UUID:
+    try:
+        return UUID(text)
+    except ValueError:
+        raise Refused("There is no such goal.") from None

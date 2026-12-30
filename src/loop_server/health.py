@@ -17,7 +17,9 @@ from psycopg_pool import AsyncConnectionPool
 from loop_server.config import Settings
 from loop_server.db import RunQueue
 from loop_server.goals import Goals
+from loop_server.health_limits import Limits
 from loop_server.memory import UPKEEP
+from loop_server.standing import MISSED, Standing
 from loop_server.traces import SECONDS, WORKED, tool_name
 from loop_server.visits import Visitor
 
@@ -102,6 +104,8 @@ class Health:
     longest_wait: float
     # None unless everything that counts towards it is shown.
     day_limit: float | None
+    # What people set for the agents that this visitor may change.
+    limits: list[Standing]
 
     @property
     def runs(self) -> int:
@@ -146,7 +150,7 @@ class Watch:
     def __init__(self, pool: AsyncConnectionPool, settings: Settings) -> None:
         self.pool = pool
         self.settings = settings
-        self.goals = Goals(pool)
+        self.goals, self.limits = Goals(pool), Limits(pool)
 
     async def look(self, visitor: Visitor, days: int = 7, agent: str | None = None) -> Health:
         now = datetime.now(UTC)
@@ -171,17 +175,26 @@ class Watch:
                 *await self._stuck(conn, who),
                 *(self._waiting(row, now) for row in waits[:MAX_WAITS]),
             ]
-            limits = await RunQueue(self.pool).limits(conn)
+            spending = await RunQueue(self.pool).limits(conn)
         alerts += [
             Alert(
-                "Failed", "Goal missed", one.agent, f"{one.title}. {one.note}.", "/goals", "goals"
+                *("Failed", "Goal missed", one.agent, f"{one.title}. {one.note}."),
+                *(f"/goals/{one.id}", "goal"),
             )
             for one in await self.goals.look(visitor.person)
-            if one.state == "Missed" and agent in (None, one.agent)
+            if one.state == MISSED and agent in (None, one.agent)
+        ]
+        limits = [
+            one for one in await self.limits.look(visitor.person) if agent in (None, one.agent)
+        ]
+        alerts += [
+            Alert("Failed", "Past its limit", one.agent, f"{one.title}. Now {one.now}. {one.note}.")
+            for one in limits
+            if one.state == MISSED
         ]
         day_limit = None
         if visitor.is_admin and not agent:
-            day_limit = float(limits.get("max_day_usd", self.settings.max_day_usd))
+            day_limit = float(spending.get("max_day_usd", self.settings.max_day_usd))
             if by_day[-1].cost >= day_limit * NEAR_LIMIT:
                 text = (
                     f"${by_day[-1].cost:.2f} of today's ${day_limit:.2f} is spent. At the limit, "
@@ -196,6 +209,7 @@ class Watch:
             waiting=len(waits),
             longest_wait=(now - waits[0]["created_at"]).total_seconds() if waits else 0,
             day_limit=day_limit,
+            limits=limits,
         )
 
     async def _runs(

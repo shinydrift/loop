@@ -36,8 +36,8 @@ async def delete_old(pool: AsyncConnectionPool, days: int) -> int:
             "and e.answer || e.problems::text || e.verdicts::text || e.turns::text "
             "<> '[][][]' "
             "and r.finished_at < now() - make_interval(days => %s)",
-            "update eval_runs set cases = '{}', candidate = null "
-            "where (cases <> '{}' or candidate is not null) "
+            "update eval_runs set cases = '{}', goals = '[]', candidate = null "
+            "where (cases <> '{}' or goals <> '[]' or candidate is not null) "
             "and finished_at < now() - make_interval(days => %s)",
             "delete from bad_answers where marked_at < now() - make_interval(days => %s)",
             "update goal_checks c set reason = '' from runs r where r.id = c.run_id "

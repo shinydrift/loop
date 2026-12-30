@@ -13,8 +13,8 @@ import { ConversationPage } from "@/pages/conversation"
 import { ConversationsPage } from "@/pages/conversations"
 import { EvalPage } from "@/pages/eval"
 import { EvalRunPage } from "@/pages/eval-run"
-import { EvalsPage } from "@/pages/evals"
-import { GoalsPage } from "@/pages/goals"
+import { AgentEvalsPage, EvalsPage } from "@/pages/evals"
+import { GoalPage, GoalsPage } from "@/pages/goals"
 import { HealthPage } from "@/pages/health"
 import { NotePage, SignInPage } from "@/pages/simple"
 import { ConnectionPage, ConnectionsPage } from "@/pages/connections"
@@ -41,9 +41,13 @@ function Page({ payload }: { payload: Payload }) {
     case "agent":
       return <AgentPage key={visitId} data={payload.data} isAdmin={isAdmin} />
     case "goals":
-      return <GoalsPage data={payload.data} isAdmin={isAdmin} />
+      return <GoalsPage data={payload.data} />
+    case "goal":
+      return <GoalPage key={visitId} data={payload.data} isAdmin={isAdmin} />
     case "evals":
-      return <EvalsPage key={payload.data.agent} data={payload.data} isAdmin={isAdmin} />
+      return <EvalsPage data={payload.data} />
+    case "agent_evals":
+      return <AgentEvalsPage key={payload.data.agent} data={payload.data} isAdmin={isAdmin} />
     case "eval":
       return <EvalPage key={visitId} data={payload.data} />
     case "eval_run":

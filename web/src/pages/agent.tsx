@@ -8,6 +8,7 @@ import {
   PauseIcon,
   PencilIcon,
   PlayIcon,
+  PlusIcon,
   Trash2Icon,
 } from "lucide-react"
 
@@ -34,8 +35,10 @@ import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Textarea } from "@/components/ui/textarea"
 import { useRouter } from "@/lib/router"
-import type { Agent } from "@/lib/types"
+import type { Agent, TestSummary } from "@/lib/types"
 import { cn, count } from "@/lib/utils"
+import { newTest, RunTests, testsOf } from "@/pages/evals"
+import { GOAL_EXAMPLE } from "@/pages/goals"
 
 const pathOf = (one: Agent) => `/agents/${one.name}`
 
@@ -59,6 +62,12 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
     { id: "instructions", title: "Instructions" },
     { id: "tools", title: "Tools" },
     ...(data.skills.length ? [{ id: "skills", title: "Skills" }] : []),
+    ...(data.tests
+      ? [
+          { id: "goals", title: "Goals" },
+          { id: "tests", title: "Tests" },
+        ]
+      : []),
     { id: "versions", title: "Versions" },
     { id: "knows", title: "What it knows" },
   ]
@@ -180,6 +189,17 @@ export function AgentPage({ data, isAdmin }: { data: Agent; isAdmin: boolean }) 
             </Part>
           </Card>
         </SectionPart>
+      )}
+      {data.tests && (
+        <>
+          <SectionPart id="goals" className="grid gap-3 md:gap-4">
+            {problem("goals")}
+            <Goals data={data} />
+          </SectionPart>
+          <SectionPart id="tests">
+            <Tests agent={data.name} one={data.tests} isOn={data.can_test} />
+          </SectionPart>
+        </>
       )}
       <SectionPart id="versions" className="grid gap-3 md:gap-4">
         {problem("versions")}
@@ -424,6 +444,106 @@ function Row({
   )
 }
 
+const stateOf = (rule: string) =>
+  rule === "Met" ? "success" : rule === "Missed" ? "destructive" : "secondary"
+
+function Goals({ data }: { data: Agent }) {
+  const { busy } = useRouter()
+  return (
+    <Card className="gap-4 overflow-hidden pb-0">
+      <CardHeader>
+        <CardTitle>Goals</CardTitle>
+        <CardDescription>
+          What should be true of its answers. Its tests check them
+          {data.reads_answers && ", and once a week a model checks them in real answers"}. The same
+          goal can be on for{" "}
+          <a href="/goals" className="underline underline-offset-4 hover:text-foreground">
+            several agents
+          </a>
+          .
+        </CardDescription>
+      </CardHeader>
+      {data.goals.length > 0 && (
+        <AutoForm
+          action={pathOf(data)}
+          hidden={{ ...change(data, "goals"), shown: data.goals.map((one) => one.name).join(" ") }}
+        >
+          <Picks name="goals" picks={data.goals} may badge={stateOf} />
+        </AutoForm>
+      )}
+      <CardFooter className="border-t bg-muted/40 py-4 [.border-t]:pt-4">
+        <Form
+          // Empty again once it is added, and as it was after a problem.
+          key={`${data.goals.length} ${data.text}`}
+          action={pathOf(data)}
+          hidden={change(data, "goal")}
+          done="Goal added"
+          className="flex w-full flex-wrap items-end gap-3"
+        >
+          <Field label="New goal" className="flex-1 basis-64">
+            {(id) => (
+              <Input
+                id={id}
+                name="text"
+                className="bg-background"
+                defaultValue={data.tab === "goals" ? data.text : ""}
+                placeholder={GOAL_EXAMPLE}
+                maxLength={300}
+                required
+                autoComplete="off"
+              />
+            )}
+          </Field>
+          <Button disabled={busy}>Add it</Button>
+        </Form>
+      </CardFooter>
+    </Card>
+  )
+}
+
+function Tests({ agent, one, isOn }: { agent: string; one: TestSummary; isOn: boolean }) {
+  const ran = one.passed + one.failed.length
+  return (
+    <Card className="flex-row flex-wrap items-center gap-x-6 gap-y-3 px-6 py-5">
+      <div className="min-w-0 flex-1 basis-64 space-y-1">
+        <CardTitle>Tests</CardTitle>
+        <p className="text-sm break-words text-muted-foreground">
+          {one.tests ? (
+            <>
+              <a
+                href={testsOf(agent)}
+                className="text-foreground underline underline-offset-4 hover:no-underline"
+              >
+                {count(one.tests, "test")}
+              </a>
+              {ran > 0
+                ? `, ${one.passed} of ${ran} passed the last time, ${one.ran_at}`
+                : ", not run yet"}
+            </>
+          ) : (
+            "None yet. A test sends the agent a message and checks its goals in the answer."
+          )}
+        </p>
+        {one.failed.length > 0 && (
+          <p className="text-sm break-words">
+            <span className="text-destructive">Failed:</span> {one.failed.slice(0, 5).join(", ")}
+            {one.failed.length > 5 && ` and ${one.failed.length - 5} more`}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button asChild variant="outline" size="sm">
+          <a href={newTest(agent)}>
+            <PlusIcon />
+            New test
+          </a>
+        </Button>
+        <RunTests agent={agent} one={one} isOn={isOn} />
+      </div>
+    </Card>
+  )
+}
+
 function Versions({ data }: { data: Agent }) {
   const { busy } = useRouter()
   const [most, setMost] = React.useState(5)
@@ -566,7 +686,7 @@ function Knows({ data }: { data: Agent }) {
         <CardFooter className="border-t bg-muted/40 py-4 [.border-t]:pt-4">
           <Form
             // Empty again once it is added, and as it was after a problem.
-            key={`${data.knows.length} ${data.text}`}
+            key={`${data.knows.length} ${data.tab === "knows" ? data.text : ""}`}
             action={pathOf(data)}
             hidden={change(data, "teach")}
             done="Added"
@@ -578,7 +698,7 @@ function Knows({ data }: { data: Agent }) {
                   id={id}
                   name="text"
                   className="bg-background"
-                  defaultValue={data.text}
+                  defaultValue={data.tab === "knows" ? data.text : ""}
                   maxLength={500}
                   required
                   autoComplete="off"

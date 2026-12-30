@@ -82,6 +82,13 @@ REFERENCE = """
 tell whether a fact is right.
 """
 
+# Goes along with the instructions of either judge.
+GOALS = """
+
+After the requirements come the goals of the assistant, numbered on. They hold for all of its work,
+so some may have nothing to do with what was asked here. For such a goal the answer is "untested".
+If a goal does apply, answer yes or no as for a requirement."""
+
 
 class Part(BaseModel):
     # So that a misspelled field is an error, and not a check that never runs.
@@ -95,7 +102,7 @@ class Conversation(Part):
     name: str = "Sam Lee"
     timezone: str = "America/New_York"
     # The role to play, with how they talk and what bothers them.
-    person: str
+    person: str = "Someone friendly who has little time."
     wants: str
     # All they know. The model is told to make up nothing else.
     facts: list[str] = []
@@ -159,18 +166,20 @@ async def judge(
     requirements: Sequence[str],
     reference: str,
     meter: SpendMeter,
+    goals: Sequence[str] = (),
 ) -> list[Verdict]:
-    """One verdict for each requirement."""
+    """One verdict for each requirement, and then for each goal."""
     content = {
         "scenario": talk.model_dump(include={"name", "person", "wants", "facts"}),
         **({"told_beforehand": reference} if reference else {}),
         "conversation": [asdict(turn) for turn in turns],
     }
-    listed = "\n".join(f"{i}: {text}" for i, text in enumerate(requirements, 1))
+    instructions = JUDGE.format(reference=REFERENCE if reference else "")
     messages = [
-        SystemMessage(JUDGE.format(reference=REFERENCE if reference else "")),
+        SystemMessage(instructions + (GOALS if goals else "")),
         HumanMessage(
-            f"{json.dumps(content, ensure_ascii=False, indent=1)}\n\nRequirements:\n{listed}"
+            f"{json.dumps(content, ensure_ascii=False, indent=1)}\n\n"
+            f"{numbered(requirements, goals)}"
         ),
     ]
     reply = await model.ainvoke(messages, {"callbacks": [meter]})
@@ -182,10 +191,23 @@ async def judge(
         raise BrokenOff(f"The person left their role: {person.reason or 'no reason given'}")
     # One without a verdict counts as failed, so that none is passed over.
     missing = Verdict(False, "the judge gave no clear answer")
-    verdicts = [found.get(str(number), missing) for number in range(1, len(requirements) + 1)]
-    if all(verdict.met is None for verdict in verdicts):
+    most = len(requirements) + len(goals)
+    verdicts = [found.get(str(number), missing) for number in range(1, most + 1)]
+    if requirements and all(verdict.met is None for verdict in verdicts):
         raise BrokenOff("The conversation never came to any of the goals.")
     return verdicts
+
+
+def numbered(requirements: Sequence[str], goals: Sequence[str]) -> str:
+    """What to judge, for either judge."""
+    lines = [f"{i}: {text}" for i, text in enumerate([*requirements, *goals], 1)]
+    split = len(requirements)
+    parts = []
+    if requirements:
+        parts.append("Requirements:\n" + "\n".join(lines[:split]))
+    if goals:
+        parts.append("Goals of the assistant:\n" + "\n".join(lines[split:]))
+    return "\n\n".join(parts)
 
 
 def read_verdicts(reply: str) -> dict[str, Verdict]:

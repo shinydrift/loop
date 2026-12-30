@@ -32,6 +32,7 @@ from loop_server.evals import (
     kind_of,
     misfit,
 )
+from loop_server.goals import Goal, Goals
 from loop_server.knowledge import Knowledge, Unavailable
 from loop_server.loom import Loom
 from loop_server.models import Models
@@ -61,6 +62,7 @@ class Practice:
         self.pool = pool
         self.settings = settings
         self.models = models
+        self.goals = Goals(pool)
 
     async def choices(self) -> list[str]:
         # The first time, this loads what each provider needs.
@@ -130,12 +132,16 @@ class Practice:
                 name: case.model_dump(mode="json", exclude_defaults=True)
                 for name, case in cases.items()
             }
+            goals = await self.goals.of(agent.id if agent else None)
+            kept = [{"id": str(one.id), "text": one.text} for one in goals]
             await conn.execute(
                 "insert into eval_runs (id, status, model, judge, person, asked_by, agent_id, "
-                "cases, candidate) values (%s, 'waiting', %s, %s, %s, %s, %s, %s, %s)",
+                "cases, goals, candidate) "
+                "values (%s, 'waiting', %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     *(id, cast.agent, cast.judge, cast.person, person),
                     *(agent.id if agent else None, Jsonb(bodies)),
+                    Jsonb(kept),
                     Jsonb(candidate) if candidate else None,
                 ),
             )
@@ -224,7 +230,8 @@ class Runner:
                 cur = await conn.execute(
                     "update eval_runs set status = 'running', started_at = now() where id = "
                     "(select id from eval_runs where status = 'waiting' order by seq limit 1) "
-                    "returning id, model, judge, person, asked_by, agent_id, cases, candidate"
+                    "returning id, model, judge, person, asked_by, agent_id, cases, goals, "
+                    "candidate"
                 )
                 row = await cur.fetchone()
             if row is None:
@@ -319,4 +326,5 @@ class Runner:
             person_settings=played,
             subject=subject,
             reach=reach,
+            goals=[Goal(UUID(one["id"]), one["text"], person, None) for one in row["goals"]],
         )
