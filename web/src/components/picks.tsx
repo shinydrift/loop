@@ -10,7 +10,18 @@ import type { Pick } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 /** Tools or skills to switch on, from edge to edge of a card, in a form that saves by itself. */
-export function Picks({ name, picks, may }: { name: string; picks: Pick[]; may: boolean }) {
+export function Picks({
+  name,
+  picks,
+  may,
+  badge = () => "outline",
+}: {
+  name: string
+  picks: Pick[]
+  may: boolean
+  /** How to show the rule of each. */
+  badge?: (rule: string) => React.ComponentProps<typeof Badge>["variant"]
+}) {
   const edited = useEdited()
   const [on, setOn] = React.useState(() => picks.filter((one) => one.is_on).map((one) => one.name))
   const [onlyOn, setOnlyOn] = React.useState(false)
@@ -58,6 +69,7 @@ export function Picks({ name, picks, may }: { name: string; picks: Pick[]; may: 
             // The first of its system, also on the next page.
             heading={one.group !== shown[place - 1]?.group ? one.group : ""}
             may={may}
+            badge={badge(one.rule)}
             isOn={on.includes(one.name)}
             onChange={(isOn) => {
               setOn((now) => [
@@ -81,12 +93,14 @@ function PickRow({
   one,
   heading,
   may,
+  badge,
   isOn,
   onChange,
 }: {
   one: Pick
   heading: string
   may: boolean
+  badge: React.ComponentProps<typeof Badge>["variant"]
   isOn: boolean
   onChange: (isOn: boolean) => void
 }) {
@@ -108,7 +122,13 @@ function PickRow({
         {one.rule && <div className="text-xs text-muted-foreground sm:hidden">{one.rule}</div>}
       </div>
       {one.rule && (
-        <Badge variant="outline" className="font-normal text-muted-foreground max-sm:hidden">
+        <Badge
+          variant={badge}
+          className={cn(
+            "max-sm:hidden",
+            badge === "outline" && "font-normal text-muted-foreground"
+          )}
+        >
           {one.rule}
         </Badge>
       )}

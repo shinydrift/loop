@@ -51,6 +51,7 @@ from loop_server.db import (
     open_pool,
 )
 from loop_server.documents import Documents
+from loop_server.goals import Goal
 from loop_server.guard import PASSING, SpendMeter
 from loop_server.knowledge import Entry
 from loop_server.loom import Loom
@@ -157,7 +158,7 @@ class Helper(Part):
 
 class Case(Part):
     # What a wrong answer would cost, or what went wrong once.
-    why: str
+    why: str = ""
     # One of these five. It decides which agent gets the case.
     email: EmailInput | None = None
     pull_request: PullRequestInput | None = None
@@ -178,7 +179,10 @@ class Case(Part):
     approves: Literal["yes", "no"] | None = None
     # What the agent did when the case was saved. Only for the reader.
     got: str | None = None
-    expect: Expect
+    # Which goals of the agent it checks, by their ids. Without it all of them, also later ones.
+    goals: list[UUID] | None = None
+    # What only this case has to get right.
+    expect: Expect = Expect()
 
     @model_validator(mode="after")
     def check(self) -> "Case":
@@ -190,11 +194,18 @@ class Case(Part):
                 raise ValueError(f"only the assistant can have {what}")
         if missing := set(self.expect.asks) - {helper.name for helper in self.agents}:
             raise ValueError(f"it cannot ask {', '.join(sorted(missing))}: add it to agents")
-        if not self.expect.model_dump(exclude_defaults=True):
-            raise ValueError("expect nothing, so it would always pass")
         if self.expect.outcome not in (None, *OUTCOMES.get(self.agent, ())):
             raise ValueError(f"outcome {self.expect.outcome!r} does not exist for this kind")
         return self
+
+    @property
+    def expects_more(self) -> bool:
+        """Whether something has to be right besides the agent's goals."""
+        return bool(self.expect.model_dump(exclude_defaults=True))
+
+    def picks(self, goals: Sequence[Goal]) -> list[Goal]:
+        """Those of the agent's goals that this case checks."""
+        return [one for one in goals if self.goals is None or one.id in self.goals]
 
     @property
     def agent(self) -> str:
@@ -311,6 +322,8 @@ def load(folder: Path, only: Sequence[str] = ()) -> dict[str, Case]:
             cases[name] = Case.model_validate(yaml.safe_load(path.read_text()))
         except (yaml.YAMLError, ValidationError) as error:
             raise BadCase(f"{path}: {error}") from error
+        if not cases[name].expects_more:
+            raise BadCase(f"{path}: it expects nothing, so it would always pass")
     return cases
 
 
@@ -416,8 +429,10 @@ class Evaluation:
         shared: Skills | None = None,
         subject: Subject | None = None,
         reach: Reach | None = None,
+        goals: Sequence[Goal] = (),
     ) -> None:
         self.queue = queue
+        self.goals = goals
         self.notes = Memory(queue.pool)
         self.judge = judge.with_retry(retry_if_exception_type=PASSING)
         self.judge_settings = judge_settings
@@ -432,6 +447,8 @@ class Evaluation:
     async def run(self, name: str, case: Case, side: str = NOW) -> Result:
         result = Result(name, side=side)
         try:
+            if not case.expects_more and not self._goals(case):
+                raise BrokenOff("The agent has no goal that this test checks.")
             owner = await self._owner(case)
             books = await self._books(owner)
             if self.stand_in:
@@ -453,9 +470,10 @@ class Evaluation:
             answer = _wish(outcome.text) if run.status == "waiting" else outcome.text
             result.turns = [replace(said, answer=answer)]
             result.problems = fixed_problems(case.expect, outcome)
-            if case.expect.must and not result.problems:
+            if (case.expect.must or self._goals(case)) and not result.problems:
                 result.verdicts = await self._judge(case, side, run, outcome, books)
                 result.problems = _missed(result.verdicts)
+                _check_that_it_says_something(case, result)
         except BrokenOff as error:
             result.problems, result.void = [str(error)], True
         except Exception as error:
@@ -573,14 +591,25 @@ class Evaluation:
         tools = [call["tool"] for turn in turns for call in turn.did if call["worked"]]
         outcome = Outcome(None, "\n".join(answers), tools, asked, answers)
         result.problems = fixed_problems(case.expect, outcome)
-        if must := case.expect.must:
+        must, goals = case.expect.must, self._goals(case)
+        if must or goals:
             told = self._told(case, result.side)
             if case.systems:
                 told += f"\n\nWhat the connected systems hold:\n{case.systems}"
             meter = SpendMeter(self.queue, self.judge_settings, self.judge_settings.price(), books)
-            verdicts = await simulated.judge(self.judge, talk, turns, must, told.strip(), meter)
-            result.verdicts = list(zip(must, verdicts, strict=True))
+            verdicts = await simulated.judge(
+                self.judge, talk, turns, must, told.strip(), meter, goals
+            )
+            result.verdicts = list(zip([*must, *goals], verdicts, strict=True))
             result.problems += _missed(result.verdicts)
+            _check_that_it_says_something(case, result)
+
+    def _goals(self, case: Case) -> list[str]:
+        """What the agent's goals ask of this case, besides what the case itself asks."""
+        # Those of loop itself are not for its agents that read emails or learn.
+        if self.subject is None and case.agent != "assistant":
+            return []
+        return [one.text for one in case.picks(self.goals) if one.text not in case.expect.must]
 
     def _key(self, case: Case, side: str) -> str:
         """The agent that gets the case, as runs name it."""
@@ -722,7 +751,7 @@ class Evaluation:
     async def _judge(
         self, case: Case, side: str, run: Run, outcome: Outcome, books: UUID
     ) -> list[tuple[str, Verdict]]:
-        requirements, told = case.expect.must, self._told(case, side)
+        must, goals, told = case.expect.must, self._goals(case), self._told(case, side)
         content = {
             "given": run.message,
             **({"told_beforehand": told} if told else {}),
@@ -731,16 +760,14 @@ class Evaluation:
             "did": await self._did(run),
             "result": outcome.text,
         }
-        listed = "\n".join(f"{i}: {text}" for i, text in enumerate(requirements, 1))
+        listed = simulated.numbered(must, goals)
         messages = [
-            SystemMessage(JUDGE),
-            HumanMessage(
-                f"{json.dumps(content, ensure_ascii=False, indent=1)}\n\nRequirements:\n{listed}"
-            ),
+            SystemMessage(JUDGE + (simulated.GOALS if goals else "")),
+            HumanMessage(f"{json.dumps(content, ensure_ascii=False, indent=1)}\n\n{listed}"),
         ]
         meter = SpendMeter(self.queue, self.judge_settings, self.judge_settings.price(), books)
         reply = await self.judge.ainvoke(messages, {"callbacks": [meter]})
-        return judged(requirements, reply.text)
+        return judged(must, reply.text, goals)
 
 
 def fixed_problems(expect: Expect, outcome: Outcome) -> list[str]:
@@ -760,15 +787,26 @@ def fixed_problems(expect: Expect, outcome: Outcome) -> list[str]:
     return problems
 
 
-def judged(requirements: Sequence[str], reply: str) -> list[tuple[str, Verdict]]:
-    """What the judge of a single answer said about each requirement."""
+def judged(
+    requirements: Sequence[str], reply: str, goals: Sequence[str] = ()
+) -> list[tuple[str, Verdict]]:
+    """What the judge of a single answer said about each requirement, and then about each goal."""
     verdicts = simulated.read_verdicts(reply)
     # One without a verdict counts as failed, so that none is passed over.
     unclear = Verdict(False, "the judge gave no clear answer")
-    found = [verdicts.get(str(number), unclear) for number in range(1, len(requirements) + 1)]
-    # There is no conversation here that could have gone another way.
-    found = [Verdict(False, one.reason) if one.met is None else one for one in found]
-    return list(zip(requirements, found, strict=True))
+    every = [*requirements, *goals]
+    found = [verdicts.get(str(number), unclear) for number in range(1, len(every) + 1)]
+    # Only a goal can have nothing to do with the message. The rest was written for this one.
+    found = [
+        Verdict(False, one.reason) if one.met is None and place < len(requirements) else one
+        for place, one in enumerate(found)
+    ]
+    return list(zip(every, found, strict=True))
+
+
+def _check_that_it_says_something(case: Case, result: Result) -> None:
+    if not case.expects_more and all(one.met is None for _, one in result.verdicts):
+        raise BrokenOff("None of the agent's goals has to do with this test.")
 
 
 def _missed(verdicts: Sequence[tuple[str, Verdict]]) -> list[str]:
@@ -814,8 +852,11 @@ async def evaluate(
     person_settings: Settings | None = None,
     subject: Subject | None = None,
     reach: Reach | None = None,
+    goals: Sequence[Goal] = (),
 ) -> tuple[list[Result], Costs]:
     """Run every case, and say what went wrong in each and what it all cost.
+
+    goals: those of the agent, that each case checks besides what it asks itself.
 
     tell: gets each result as it comes, with what everything cost until then.
     """
@@ -844,7 +885,7 @@ async def evaluate(
             stand_in = StandIn(queue, person, person_settings) if person else None
             evaluation = Evaluation(
                 *(queue, judge, judge_settings, person, person_settings),
-                *(stand_in, shared, subject, reach),
+                *(stand_in, shared, subject, reach, goals),
             )
             if shared:
                 await _copy_skills(pool, shared)
@@ -1109,7 +1150,8 @@ async def save(queue: RunQueue, search: str, learning: bool, why: str, expect: E
     got = (answer["draft"] or answer["skip_reason"]) if answer else run.output
     case |= {"got": got or "", "expect": expect.model_dump(exclude_defaults=True)}
     try:
-        Case.model_validate(case)
+        if not Case.model_validate(case).expects_more:
+            raise BadCase("Say what a good answer does, or it would always pass.")
     except ValidationError as error:
         raise BadCase(str(error)) from error
     return yaml.dump(case, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=100)

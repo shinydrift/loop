@@ -6,9 +6,10 @@ name. Agents that people made have all their tests in the database.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,6 +21,8 @@ from pydantic import ValidationError
 from loop_server.custom import CustomAgent, Refused
 from loop_server.db import clean
 from loop_server.evals import Case, kind_of, load, misfit
+from loop_server.goals import Goals
+from loop_server.traces import without_sender
 
 NAME = r"[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*){0,3}"
 MAX_NAME = 80
@@ -41,6 +44,7 @@ class Cases:
     def __init__(self, pool: AsyncConnectionPool, folder: Path) -> None:
         self.pool = pool
         self.folder = folder
+        self.goals = Goals(pool)
 
     async def all(self, agent: UUID | None) -> dict[str, Stored]:
         """agent: None for those of loop itself. Raises BadCase if a file is not one."""
@@ -80,9 +84,10 @@ class Cases:
     async def save(
         self, agent: CustomAgent | None, name: str, body: str, person: str, was: str = ""
     ) -> str:
-        """body: the test as JSON. was: its name until now, if it had one. Raises Refused."""
+        """body: the test as JSON. name: a new one that has none gets it from what it asks. was: its
+        name until now, if it had one. Raises Refused."""
         name = name.strip().lower()
-        if not re.fullmatch(NAME, name) or len(name) > MAX_NAME:
+        if name and not re.fullmatch(NAME, name) or len(name) > MAX_NAME:
             raise Refused(
                 "Give it a short name of small letters, digits and dashes, such as "
                 "refund-too-late. A / puts it in a group."
@@ -91,7 +96,15 @@ class Cases:
         if agent and (problem := misfit(case, kind_of(agent))):
             raise Refused(problem)
         id = agent.id if agent else None
+        if not case.expects_more:
+            has_goals = case.agent == "assistant" or agent is not None
+            if not has_goals or not case.picks(await self.goals.of(id)):
+                raise Refused(
+                    "There is nothing to check yet. Choose a goal of the agent, or say what this "
+                    "test has to get right."
+                )
         there = await self.all(id)
+        name = name or was or _free(_name_for(case), there)
         if name != was and name in there:
             raise Refused(f"There is a test {name} already.")
         if was and was not in there:
@@ -127,6 +140,28 @@ class Cases:
                 "set body = excluded.body, changed_by = excluded.changed_by, changed_at = now()",
                 (uuid4(), agent, name, Jsonb(body) if body is not None else None, person),
             )
+
+
+def _name_for(case: Case) -> str:
+    """The first words of what it asks."""
+    if case.email:
+        text = case.email.subject
+    elif case.pull_request:
+        text = case.pull_request.title
+    elif case.edit:
+        text = case.edit.sent
+    elif case.conversation:
+        text = case.conversation.wants
+    else:
+        # After what was said earlier, if a test repeats that.
+        text = without_sender((case.message or "").rpartition("\n\nNow:\n")[2])
+    words = re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))
+    return "-".join(words[:5])[:40].strip("-") or "test"
+
+
+def _free(name: str, there: Container[str]) -> str:
+    names = (name if number == 1 else f"{name}-{number}" for number in count(1))
+    return next(one for one in names if one not in there)
 
 
 def read(body: str) -> Case:

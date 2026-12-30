@@ -18,11 +18,13 @@ from loop_server.connection_admin import WARNINGS
 from loop_server.connections import MODES
 from loop_server.custom import CustomAgent
 from loop_server.desk import AS_IT_IS, Change, Choice, Page, Review, Row, schedule
-from loop_server.eval_pages import Tested
+from loop_server.eval_pages import Summary, Tested
 from loop_server.evals import NOW, Case, turns_from
 from loop_server.formats import from_slack
-from loop_server.goals import READ, Standing
+from loop_server.goals import Goal
+from loop_server.goals import Shown as ShownGoal
 from loop_server.health import Health
+from loop_server.health_limits import MEASURES
 from loop_server.keys import DAYS, Key
 from loop_server.memory import Note
 from loop_server.office import OFF, Colleague, House, SkillRow
@@ -32,6 +34,7 @@ from loop_server.practice import Cast
 from loop_server.questions import Asked as Question
 from loop_server.schedules import Schedule
 from loop_server.scores import EvalResult, EvalRun, Last
+from loop_server.standing import MET, MISSED, NO_DATA, Standing, Subject
 from loop_server.suggestions import SUGGESTED, Finding, Made
 from loop_server.traces import ITSELF, Trace, Turn
 from loop_server.visits import Visitor
@@ -70,7 +73,13 @@ def _model(name: str) -> str:
 
 
 def _health(
-    visitor: Visitor, health: Health, ranges: Mapping[int, str], days: int, agents, agent: str
+    visitor: Visitor,
+    health: Health,
+    ranges: Mapping[int, str],
+    days: int,
+    agents: list[str],
+    agent: str,
+    subjects: Sequence[Subject],
 ) -> Data:
     return {
         "days": days,
@@ -88,6 +97,10 @@ def _health(
             }
             for one in health.alerts
         ],
+        "limits": [_standing(visitor, one) for one in health.limits],
+        # Whom this visitor may set limits for.
+        "limited": [one.name for one in subjects],
+        "measures": [{"value": name, "label": label} for name, (label, _) in MEASURES.items()],
         "runs": health.runs,
         "failed": health.failed,
         "cost": dollars(health.cost),
@@ -273,7 +286,17 @@ def _choices(choices: Sequence[Choice], can_change: bool) -> list[Data]:
 
 
 def _agent(
-    visitor: Visitor, one: Page, tab: str, all_days: Mapping[str, str], problem: str, text: str
+    visitor: Visitor,
+    one: Page,
+    goals: Sequence[ShownGoal],
+    standings: Sequence[Standing],
+    tests: Summary | None,
+    can_test: bool,
+    reads_answers: bool,
+    tab: str,
+    all_days: Mapping[str, str],
+    problem: str,
+    text: str,
 ) -> Data:
     agent, may = one.agent, one.row.can_change
     days = [{"value": value, "label": label} for value, label in all_days.items()]
@@ -290,6 +313,10 @@ def _agent(
         "reads_strangers": agent.reads_strangers,
         "runs_as": agent.runner if agent.cron or agent.watches else "",
         "instructions": one.args["instructions"],
+        "goals": _goal_choices(goals, agent.id, standings, reads_answers),
+        "tests": tests and _summary(visitor, tests),
+        "can_test": can_test,
+        "reads_answers": reads_answers,
         "tools": _choices(one.tools, may),
         "skills": _choices(one.skills, may),
         "repositories": one.repositories,
@@ -369,45 +396,102 @@ def _review(visitor: Visitor, path: str, review: Review, form: Mapping[str, Sequ
     }
 
 
+def _standing(visitor: Visitor, one: Standing) -> Data:
+    return {
+        "id": str(one.id),
+        "agent": one.agent,
+        "title": one.title,
+        "target": one.target,
+        "now": one.now,
+        "state": one.state,
+        "note": one.note,
+        "read_at": when(one.read_at, visitor) if one.read_at else "",
+        "misses": [
+            {"reason": miss.reason, "link": f"/conversations/{miss.thread_id}?run={miss.turn}"}
+            for miss in one.misses
+        ],
+    }
+
+
+def _goal_choices(
+    goals: Sequence[ShownGoal],
+    agent: UUID,
+    standings: Sequence[Standing],
+    reads_answers: bool,
+) -> list[Data]:
+    """What one agent can have, with those that it has first. As _choices."""
+    by_goal = {one.id: one for one in standings}
+    found = []
+    for one in goals:
+        now = by_goal.get(one.goal.id)
+        about = f"In real use: {now.note.lower()}" if now and now.now else ""
+        found.append(
+            {
+                "name": str(one.goal.id),
+                "title": one.goal.text,
+                "about": about,
+                "rule": now.state if now and now.now else "",
+                "is_on": any(subject.id == agent for subject in one.agents),
+                "group": "",
+            }
+        )
+    return sorted(found, key=lambda one: not one["is_on"])
+
+
+def _shown_goal(visitor: Visitor, one: ShownGoal, standings: Sequence[Standing]) -> Data:
+    mine = [_standing(visitor, each) for each in standings if each.id == one.goal.id]
+    states = {each["state"] for each in mine}
+    return {
+        "id": str(one.goal.id),
+        "text": one.goal.text,
+        "made_by": one.goal.made_by,
+        "may_change": one.may_change,
+        "others": one.others,
+        "standings": mine,
+        "state": next((state for state in (MISSED, MET, NO_DATA) if state in states), ""),
+    }
+
+
 def _goals(
     visitor: Visitor,
+    shown: Sequence[ShownGoal],
     standings: Sequence[Standing],
-    subjects: Sequence[Any],
-    measures: Mapping[str, str],
-    most_usd: Any,
-    problem: str,
-    agent: str,
-    measure: str,
-    target: str,
-    text: str,
+    subjects: Sequence[Subject],
+    most_usd: Decimal,
+    enough: int,
 ) -> Data:
     return {
-        "goals": [
-            {
-                "id": str(one.goal.id),
-                "title": one.title,
-                "agent": one.agent,
-                "is_read": one.goal.measure == READ,
-                "target": one.target,
-                "now": one.shown,
-                "state": one.state,
-                "note": one.note,
-                "read_at": when(one.read_at, visitor) if one.read_at else "",
-                "misses": [
-                    {
-                        "reason": miss.reason,
-                        "link": f"/conversations/{miss.thread_id}?run={miss.turn}",
-                    }
-                    for miss in one.misses
-                ],
-            }
-            for one in standings
-        ],
+        "goals": [_shown_goal(visitor, one, standings) for one in shown],
         "agents": [one.name for one in subjects],
-        "measures": [{"value": value, "label": label} for value, label in measures.items()],
         "most_usd": dollars(float(most_usd)) if most_usd else None,
-        "problem": problem,
-        "form": {"agent": agent, "measure": measure, "target": target, "text": text},
+        "enough": enough,
+    }
+
+
+def _goal(
+    visitor: Visitor,
+    one: ShownGoal,
+    standings: Sequence[Standing],
+    subjects: Sequence[Subject],
+    most_usd: Decimal,
+    enough: int,
+) -> Data:
+    return {
+        **_shown_goal(visitor, one, standings),
+        "agents": [one.name for one in subjects],
+        "most_usd": dollars(float(most_usd)) if most_usd else None,
+        "enough": enough,
+    }
+
+
+def _summary(visitor: Visitor, one: Summary) -> Data:
+    return {
+        "tests": one.tests,
+        "passed": one.passed,
+        "failed": one.failed,
+        "ran_at": when(one.last.at, visitor) if one.last else "",
+        "run": str(one.last.run) if one.last else "",
+        "is_going": one.is_going,
     }
 
 
@@ -437,55 +521,25 @@ def _run(visitor: Visitor, run: EvalRun) -> Data:
     }
 
 
-KINDS = {
+# What a test of one shot can begin with.
+INPUTS = {
     "message": "Message",
-    "conversation": "Conversation",
     "email": "Email",
     "pull_request": "Pull request",
     "edit": "Changed draft",
 }
 
 
-def _kind(case: Case) -> str:
-    return next(kind for kind in KINDS if getattr(case, kind) is not None)
-
-
 def _evals(
     visitor: Visitor,
-    names: list[str],
-    one: Tested | None,
-    cases: Mapping[str, Stored],
-    removed: list[str],
-    last: Mapping[str, Last],
-    runs: Sequence[EvalRun],
-    agreement: Mapping[str, tuple[int, int]],
+    agents: Sequence[tuple[Tested, Summary]],
     bad: Sequence[BadAnswer],
-    cast: Cast | None,
-    usable: list[str],
     left: Decimal,
     is_on: bool,
 ) -> Data:
+    names = [one.name for one, _ in agents]
     return {
-        "agents": names,
-        "agent": one.name if one else "",
-        "tests": [
-            {
-                "name": name,
-                "why": stored.case.why,
-                "kind": KINDS[_kind(stored.case)],
-                "changed_by": stored.changed_by or "",
-                "passed": last[name].passed if name in last else None,
-                "at": when(last[name].at, visitor) if name in last else "",
-                "run": str(last[name].run) if name in last else "",
-            }
-            for name, stored in cases.items()
-        ],
-        "removed": removed,
-        "runs": [_run(visitor, run) for run in runs],
-        "agreement": [
-            {"judge": _model(judge), "agreed": agreed, "rated": rated}
-            for judge, (agreed, rated) in agreement.items()
-        ],
+        "agents": [{"name": one.name, **_summary(visitor, each)} for one, each in agents],
         "bad": [
             {
                 "id": str(each.id),
@@ -498,11 +552,64 @@ def _evals(
             }
             for each in bad
         ],
-        "cast": {"model": cast.agent, "judge": cast.judge, "person": cast.person} if cast else None,
+        "left": dollars(float(left)),
+        "is_on": is_on,
+    }
+
+
+def _agent_evals(
+    visitor: Visitor,
+    one: Tested,
+    cases: Mapping[str, Stored],
+    goals: Sequence[Goal],
+    removed: list[str],
+    last: Mapping[str, Last],
+    runs: Sequence[EvalRun],
+    agreement: Mapping[str, tuple[int, int]],
+    cast: Cast,
+    usable: list[str],
+    left: Decimal,
+    is_on: bool,
+) -> Data:
+    return {
+        "agent": one.name,
+        "is_itself": one.agent is None,
+        "goals": len(goals),
+        "tests": [
+            {
+                "name": name,
+                "about": _about(stored.case),
+                "is_conversation": stored.case.conversation is not None,
+                "changed_by": stored.changed_by or "",
+                "passed": last[name].passed if name in last else None,
+                "at": when(last[name].at, visitor) if name in last else "",
+            }
+            for name, stored in cases.items()
+        ],
+        "removed": removed,
+        "runs": [_run(visitor, run) for run in runs],
+        "agreement": [
+            {"judge": _model(judge), "agreed": agreed, "rated": rated}
+            for judge, (agreed, rated) in agreement.items()
+        ],
+        "cast": {"model": cast.agent, "judge": cast.judge, "person": cast.person},
         "models": usable,
         "left": dollars(float(left)),
         "is_on": is_on,
     }
+
+
+def _about(case: Case) -> str:
+    """What a test is about, for a list."""
+    if case.why:
+        return case.why
+    if case.conversation:
+        return case.conversation.wants
+    if case.email:
+        return case.email.subject
+    if case.pull_request:
+        return case.pull_request.title
+    return case.edit.sent if case.edit else case.message or ""
 
 
 def _eval(
@@ -511,7 +618,7 @@ def _eval(
     name: str,
     was: str,
     body: str,
-    bad: str,
+    goals: Sequence[Goal],
     stored: Stored | None,
     last: Last | None,
     tools: list[str],
@@ -525,8 +632,9 @@ def _eval(
         "was": was,
         # As they filled it in, also if it is not complete.
         "body": body,
-        "bad": bad,
-        "kinds": [{"value": kind, "label": KINDS[kind]} for kind in one.kinds],
+        "goals": [{"value": str(goal.id), "label": goal.text} for goal in goals],
+        "inputs": [{"value": kind, "label": INPUTS[kind]} for kind in one.kinds if kind in INPUTS],
+        "can_talk": "conversation" in one.kinds,
         "is_itself": one.agent is None,
         "is_shipped": bool(stored and stored.is_shipped),
         "changed_by": (stored and stored.changed_by) or "",
@@ -551,6 +659,8 @@ def _eval_run(
     there: set[str],
     cases: Mapping[str, Case],
 ) -> Data:
+    of_agent = {goal["text"] for goal in run.goals}
+
     def older(result: EvalResult, cases: Mapping[str, Case]) -> list[Data]:
         """From before what was said was kept."""
         return [asdict(turn) for turn in turns_from(result.answer, cases.get(result.name))]
@@ -567,6 +677,7 @@ def _eval_run(
                     "goal": goal,
                     "met": met,
                     "reason": reason,
+                    "is_own": bool(of_agent) and goal not in of_agent,
                     "agrees": ratings.get((result.place, number)),
                 }
                 for number, (goal, met, reason) in enumerate(result.verdicts)
@@ -877,7 +988,9 @@ VIEWS: dict[str, Callable[..., Data]] = {
     "agent": _agent,
     "review": _review,
     "goals": _goals,
+    "goal": _goal,
     "evals": _evals,
+    "agent_evals": _agent_evals,
     "eval": _eval,
     "eval_run": _eval_run,
     "suggestions": _suggestions,

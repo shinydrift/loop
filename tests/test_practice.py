@@ -28,6 +28,7 @@ from loop_server.evals import (
     made_up,
     message_for,
 )
+from loop_server.goals import Goals
 from loop_server.guard import Access
 from loop_server.knowledge import Entry
 from loop_server.loom import make_loom
@@ -318,8 +319,9 @@ async def test_a_run_from_the_application(queue, ask):
 
     await sql(queue, "update eval_runs set finished_at = now() - interval '40 days'")
     await delete_old(queue.pool, 30)
-    kept = await (await sql(queue, "select cases, candidate from eval_runs")).fetchone()
-    assert kept["cases"] == {} and {one.answer for one in await scores.results(id)} == {""}
+    kept = await (await sql(queue, "select cases, goals, candidate from eval_runs")).fetchone()
+    assert (kept["cases"], kept["goals"]) == ({}, [])
+    assert {one.answer for one in await scores.results(id)} == {""}
 
 
 async def test_a_change_is_compared_with_the_agent_as_it_is(queue, ask):
@@ -344,6 +346,17 @@ async def test_a_change_is_compared_with_the_agent_as_it_is(queue, ask):
     # Nothing of it is in the live database.
     assert (await agents.named("notes")).instructions == "Be brief."
     assert await (await sql(queue, "select 1 from notes")).fetchone() is None
+
+    # The goals of the agent count as they were when it was asked for.
+    goals = Goals(queue.pool)
+    goal = await goals.add(ANN, "Is a bad one", ["notes"])
+    given = {"a": Case(message="hi")}
+    id = await practice.start(ANN, agent, given, CAST)
+    await goals.change(ANN, goal, "Is brief")
+    assert await runner.run_next()
+    [result] = await Scores(queue.pool).results(id)
+    assert result.verdicts == [["Is a bad one", False, "it is bad"]]
+    assert (await Scores(queue.pool).run(id)).goals[0]["text"] == "Is a bad one"
 
     id = await practice.start(ANN, agent, given, CAST)
     await agents.remove(run_id, "notes")

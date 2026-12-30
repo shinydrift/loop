@@ -42,6 +42,7 @@ function Fields({ action, hidden, watch, children, ...props }: Props) {
   const saved = React.useRef("")
   const timer = React.useRef<number>(undefined)
   const isSaving = React.useRef(false)
+  const isUrgent = React.useRef(false)
   const latest = React.useRef({ action, hidden, adopt, visitId, key: "" })
   latest.current = { action, hidden, adopt, visitId, key: payload.visitor?.key ?? "" }
 
@@ -96,6 +97,7 @@ function Fields({ action, hidden, watch, children, ...props }: Props) {
 
     const save = async () => {
       clearTimeout(timer.current)
+      isUrgent.current = false
       const problem = await inLine(attempt)
       // What they changed while it was on its way.
       return problem || !isDirty() ? problem : inLine(attempt)
@@ -126,9 +128,18 @@ function Fields({ action, hidden, watch, children, ...props }: Props) {
 
   const edited = React.useCallback(
     (when: When) => {
+      // A choice changes `watch` too, which must not make it wait like a text.
+      if (when === "soon" && isUrgent.current) return
       clearTimeout(timer.current)
+      isUrgent.current = when === "now"
       // A field shows its new value only after this.
-      timer.current = window.setTimeout(() => void saver.save(), when === "now" ? 30 : PAUSE)
+      timer.current = window.setTimeout(
+        () => {
+          isUrgent.current = false
+          void saver.save()
+        },
+        when === "now" ? 30 : PAUSE
+      )
     },
     [saver]
   )

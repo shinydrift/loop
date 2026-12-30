@@ -27,7 +27,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
 | Calculate and work with files | [Files that you send](#files-that-you-send) in Slack or by email, [Python, Bash and JavaScript in a sandbox](#running-code) that reaches only packages, and [files to download](#files-to-download) |
 | Remember | [Notes](#memory) about each person, what [an agent knows](#what-an-agent-knows), and [earlier conversations](#long-conversations) |
-| Get better | [Suggestions](#dreaming) in the morning, [goals](#goals), and [tests](#check-a-change) of an agent, now and as it was before a change |
+| Get better | [Suggestions](#dreaming) in the morning, [goals](#goals) that agents share, and [tests](#check-a-change) that check them, now and as it was before a change |
 | Choose models | [Claude, GPT and Gemini](#choose-a-model), or [your own Claude plan](#your-own-claude-plan) if only you use loop |
 
 ## Where it stands
@@ -382,10 +382,10 @@ and need no Slack for it.
 - **[Tools](#how-tools-may-be-used)**: all that agents can use, by system, with how each one may be used. Also
   your own accounts, such as Gmail and GitHub, which nobody else sees.
 - **Health**: what needs a look now, how many runs there were and how many failed, what was spent each
-  day, how long each agent takes, and which tools fail or are slow. An agent needs a look when it has
+  day, how long each agent takes, which tools fail or are slow, and which [limits](#goals) you set. An agent needs a look when it has
   not succeeded since it last failed. So do runs that no worker takes, spending near the daily limit, and
   whatever waits for a yes.
-- **[Goals](#goals)**: what agents are meant to achieve, and whether they do.
+- **[Goals](#goals)**: what should be true of an agent's answers, for any number of agents, and whether it is.
 - **Suggestions**: what loop [suggested](#dreaming) to you, to approve or decline there as in Slack, and
   what became of it. Admins also see what people ran into, without names.
 - **[Evals](#check-a-change)**: tests that show whether an agent still does its job. People add, change, run
@@ -1338,27 +1338,33 @@ reason, a link to the conversation and two buttons. **Nothing changes until they
 
 ## Goals
 
-In the [web application](#the-web-application), whoever may change an agent can say what it is meant to
-achieve. Admins can set goals for loop itself too. There are two kinds:
+A goal is one sentence that should be true of an agent's answers, such as "Gives the order number". Write it
+once under **Goals** in the [web application](#the-web-application), and switch it on for any number of
+agents, there or on the page of an agent. Admins can switch goals on for loop itself too. Goals are used in
+two places:
 
-- **Counting** uses what loop records anyway, over the last 7 days: the share of runs that fail, how long a
-  run typically takes, what the agent costs, how often it runs, for one on a schedule by what time its
-  answer is there, and for email how many drafts were sent with little or no editing. It costs nothing.
-- **Reading answers** is for what cannot be counted, such as "Gives the order number". Once a week, a model
-  reads up to 20 of the agent's answers from the last 7 days, picked at random, and says for each whether
-  it does that. The first reading is within minutes, if the agent has answered something.
+- **In tests.** The [tests](#check-a-change) of an agent check the goals that it has. There are no copies: if
+  you change the goal, all of them check the new words. Each test can leave goals out.
+- **In real use.** Once a week, a model reads up to 20 of the agent's answers from the last 7 days, picked at
+  random, and says for each whether it does that. A goal is met if at least 90% do. The first reading is
+  within about 10 minutes, if the agent has answered something.
 
 What to know:
 
 - **A missed goal shows on the health page**, and goes along when loop looks for changes to
   [suggest](#dreaming): to admins for all agents, and to others for their own. Nothing changes without a yes.
-- **A reading costs money**: up to `LOOP_MAX_GOAL_USD` ($0.50) for an agent and week, as part of the daily
-  share of whoever set the goal. One model call that is under way can pass that. **`0` turns reading off.**
-  With [your own Claude plan](#your-own-claude-plan), only goals that you set are read.
+- **A reading costs money**: up to `LOOP_MAX_GOAL_USD` ($0.50) for all goals of an agent and week, as part of
+  the daily share of whoever switched the goal on. One model call that is under way can pass that. **`0` turns
+  reading off**, and tests still check the goals. With [your own Claude plan](#your-own-claude-plan), only
+  goals that you switched on are read.
 - **The model reads what people asked the agent, whoever they are.** What it says about single answers is
   only for admins, who can read the conversations anyway. Others see the numbers.
 - **The model can be wrong.** Look at what it says was missed before you change an agent for it.
-- Goals for somebody's own email agent are theirs alone.
+- An agent has up to 10 goals. A goal that only somebody's own email agent has is theirs alone.
+- **Numbers are limits, not goals.** On the health page, whoever may change an agent can set what it may cost
+  in 7 days, how many of its runs may fail, how long a run may take, how often it has to run, for one on a
+  schedule by what time its answer is there, and for email how many drafts are sent with little or no editing.
+  Counting costs nothing. An agent past its limit goes on, and shows at the top of that page.
 
 ## Backups
 
@@ -1552,19 +1558,27 @@ All settings are in [`config.py`](src/loop_server/config.py).
 
 ## Check a change
 
-After you change instructions, a tool or the model, see whether the agent still does its job. A test
-is one message, email, pull request or [whole conversation](#whole-conversations), and what has to be right about
-the answer. Each agent has its own tests, and loop itself comes with those in [`evals/`](evals).
+After you change instructions, a tool or the model, see whether the agent still does its job. There are
+two kinds of tests:
 
-Under **Evals** in the [web application](#the-web-application):
+- **One-shot**: one message, and one answer. For agents that work on them, it is an email or a pull request.
+- **Conversation**: a model plays a person who writes until they have what they want. See
+  [whole conversations](#whole-conversations).
 
-- **Add, change, run and remove tests.** They run in the worker, one run after the other, and the page shows
+Both check the [goals](#goals) of the agent. Choose on each test which ones; without a choice it is all of
+them, also those that the agent gets later. A goal that has nothing to do with the test does not count. A
+test can also ask for something that no other test needs. Each agent has its own tests, and loop itself comes
+with those in [`evals/`](evals).
+
+On the page of an agent, and under **Evals** in the [web application](#the-web-application):
+
+- **Add, change, run and remove tests.** A message is enough for a new test of an agent that has goals. They run in the worker, one run after the other, and the page shows
   the results as they come. A test that comes with loop can be changed or removed too, and put back.
 - **Compare a change with what was before.** On the page of an agent that has tests, choose "Test against
   now" next to an earlier version. All its tests run with the agent as it is and as it was then, side by
   side. Then you leave it, or go back to that version.
-- **Make a test of a bad answer.** Mark the answer in its conversation and say what was wrong. The test
-  begins with the same message. Say in it what a good answer does.
+- **Make a test of a bad answer.** Mark the answer in its conversation and say what was wrong. "Make a
+  test" then needs nothing else: the test has the same message, and checks that the mistake is not made again.
 - **See whether the judge can be trusted.** A model decides whether a goal is met. By default it is another
   one than the agent's, from the same provider if there is one. Say with a thumb whether you agree. The
   page counts how often people did, for each model.
@@ -1599,7 +1613,8 @@ docker compose run --rm worker loop-server eval email --repeat 3     # those wit
 docker compose run --rm worker loop-server eval --model anthropic:claude-sonnet-5-6
 ```
 
-It checks each answer with fixed rules first, and then with a model for the rest. It stops at $2
+It checks each answer with fixed rules first, and then with a model for the rest, also for the goals that loop
+itself has, unless you name another folder. It stops at $2
 (`--max-usd`), and does not count towards any other limit. The results are kept, for the web
 application. If tests are running there already, it says so and ends.
 

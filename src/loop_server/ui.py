@@ -29,6 +29,7 @@ from loop_server import (
 from loop_server.config import LOCAL_HOSTS, UiSettings
 from loop_server.connect import HEADERS, WithoutQuery
 from loop_server.connections import make_connections
+from loop_server.custom import Refused
 from loop_server.db import RunQueue, open_pool
 from loop_server.desk import Desk
 from loop_server.forms import first, reader
@@ -190,6 +191,8 @@ def create_ui(
         response.delete_cookie(visit_cookie, **kept)
         return response
 
+    sent = reader(page, visitor_of, signed_out)
+
     @app.get(HEALTH)
     async def health_page(request: Request, days: str = "7", agent: str = "") -> Response:
         visitor = await visitor_of(request)
@@ -209,7 +212,27 @@ def create_ui(
             days=chosen,
             agents=[*names, ITS_UPKEEP] if visitor.is_admin else names,
             agent=agent,
+            subjects=await watch.limits.subjects(visitor.person),
         )
+
+    @app.post(HEALTH)
+    async def set_limit(request: Request, days: str = "7", agent: str = "") -> Response:
+        """The query is what the page shows, to go back to."""
+        if isinstance(got := await sent(request), Response):
+            return got
+        visitor, form = got
+        try:
+            if id := first(form, "remove"):
+                if (id := _uuid(id)) is None:
+                    raise Refused("There is no such limit.")
+                await watch.limits.remove(visitor.person, id)
+            else:
+                values = (first(form, name) for name in ("for", "measure", "target"))
+                await watch.limits.put(visitor.person, *values)
+        except Refused as error:
+            return say("That did not work", str(error), 400, visitor)
+        query = urlencode({"days": days, "agent": agent})
+        return RedirectResponse(f"{HEALTH}?{query}", 303, HEADERS)
 
     @app.get(LIST_PATH)
     async def conversations(
@@ -279,8 +302,6 @@ def create_ui(
             text = "There is no such file, or it is not yours to see."
             return say("Not found", text, 404, visitor)
         return office_pages.download(found[1], found[0])
-
-    sent = reader(page, visitor_of, signed_out)
 
     @app.post(f"{LIST_PATH}/{{thread}}")
     async def stop(request: Request, thread: str) -> Response:

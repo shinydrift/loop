@@ -16,8 +16,9 @@ from loop_server.custom import TOOLS, CustomAgent, Refused
 from loop_server.desk import Desk
 from loop_server.evals import OUTCOMES, BadCase, kind_of
 from loop_server.forms import Form, first, reader
+from loop_server.goals import Goals
 from loop_server.practice import Cast, Practice, with_change
-from loop_server.scores import EvalRun, Scores, folder
+from loop_server.scores import EvalRun, Last, Scores, folder
 from loop_server.traces import ITSELF, Traces
 from loop_server.visits import Visitor
 
@@ -52,6 +53,17 @@ class Tested:
         )
 
 
+@dataclass(frozen=True)
+class Summary:
+    """How the tests of one agent went the last time."""
+
+    tests: int
+    passed: int
+    failed: list[str]
+    last: Last | None
+    is_going: bool
+
+
 class Tests:
     """What people do with tests, by the rules on who may change an agent."""
 
@@ -62,6 +74,7 @@ class Tests:
         self.practice = Practice(desk.pool, desk.settings, desk.models)
         self.scores = Scores(desk.pool)
         self.bad = BadAnswers(desk.pool)
+        self.goals = Goals(desk.pool)
 
     async def tested(self, visitor: Visitor) -> list[Tested]:
         """loop's own tests can quote real emails, so only admins see them."""
@@ -91,6 +104,26 @@ class Tests:
             return await self.cases.all(one.id)
         except BadCase as error:
             raise Refused(f"A file of the server is not a test. {error}") from None
+
+    async def summary(self, one: Tested) -> Summary:
+        there, last = await self.there(one), await self.scores.last(one.id)
+        ran = {name: last[name] for name in there if name in last}
+        return Summary(
+            tests=len(there),
+            passed=sum(each.passed for each in ran.values()),
+            failed=[name for name, each in ran.items() if not each.passed],
+            last=max(ran.values(), key=lambda each: each.at, default=None),
+            is_going=any(run.is_going for run in await self.scores.runs(one.id)),
+        )
+
+    async def make_from(self, visitor: Visitor, id: UUID) -> tuple[Tested, str]:
+        """A test from an answer that was bad, and its name."""
+        bad = await self.bad.one(id, visitor.person, visitor.is_admin)
+        draft = await self.bad.draft(bad)
+        one = await self.find(visitor, draft.agent or ITSELF)
+        name = await self.cases.save(one.agent, "", json.dumps(draft.case), visitor.person)
+        await self.bad.settle(bad.id)
+        return one, name
 
     async def cast(self, visitor: Visitor, one: Tested, usable: list[str]) -> Cast:
         """Who plays what, unless somebody chooses otherwise."""
@@ -161,27 +194,37 @@ def add(
     def refused(visitor: Visitor, error: Refused, status: int = 404) -> Response:
         return page("note", status, visitor, title="That did not work", text=str(error))
 
-    async def list_page(visitor: Visitor, one: Tested | None, all: list[Tested]) -> Response:
-        usable = await tests.practice.choices() if one else []
+    async def overview(visitor: Visitor) -> Response:
+        all = await tests.tested(visitor)
         return page(
             "evals",
             visitor=visitor,
-            names=[each.name for each in all],
-            one=one,
-            cases=await tests.there(one) if one else {},
-            removed=await tests.cases.removed() if one and one.agent is None else [],
-            last=await tests.scores.last(one.id) if one else {},
-            runs=await tests.scores.runs(one.id) if one else [],
-            agreement=await tests.scores.agreement(one.id) if one else {},
+            agents=[(one, await tests.summary(one)) for one in all],
             bad=await tests.bad.open(visitor.person, visitor.is_admin),
-            cast=await tests.cast(visitor, one, usable) if one else None,
+            left=await tests.practice.left_today(visitor.person),
+            is_on=bool(tests.desk.settings.max_eval_usd),
+        )
+
+    async def list_page(visitor: Visitor, one: Tested) -> Response:
+        usable = await tests.practice.choices()
+        return page(
+            "agent_evals",
+            visitor=visitor,
+            one=one,
+            cases=await tests.there(one),
+            goals=await tests.goals.of(one.id),
+            removed=await tests.cases.removed() if one.agent is None else [],
+            last=await tests.scores.last(one.id),
+            runs=await tests.scores.runs(one.id),
+            agreement=await tests.scores.agreement(one.id),
+            cast=await tests.cast(visitor, one, usable),
             usable=usable,
             left=await tests.practice.left_today(visitor.person),
             is_on=bool(tests.desk.settings.max_eval_usd),
         )
 
     async def form_page(
-        visitor: Visitor, one: Tested, name: str, body: str, was: str, bad: str, problem: str = ""
+        visitor: Visitor, one: Tested, name: str, body: str, was: str, problem: str = ""
     ) -> Response:
         there = await tests.there(one)
         return page(
@@ -192,7 +235,7 @@ def add(
             name=name,
             was=was,
             body=body,
-            bad=bad,
+            goals=await tests.goals.of(one.id),
             stored=there.get(was),
             last=(await tests.scores.last(one.id)).get(was),
             tools=["github", *TOOLS],
@@ -211,31 +254,26 @@ def add(
         if visitor is None:
             return signed_out(request)
         try:
-            all = await tests.tested(visitor)
-            one = await tests.find(visitor, agent) if agent else all[0] if all else None
-            return await list_page(visitor, one, all)
+            if not agent:
+                return await overview(visitor)
+            return await list_page(visitor, await tests.find(visitor, agent))
         except Refused as error:
             return refused(visitor, error)
 
     @app.get(TEST)
-    async def test(request: Request, agent: str = "", name: str = "", bad: str = "") -> Response:
-        """One test to change, or a new one, also from an answer that was bad."""
+    async def test(request: Request, agent: str = "", name: str = "") -> Response:
+        """One test to change, or a new one."""
         visitor = await visitor_of(request)
         if visitor is None:
             return signed_out(request)
         try:
-            if bad:
-                marked = await tests.bad.one(_uuid(bad), visitor.person, visitor.is_admin)
-                draft = await tests.bad.draft(marked)
-                one = await tests.find(visitor, draft.agent or ITSELF)
-                return await form_page(visitor, one, "", json.dumps(draft.case), "", bad)
             one = await tests.find(visitor, agent)
             if not name:
-                return await form_page(visitor, one, "", "", "", "")
+                return await form_page(visitor, one, "", "", "")
             if name not in (there := await tests.there(one)):
                 raise Refused("There is no such test.")
             body = there[name].case.model_dump_json(exclude_defaults=True)
-            return await form_page(visitor, one, name, body, name, "")
+            return await form_page(visitor, one, name, body, name)
         except Refused as error:
             return refused(visitor, error)
 
@@ -244,7 +282,7 @@ def add(
         if isinstance(got := await sent(request), Response):
             return got
         visitor, form = got
-        do, was, bad = first(form, "do"), first(form, "was"), first(form, "bad")
+        do, was = first(form, "do"), first(form, "was")
         name, body = first(form, "name"), first(form, "body")
         try:
             one = await tests.find(visitor, first(form, "agent"))
@@ -262,13 +300,9 @@ def add(
             except Refused as error:
                 if "auto" in form:
                     return refused(visitor, error, 400)
-                return await form_page(visitor, one, name, body, was, bad, str(error))
+                return await form_page(visitor, one, name, body, was, str(error))
             if "auto" in form:
-                query = urlencode({"agent": one.name, "name": saved})
-                return RedirectResponse(f"{TEST}?{query}", 303, HEADERS)
-            if bad:
-                marked = await tests.bad.one(_uuid(bad), visitor.person, visitor.is_admin)
-                await tests.bad.settle(marked.id)
+                return RedirectResponse(_test(one, saved), 303, HEADERS)
         return RedirectResponse(_list(one), 303, HEADERS)
 
     @app.post(RUN)
@@ -346,21 +380,29 @@ def add(
                 )
                 await tests.bad.settle(bad.id)
                 return RedirectResponse(PATH, 303, HEADERS)
+            if first(form, "id"):
+                one, name = await tests.make_from(visitor, _uuid(first(form, "id")))
+                return RedirectResponse(_test(one, name), 303, HEADERS)
             thread, run = _uuid(first(form, "thread")), _uuid(first(form, "run"))
             # The same check as for reading the conversation.
             trace = await traces.read(visitor, thread, run)
             if trace is None or trace.chosen.id != run:
                 raise Refused("There is no such conversation, or it is not yours to see.")
             id = await tests.bad.mark(run, visitor.person, first(form, "note"))
+            if first(form, "do") == "test":
+                one, name = await tests.make_from(visitor, id)
+                return RedirectResponse(_test(one, name), 303, HEADERS)
         except Refused as error:
             return refused(visitor, error, 400)
-        if first(form, "do") == "test":
-            return RedirectResponse(f"{TEST}?{urlencode({'bad': id})}", 303, HEADERS)
         return RedirectResponse(f"/conversations/{thread}?run={run}", 303, HEADERS)
 
 
 def _list(one: Tested) -> str:
     return f"{PATH}?{urlencode({'agent': one.name})}"
+
+
+def _test(one: Tested, name: str) -> str:
+    return f"{TEST}?{urlencode({'agent': one.name, 'name': name})}"
 
 
 def _is_number(text: str) -> bool:

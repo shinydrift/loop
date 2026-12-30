@@ -25,6 +25,7 @@ from test_agent_pages import (  # noqa: F401
 from test_custom import sql
 
 from loop_server.evals import Case, Costs, Result, Shown, Verdict, load
+from loop_server.goals import Goals
 from loop_server.retention import delete_old
 from loop_server.scores import Scores, folder
 from loop_server.traces import Step
@@ -53,19 +54,19 @@ async def test_a_builder_writes_changes_and_removes_a_test(queue, agents, enter)
     await make(queue, agents)
     ann = await enter(ANN)
     await ann.get("/evals")
-    assert (ann.data["agent"], ann.data["agents"], ann.data["tests"]) == ("sales", ["sales"], [])
+    assert [(one["name"], one["tests"]) for one in ann.data["agents"]] == [("sales", 0)]
     await add(ann)
     assert ann.page.headers["location"] == "/evals?agent=sales"
     await ann.get("/evals?agent=sales")
     [shown] = ann.data["tests"]
-    assert (shown["name"], shown["kind"], shown["passed"]) == ("greets", "Message", None)
+    assert (shown["name"], shown["is_conversation"], shown["passed"]) == ("greets", False, None)
 
     await ann.get("/evals/test?agent=sales&name=greets")
     assert json.loads(ann.data["body"])["message"] == "hi" and ann.data["was"] == "greets"
     # What was filled in is not lost.
     wrong = body(expect={})
     await ann.send("/evals/test", do="save", agent="sales", was="greets", name="greets", body=wrong)
-    assert ann.page.status_code == 400 and "always pass" in ann.data["problem"]
+    assert ann.page.status_code == 400 and "nothing to check yet" in ann.data["problem"]
     assert ann.data["body"] == wrong
     # One that does not fit what starts the agent.
     mail = {"email": {"sender": "a", "subject": "s", "body": "b"}, "message": None}
@@ -90,7 +91,7 @@ async def test_who_sees_which_tests(queue, agents, enter):  # noqa: F811
     await add(ann, body=body(message="a secret"))
     for other in (bob, carol):
         await other.get("/evals")
-        assert (other.data["agent"], other.data["runs"]) == ("", [])
+        assert other.data["agents"] == []
         for path in (
             "/evals?agent=sales",
             "/evals?agent=loop",
@@ -107,8 +108,8 @@ async def test_who_sees_which_tests(queue, agents, enter):  # noqa: F811
             await other.send(path, agent="sales", **form)
             assert other.page.status_code == 400
     await admin.get("/evals")
-    assert admin.data["agent"] == "loop" and admin.data["agents"] == ["loop", "sales"]
-    assert len(admin.data["tests"]) == len(load(folder()))
+    counts = {one["name"]: one["tests"] for one in admin.data["agents"]}
+    assert counts == {"loop": len(load(folder())), "sales": 1}
     await admin.get("/evals/test?agent=sales&name=greets")
     assert "a secret" in words(admin.page)
 
@@ -253,6 +254,9 @@ async def test_results_and_whether_people_agree(queue, agents, enter):  # noqa: 
 
     admin = await enter(ADMIN)
     await admin.get("/evals")
+    [itself] = admin.data["agents"]
+    assert (itself["passed"], len(itself["failed"])) == (0, 2) and itself["run"]
+    await admin.get("/evals?agent=loop")
     last = {one["name"]: one["passed"] for one in admin.data["tests"]}
     assert last["email/receipt"] is False and last["email/missing-price"] is False
     assert last["email/thanks-only"] is None
@@ -282,7 +286,7 @@ async def test_results_and_whether_people_agree(queue, agents, enter):  # noqa: 
     assert result["verdicts"][0]["agrees"] is False
     assert (admin.data["agreed"], admin.data["rated"]) == (0, 1)
     await admin.send(path, do="agree", place="0", goal="0")
-    await admin.get("/evals")
+    await admin.get("/evals?agent=loop")
     assert admin.data["agreement"] == [{"judge": "judge", "agreed": 1, "rated": 1}]
     for wrong in ({"goal": "1"}, {"place": "-1"}, {"do": "x"}):
         await admin.send(path, **{"do": "agree", "place": "0", "goal": "0", **wrong})
@@ -316,8 +320,17 @@ async def test_a_bad_answer_becomes_a_test(queue, agents, enter):  # noqa: F811
     await ann.send("/evals/bad", do="mark", note=" ", **about)
     assert ann.page.status_code == 400
     await ann.get(page)
+    await ann.send("/evals/bad", do="mark", note="Three cost 27.", **about)
+    # Admins see it, and whoever marked it.
+    for one in (ann, admin):
+        await one.get("/evals")
+        [bad] = one.data["bad"]
+        assert (bad["note"], bad["agent"], bad["can_test"]) == ("Three cost 27.", "sales", True)
+    await ann.get(page)
     await ann.send("/evals/bad", do="test", note="Three cost 27.", **about)
+    # It is there at once, with a name from what was asked.
     link = ann.page.headers["location"]
+    assert link == "/evals/test?agent=sales&name=and-three"
     await ann.get(link)
     draft = json.loads(ann.data["body"])
     assert ann.data["agent"] == "sales" and draft["why"] == "Three cost 27."
@@ -325,21 +338,14 @@ async def test_a_bad_answer_becomes_a_test(queue, agents, enter):  # noqa: F811
         "Earlier in this conversation:\nPerson: Two mugs?\nYou: 18 euros.\n\n"
         f"Now:\n{sender}And three?"
     )
+    assert draft["expect"] == {"must": ["Does not repeat this mistake: Three cost 27."]}
     await bob.get(link)
     assert bob.page.status_code == 404
     await bob.get("/evals")
     await bob.send("/evals/bad", do="mark", note="x", **about)
     assert bob.page.status_code == 400
-    # Admins see it, and whoever marked it.
-    for one in (ann, admin):
-        await one.get("/evals")
-        [bad] = one.data["bad"]
-        assert (bad["note"], bad["agent"], bad["can_test"]) == ("Three cost 27.", "sales", True)
-    draft["expect"] = {"contains": ["27"]}
-    await add(ann, name="three-mugs", body=json.dumps(draft), bad=link.partition("bad=")[2])
-    assert ann.page.status_code == 303
     await ann.get("/evals")
-    assert ann.data["bad"] == [] and ann.data["tests"][0]["name"] == "three-mugs"
+    assert ann.data["bad"] == [] and ann.data["agents"][0]["tests"] == 1
 
     # Someone who can change nothing can still say that an answer was bad.
     run = await ended(queue, "Hi", "Go away", CAROL)
@@ -352,11 +358,49 @@ async def test_a_bad_answer_becomes_a_test(queue, agents, enter):  # noqa: F811
     await carol.get("/evals")
     [bad] = carol.data["bad"]
     assert not bad["can_test"]
-    await admin.get(f"/evals/test?bad={bad['id']}")
-    assert admin.data["agent"] == "loop" and "Hi" in admin.data["body"]
-    await carol.send("/evals/bad", do="settle", id=bad["id"])
+    await carol.send("/evals/bad", do="test", id=bad["id"])
+    assert carol.page.status_code == 400
+    await admin.get("/evals")
+    await admin.send("/evals/bad", do="test", id=bad["id"])
+    assert admin.page.headers["location"] == "/evals/test?agent=loop&name=hi"
+    await carol.get("/evals")
+    assert carol.data["bad"] == []
+    await ended(queue, "Hi", "Go away", CAROL)
+    await carol.get(page)
+    await carol.send("/evals/bad", do="mark", note="Rude", **about)
+    await carol.get("/evals")
+    await carol.send("/evals/bad", do="settle", id=carol.data["bad"][0]["id"])
     await admin.get("/evals")
     assert admin.data["bad"] == []
+
+
+async def test_a_test_is_only_a_message_and_the_goals_of_the_agent(queue, agents, enter):  # noqa: F811
+    await make(queue, agents)
+    ann = await enter(ANN)
+    alone = json.dumps({"message": "Where's my order 1042, please?"})
+    await add(ann, name="", body=alone)
+    assert ann.page.status_code == 400 and "nothing to check yet" in ann.data["problem"]
+    goals = Goals(queue.pool)
+    ids = [str(await goals.add(ANN, text, ["sales"])) for text in ("Is brief", "Is right")]
+    for name in ("wheres-my-order-1042-please", "wheres-my-order-1042-please-2"):
+        await add(ann, name="", body=alone)
+        assert ann.page.headers["location"] == "/evals?agent=sales"
+        await ann.get(f"/evals/test?agent=sales&name={name}")
+        assert ann.page.status_code == 200
+    assert [one["value"] for one in ann.data["goals"]] == ids and ann.data["can_talk"]
+    # Which goals it checks is for them to choose.
+    some = json.dumps({"conversation": {"wants": "A refund."}, "goals": ids[1:]})
+    await add(ann, name="refund", body=some)
+    await ann.get("/evals/test?agent=sales&name=refund")
+    assert json.loads(ann.data["body"])["goals"] == ids[1:]
+    await add(ann, name="", body=json.dumps({"message": "hi", "goals": []}))
+    assert ann.page.status_code == 400
+    await ann.get("/evals?agent=sales")
+    kinds = {one["name"]: one["is_conversation"] for one in ann.data["tests"]}
+    assert ann.data["goals"] == 2 and kinds["refund"] and sum(kinds.values()) == 1
+    await ann.send("/evals/run", agent="sales")
+    [run] = await rows(queue)
+    assert [one["id"] for one in run["goals"]] == ids and len(run["cases"]) == 3
 
 
 async def test_old_results_from_real_work_lose_their_text(queue):

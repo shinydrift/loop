@@ -35,6 +35,7 @@ from loop_server.connections import make_connections
 from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.documents import make_documents
 from loop_server.gmail import Gmail, Inboxes, login
+from loop_server.goals import Goal, Goals
 from loop_server.knowledge import make_knowledge
 from loop_server.loom import Loom, make_loom, write_keys
 from loop_server.memory import BadNote, Memory
@@ -202,21 +203,22 @@ async def change_roles(settings: Settings, email: str | None, role: Role | None)
 
 async def _cases(
     settings: Settings, args: argparse.Namespace, folder: Path
-) -> dict[str, evals.Case]:
-    """Those in the folder, with what was changed in the web application. If someone names another
-    folder, only what is in that one."""
+) -> tuple[dict[str, evals.Case], list[Goal]]:
+    """Those in the folder, with what was changed in the web application, and the goals of loop
+    itself. If someone names another folder, only what is in that one."""
     if args.folder:
-        return evals.load(folder, args.names)
+        return evals.load(folder, args.names), []
     try:
         async with open_pool(settings.database_url) as pool:
-            found = await Cases(pool, folder).all(None)
+            found, goals = await Cases(pool, folder).all(None), await Goals(pool).of(None)
     except UndefinedTable:
-        return evals.load(folder, args.names)
-    return {
+        return evals.load(folder, args.names), []
+    cases = {
         name: one.case
         for name, one in found.items()
         if not args.names or any(part in name for part in args.names)
     }
+    return cases, goals
 
 
 async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
@@ -228,7 +230,7 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
 
     def tell(result: evals.Result, _: evals.Costs) -> None:
         verdict = "void" if result.void else "FAIL" if result.problems else "pass"
-        goals = [answer.met for _, answer in result.verdicts]
+        goals = [answer.met for _, answer in result.verdicts if answer.met is not None]
         met = f" ({goals.count(True)} of {len(goals)} goals met)" if goals else ""
         print(f"{verdict} {result.name}{met}", flush=True)
         for problem in result.problems:
@@ -243,7 +245,7 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
             print("      " + result.text.replace("\n", "\n      "))
 
     try:
-        cases = await _cases(settings, args, folder)
+        cases, goals = await _cases(settings, args, folder)
         if not cases:
             sys.exit(f"No cases in {folder} to run.")
         for used in (settings, judge, person):
@@ -252,7 +254,8 @@ async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
             if not is_alone:
                 sys.exit("Other tests are running now. Try again once they are over.")
             results, costs = await evals.evaluate(
-                cases, settings, judge, make_model, args.max_usd, args.repeat, tell, person
+                *(cases, settings, judge, make_model, args.max_usd, args.repeat, tell, person),
+                goals=goals,
             )
     except (evals.BadCase, ValueError) as error:
         sys.exit(str(error))

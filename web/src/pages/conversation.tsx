@@ -202,7 +202,7 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
             <DialogDescription>
               Admins see what you write.
               {turn.can_test &&
-                " With a test of it, you see whether a change puts it right, and whether it stays right."}
+                " A test asks the same again and checks that this does not happen any more."}
             </DialogDescription>
           </DialogHeader>
           <Form
@@ -230,7 +230,12 @@ function BadAnswer({ turn }: { turn: Conversation["turns"][number] }) {
                 Only mark it
               </Button>
               {turn.can_test && (
-                <Button name="do" value="test" disabled={busy}>
+                <Button
+                  name="do"
+                  value="test"
+                  disabled={busy}
+                  data-done="Test added. Take out what is private."
+                >
                   Make a test
                 </Button>
               )}

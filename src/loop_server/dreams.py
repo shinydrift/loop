@@ -20,9 +20,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool
 
-from loop_server.goals import Goals, Standing, in_words, since
+from loop_server.goals import Goals
+from loop_server.health_limits import Limits
 from loop_server.memory import DREAMER, TEAM_DREAMER, start_upkeep
 from loop_server.slack_threads import HEADING
+from loop_server.standing import MISSED, Standing, in_words, since
 from loop_server.suggestions import SUGGESTION, Suggestion, Suggestions, in_short
 
 INSTRUCTIONS = (files("loop_server") / "dream.md").read_text()
@@ -62,7 +64,7 @@ class Dreams:
     def __init__(self, suggestions: Suggestions) -> None:
         self.suggestions = suggestions
         self.pool: AsyncConnectionPool = suggestions.pool
-        self.goals = Goals(self.pool)
+        self.goals, self.limits = Goals(self.pool), Limits(self.pool)
 
     async def queue_dreams(self, now: datetime | None = None, only_for: str | None = None) -> int:
         """Once a night, start one for each person who wrote something since the last.
@@ -114,7 +116,7 @@ class Dreams:
         self, now: datetime | None = None, only_for: str | None = None
     ) -> int:
         """Once a night, start one for each admin if others ran into something new, or an agent
-        misses a goal."""
+        misses a goal or a limit."""
         now = now or datetime.now(UTC)
         async with self.pool.connection() as conn:
             cur = await conn.execute(
@@ -159,7 +161,8 @@ class Dreams:
         return queued
 
     async def _missed(self, person: str) -> list[Standing]:
-        return [one for one in await self.goals.look(person) if one.state == "Missed"]
+        found = [*await self.goals.look(person), *await self.limits.look(person)]
+        return [one for one in found if one.state == MISSED]
 
     async def _team_message(
         self, admin: str, now: datetime, missed: Sequence[Standing] = ()
@@ -198,7 +201,7 @@ class Dreams:
         ]
         parts = ["What people ran into, newest first:\n" + ("\n".join(lines) or "nothing")]
         if missed:
-            parts.append(f"Goals that agents miss:\n{in_words(missed)}")
+            parts.append(f"Goals and limits that agents miss:\n{in_words(missed)}")
         parts.append(await self._may_change(admin))
         if became:
             parts.append(
@@ -252,7 +255,7 @@ class Dreams:
         # Admins get theirs in the second step.
         if await self.suggestions.agents.roles.of(person) != "admin":
             if missed := await self._missed(person):
-                parts.append(f"Goals that their agents miss:\n{in_words(missed)}")
+                parts.append(f"Goals and limits that their agents miss:\n{in_words(missed)}")
         parts.append(await self._may_change(person))
         if suggested:
             parts.append(f"Earlier suggestions, newest first:\n{in_short(suggested)}")

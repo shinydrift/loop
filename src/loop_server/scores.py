@@ -48,6 +48,8 @@ class EvalRun:
     results: int
     # The change that it compares with, if it does.
     candidate: dict[str, Any] | None
+    # Those of the agent at that time, with "id" and "text". None for one from the command line.
+    goals: list[dict[str, str]]
     # Of the cases that said something about the agent.
     passed: int
     cases: int
@@ -101,7 +103,7 @@ _RUNS = """
         from eval_results group by run_id, side, name
     )
     select r.id, r.seq, r.status, r.model, r.judge, r.person, r.cost_usd::float, r.asked_at,
-           r.started_at, r.asked_by, r.agent_id, r.problem, r.stop_asked, r.candidate,
+           r.started_at, r.asked_by, r.agent_id, r.problem, r.stop_asked, r.candidate, r.goals,
            (select count(*) from jsonb_object_keys(r.cases))
              * case when r.candidate is null then 1 else 2 end as planned,
            coalesce(sum(c.results), 0)::int as results,

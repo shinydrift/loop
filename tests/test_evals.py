@@ -4,6 +4,7 @@ import argparse
 import re
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -17,6 +18,7 @@ from test_email import EMAIL, FakeMailbox
 from loop_server import cli, evals, memory, pulls
 from loop_server.email import EmailWatcher
 from loop_server.evals import BadCase, Case, Expect, Outcome, evaluate, fixed_problems, load
+from loop_server.goals import Goal
 from loop_server.memory import Memory, learn_from
 from loop_server.pulls import PullRequest, prompt
 from loop_server.scores import Scores
@@ -27,16 +29,17 @@ EMAIL_CASE = {"why": "w", "email": {"sender": "Ann <a@x.example>", "subject": "S
 
 
 class Judge(ScriptedModel):
-    """Says no to every requirement that has "bad" in it."""
+    """Says no to every requirement that has "bad" in it, and that "elsewhere" does not apply."""
 
     seen: list[str] = []
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self.seen.append(messages[-1].text)
-        listed = messages[-1].text.partition("Requirements:\n")[2].splitlines()
+        listed = re.findall(r"^(\d+): (.*)", messages[-1].text, re.M)
         reply = "\n".join(
-            f"{line.partition(':')[0]}: {'no, it is bad' if 'bad' in line else 'yes'}"
-            for line in listed
+            f"{number}: "
+            + ("no, it is bad" if "bad" in text else "untested" if "elsewhere" in text else "yes")
+            for number, text in listed
         )
         usage = {"input_tokens": 0, "output_tokens": 1_000_000, "total_tokens": 1_000_000}
         return ChatResult(
@@ -278,3 +281,46 @@ async def test_the_command_says_what_failed(queue, settings, monkeypatch, capsys
         "email/receipt",
     )
     assert "Expected draft, got skip." in missed.problems
+
+
+def goal(text):
+    return Goal(uuid4(), text, "ann@acme.test", None)
+
+
+async def test_the_goals_of_the_agent_count_in_its_tests(queue, settings):
+    ok, bad, elsewhere = goals = goal("ok"), goal("bad"), goal("elsewhere")
+    told = {"message": "hi"}
+    judge = Judge(seen=[])
+    results, _ = await score(
+        settings,
+        ScriptedModel(),
+        {
+            "all": told,
+            "some": {**told, "goals": [str(ok.id), str(elsewhere.id)]},
+            "own": {**told, "goals": [str(ok.id)], "expect": {"must": ["ok", "a bad one"]}},
+            "says-nothing": {**told, "goals": [str(elsewhere.id)]},
+            "gone": {**told, "goals": [str(uuid4())]},
+            "none": {**told, "goals": [], "expect": {"contains": ["answer"]}},
+            # The goals of loop itself are not for its other agents.
+            "email": {**EMAIL_CASE, "expect": {"must": ["fine"]}},
+        },
+        judge,
+        goals=goals,
+    )
+    met = {name: [one.met for _, one in result.verdicts] for name, result in results.items()}
+    assert met["all"] == [True, False, None] and results["all"].problems == ["bad (it is bad)"]
+    assert met["some"] == [True, None] and not results["some"].problems
+    # One that the test asks for itself is not asked twice.
+    assert [text for text, _ in results["own"].verdicts] == ["ok", "a bad one"]
+    for name in ("says-nothing", "gone"):
+        assert results[name].void and not results[name].verdicts[1:]
+    assert "no goal that this test checks" in results["gone"].problems[0]
+    assert met["none"] == [] and not results["none"].problems and met["email"] == [True]
+    # Nothing was spent on the two that check nothing, or nothing that needs a judge.
+    assert len(judge.seen) == 5
+
+
+def test_files_have_to_expect_something(tmp_path):
+    (tmp_path / "empty.yaml").write_text("message: hi")
+    with pytest.raises(BadCase, match="always pass"):
+        load(tmp_path)

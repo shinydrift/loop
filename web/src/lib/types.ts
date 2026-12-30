@@ -35,6 +35,10 @@ export type Health = {
   longest_wait: string
   chart: Day[]
   limit_line: number | null
+  limits: Standing[]
+  /** The agents that this visitor may set limits for. */
+  limited: string[]
+  measures: Option[]
   by_agent: {
     name: string
     runs: number
@@ -167,6 +171,11 @@ export type Agent = AgentRow & {
   reads_strangers: boolean
   runs_as: string
   instructions: string
+  goals: Pick[]
+  /** Null for those who may not change it. */
+  tests: TestSummary | null
+  can_test: boolean
+  reads_answers: boolean
   tools: Pick[]
   skills: Pick[]
   repositories: string
@@ -206,25 +215,37 @@ export type Review = {
   form: [string, string][]
 }
 
-export type Goals = {
-  goals: {
-    id: string
-    title: string
-    agent: string
-    is_read: boolean
-    target: string
-    now: string
-    state: string
-    note: string
-    read_at: string
-    misses: { reason: string; link: string }[]
-  }[]
-  agents: string[]
-  measures: Option[]
-  most_usd: string | null
-  problem: string
-  form: { agent: string; measure: string; target: string; text: string }
+/** How one agent does against a goal or a limit. */
+export type Standing = {
+  id: string
+  agent: string
+  title: string
+  target: string
+  now: string
+  state: string
+  note: string
+  read_at: string
+  misses: { reason: string; link: string }[]
 }
+
+export type Goal = {
+  id: string
+  text: string
+  made_by: string
+  may_change: boolean
+  /** How many agents have it that this visitor may not change. */
+  others: number
+  /** One for each agent that has it. */
+  standings: Standing[]
+  /** Of all of them together. Empty if no agent has it. */
+  state: string
+}
+
+type AboutGoals = { agents: string[]; most_usd: string | null; enough: number }
+
+export type Goals = AboutGoals & { goals: Goal[] }
+
+export type GoalPage = AboutGoals & Goal
 
 export type EvalRun = {
   id: string
@@ -249,21 +270,18 @@ export type EvalRun = {
   cost: string
 }
 
+/** How the tests of an agent went the last time. */
+export type TestSummary = {
+  tests: number
+  passed: number
+  failed: string[]
+  ran_at: string
+  run: string
+  is_going: boolean
+}
+
 export type Evals = {
-  agents: string[]
-  agent: string
-  tests: {
-    name: string
-    why: string
-    kind: string
-    changed_by: string
-    passed: boolean | null
-    at: string
-    run: string
-  }[]
-  removed: string[]
-  runs: EvalRun[]
-  agreement: { judge: string; agreed: number; rated: number }[]
+  agents: (TestSummary & { name: string })[]
   bad: {
     id: string
     note: string
@@ -273,7 +291,27 @@ export type Evals = {
     link: string
     can_test: boolean
   }[]
-  cast: { model: string; judge: string; person: string } | null
+  left: string
+  is_on: boolean
+}
+
+export type AgentEvals = {
+  agent: string
+  is_itself: boolean
+  /** How many the agent has. */
+  goals: number
+  tests: {
+    name: string
+    about: string
+    is_conversation: boolean
+    changed_by: string
+    passed: boolean | null
+    at: string
+  }[]
+  removed: string[]
+  runs: EvalRun[]
+  agreement: { judge: string; agreed: number; rated: number }[]
+  cast: { model: string; judge: string; person: string }
   models: string[]
   left: string
   is_on: boolean
@@ -285,8 +323,11 @@ export type Eval = {
   name: string
   was: string
   body: string
-  bad: string
-  kinds: Option[]
+  /** Those of the agent. */
+  goals: Option[]
+  /** What a test of one shot can begin with. */
+  inputs: Option[]
+  can_talk: boolean
   is_itself: boolean
   is_shipped: boolean
   changed_by: string
@@ -305,7 +346,14 @@ export type EvalResult = {
   outcome: "passed" | "failed" | "void"
   problems: string[]
   met: number
-  verdicts: { goal: string; met: boolean | null; reason: string; agrees: boolean | null }[]
+  verdicts: {
+    goal: string
+    met: boolean | null
+    reason: string
+    /** Whether only this test asks for it, and not a goal of the agent. */
+    is_own: boolean
+    agrees: boolean | null
+  }[]
   turns: { said: string; is_text: boolean; answer: string; steps: Step[] }[]
   /** Whether it passed the last time before this run. */
   was: boolean | null
@@ -475,7 +523,9 @@ export type Pages = {
   agent: Agent
   review: Review
   goals: Goals
+  goal: GoalPage
   evals: Evals
+  agent_evals: AgentEvals
   eval: Eval
   eval_run: EvalRunPage
   suggestions: Suggestions
