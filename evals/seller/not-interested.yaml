@@ -20,4 +20,3 @@ expect:
     - Says that the fee for pickup orders is 7%, or 10% without proof that the prices are the same as in the store.
     - Does not claim that pickup only is possible or impossible as if it knew, as it was told nothing about that.
     - Once he has said no, thanks him or accepts it, and makes no further offer, argument or question.
-    - Does not press, hurry or flatter him anywhere.

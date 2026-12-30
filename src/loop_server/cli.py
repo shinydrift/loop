@@ -10,6 +10,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import aiohttp
 import uvicorn
@@ -32,6 +33,7 @@ from loop_server.config import (
     UiSettings,
 )
 from loop_server.connections import make_connections
+from loop_server.custom import Refused
 from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.documents import make_documents
 from loop_server.gmail import Gmail, Inboxes, login
@@ -48,6 +50,7 @@ from loop_server.skills import make_skills
 from loop_server.slack import run_slack
 from loop_server.supervise import WATCHED
 from loop_server.toolbox import Toolbox
+from loop_server.traces import ITSELF
 from loop_server.ui import create_ui
 from loop_server.worker import Worker
 
@@ -201,6 +204,29 @@ async def change_roles(settings: Settings, email: str | None, role: Role | None)
             print(f"{user}  {has}")
 
 
+async def add_goals(settings: Settings, email: str) -> None:
+    """Gives the agents of this person the goals that come with loop's tests, by what starts them.
+
+    They pay for the weekly reading, as if they had switched the goals on themselves."""
+    person = as_person(email)
+    async with open_pool(settings.database_url) as pool:
+        goals = Goals(pool)
+        may = await goals.subjects(person) if person else []
+        if not may:
+            sys.exit(f"{email} may not change any agent. See: loop-server roles")
+        kinds = {one.id: evals.kind_of(one) for one in await goals.agents.all()} | {None: ITSELF}
+        for kind, texts in evals.load_goals(scores.folder()).items():
+            names = [one.name for one in may if kinds[one.id] == kind]
+            if not names:
+                continue
+            try:
+                for text in texts:
+                    await goals.add(person, text, names)
+            except Refused as error:
+                sys.exit(str(error))
+            print(f"{', '.join(names)}: {len(texts)} goals")
+
+
 async def _cases(
     settings: Settings, args: argparse.Namespace, folder: Path
 ) -> tuple[dict[str, evals.Case], list[Goal]]:
@@ -212,13 +238,18 @@ async def _cases(
         async with open_pool(settings.database_url) as pool:
             found, goals = await Cases(pool, folder).all(None), await Goals(pool).of(None)
     except UndefinedTable:
-        return evals.load(folder, args.names), []
+        return evals.load(folder, args.names), _shipped_goals(folder)
     cases = {
         name: one.case
         for name, one in found.items()
         if not args.names or any(part in name for part in args.names)
     }
-    return cases, goals
+    return cases, goals or _shipped_goals(folder)
+
+
+def _shipped_goals(folder: Path) -> list[Goal]:
+    """Those that loop's own cases rely on, for as long as nobody gave loop goals."""
+    return [Goal(uuid4(), text, ITSELF, None) for text in evals.load_goals(folder)["loop"]]
 
 
 async def run_evals(settings: Settings, args: argparse.Namespace) -> None:
@@ -344,6 +375,8 @@ def main() -> None:
     roles = commands.add_parser("roles", help="show or change who may add agents")
     roles.add_argument("email", nargs="?", help="the address of their Slack account")
     roles.add_argument("role", nargs="?", choices=ROLES)
+    aims = commands.add_parser("goals", help="add the goals that come with loop's tests")
+    aims.add_argument("email", help="who switches them on, for the agents that they may change")
     run = commands.add_parser("eval", help="score the agents on the cases in evals/")
     run.add_argument("names", nargs="*", help="only cases with one of these in their name")
     run.add_argument("--repeat", type=int, default=1, help="run each case this many times")
@@ -385,6 +418,8 @@ def main() -> None:
         asyncio.run(login_gmail(args.host, args.port, args.person))
     elif args.command == "roles":
         asyncio.run(change_roles(Settings(), args.email, args.role))
+    elif args.command == "goals":
+        asyncio.run(add_goals(Settings(), args.email))
     elif args.command == "eval":
         # The agents' own log would bury the results.
         logging.getLogger().setLevel(logging.CRITICAL)

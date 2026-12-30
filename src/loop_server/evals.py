@@ -257,6 +257,8 @@ class Reach:
     team: Mapping[str, CustomAgent] = field(default_factory=dict)
 
 
+# Next to the cases. It holds what many of them ask for, and is not a case.
+GOALS = "goals.yaml"
 WAITS = "(It waits for the person to allow what it wants to do.)"
 
 
@@ -311,10 +313,17 @@ class Costs:
         return self.agents + self.simulation
 
 
+def load_goals(folder: Path) -> dict[str, list[str]]:
+    """What many of the cases ask for, by the kind of agent."""
+    return yaml.safe_load((folder / GOALS).read_text())
+
+
 def load(folder: Path, only: Sequence[str] = ()) -> dict[str, Case]:
     """The cases in a folder and its subfolders, by name. "only" picks names that contain one."""
     cases = {}
     for path in sorted(folder.rglob("*.yaml")):
+        if path == folder / GOALS:
+            continue
         name = str(path.relative_to(folder).with_suffix(""))
         if only and not any(part in name for part in only):
             continue

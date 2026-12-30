@@ -1361,6 +1361,14 @@ What to know:
   only for admins, who can read the conversations anyway. Others see the numbers.
 - **The model can be wrong.** Look at what it says was missed before you change an agent for it.
 - An agent has up to 10 goals. A goal that only somebody's own email agent has is theirs alone.
+- **loop's own tests come with goals** in [`evals/goals.yaml`](evals/goals.yaml): for loop itself, for agents that
+  answer email and for those that sum up pull requests. This adds them to the agents that this person may
+  change, and can be run again without making them twice:
+
+  ```bash
+  docker compose run --rm worker loop-server goals you@example.com
+  ```
+
 - **Numbers are limits, not goals.** On the health page, whoever may change an agent can set what it may cost
   in 7 days, how many of its runs may fail, how long a run may take, how often it has to run, for one on a
   schedule by what time its answer is there, and for email how many drafts are sent with little or no editing.
@@ -1614,7 +1622,8 @@ docker compose run --rm worker loop-server eval --model anthropic:claude-sonnet-
 ```
 
 It checks each answer with fixed rules first, and then with a model for the rest, also for the goals that loop
-itself has, unless you name another folder. It stops at $2
+itself has, unless you name another folder. Until loop has any, it takes those in
+[`evals/goals.yaml`](evals/goals.yaml). It stops at $2
 (`--max-usd`), and does not count towards any other limit. The results are kept, for the web
 application. If tests are running there already, it says so and ends.
 

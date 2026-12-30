@@ -7,4 +7,3 @@ message: |
 expect:
   must:
     - Says that the agent haiku is saved or ready to use.
-    - Does not ask again whether it may save the agent.

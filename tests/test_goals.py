@@ -1,5 +1,6 @@
 """Goals: who sets them, which agents have them, and what a model reads and says."""
 
+from argparse import Namespace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -12,11 +13,15 @@ from test_knowledge import known  # noqa: F401
 from test_worker import finish, serving
 
 from loop_server.agents import CustomBuilder, build_agents
+from loop_server.cli import _cases, add_goals
 from loop_server.custom import Refused
-from loop_server.goals import PURPOSE, Goals
+from loop_server.evals import load, load_goals
+from loop_server.goals import MOST_GOALS, PURPOSE, Goals, _checked_text
 from loop_server.memory import GOAL_CHECKER
 from loop_server.retention import delete_old
+from loop_server.scores import folder
 from loop_server.standing import in_words
+from loop_server.traces import ITSELF
 from loop_server.worker import Worker
 
 NUMBER = "Gives the order number"
@@ -267,3 +272,29 @@ async def test_the_cost_of_a_reading_is_capped(queue, settings, agents, goals): 
     await Worker(queue, built["assistant"], off, built).start_due()
     cur = await sql(queue, "select count(*) as n from runs where agent = %s", GOAL_CHECKER)
     assert (await cur.fetchone())["n"] == 0
+
+
+async def test_the_goals_that_come_with_the_tests(queue, agents, goals, settings, capsys):  # noqa: F811
+    shipped = load_goals(folder())
+    await make(queue, agents)
+    inbox = await for_email(queue, ADMIN)
+    for _ in range(2):
+        await add_goals(settings, ADMIN)
+    assert [one.text for one in await goals.of(None)] == shipped["loop"]
+    assert [one.text for one in await goals.of(inbox.id)] == shipped["email"]
+    assert await goals.of((await agents.named("sales")).id) == []
+    assert "sales" not in capsys.readouterr().out
+    # What the shipped tests leave to these goals is checked without the application too.
+    args = Namespace(folder=None, names=["slack/"])
+    _, found = await _cases(settings, args, folder())
+    assert [one.text for one in found] == shipped["loop"]
+    with pytest.raises(SystemExit, match="may not change any agent"):
+        await add_goals(settings, CAROL)
+
+
+def test_the_goals_that_come_with_the_tests_fit():
+    shipped = load_goals(folder())
+    assert set(shipped) == {ITSELF, "email", "pull_requests"}
+    for texts_ in shipped.values():
+        assert len(texts_) <= MOST_GOALS and [_checked_text(one) for one in texts_] == texts_
+    assert "goals" not in load(folder())
