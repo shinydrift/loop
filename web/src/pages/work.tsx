@@ -1,5 +1,11 @@
 import * as React from "react"
-import { CheckIcon, ListChecksIcon, MessageSquarePlusIcon, RotateCcwIcon, XIcon } from "lucide-react"
+import {
+  CheckIcon,
+  ListChecksIcon,
+  MessageSquarePlusIcon,
+  RotateCcwIcon,
+  XIcon,
+} from "lucide-react"
 
 import { AgentName } from "@/components/agent"
 import { Field, Form } from "@/components/form"
@@ -252,7 +258,9 @@ function Decide({ data, act }: { data: Data; act: keyof typeof ACTS }) {
           className="grid gap-5"
         >
           <Field label={label}>
-            {(id) => <Textarea id={id} name="text" maxLength={1000} rows={3} required={act === "tell"} />}
+            {(id) => (
+              <Textarea id={id} name="text" maxLength={1000} rows={3} required={act === "tell"} />
+            )}
           </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
