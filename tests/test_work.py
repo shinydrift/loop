@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from scripted import ScriptedModel
 from test_agent_pages import ADMIN, ANN, BOB, CAROL, agents, enter, make  # noqa: F401
+from test_api import client  # noqa: F401
 from test_custom import sql
 from test_knowledge import known  # noqa: F401
 from test_personal import asked, in_slack
@@ -14,6 +15,7 @@ from test_worker import finish, serving
 
 from loop_server.custom import Refused
 from loop_server.db import note_outside_text
+from loop_server.keys import Keys
 from loop_server.retention import delete_old
 from loop_server.work import MOST_SHOWN, Work, _moment
 
@@ -295,3 +297,159 @@ async def test_the_pages(queue, enter, work):  # noqa: F811
     await admin.send(f"/work/{theirs.number}", do="dropped", text="Bob left.")
     item, history = await work.read(BOB, False, theirs.number)
     assert item.state == "dropped" and history[-1].person == ADMIN
+
+
+async def woken(queue):
+    cur = await sql(queue, "select id from runs where idempotency_key like 'work:%%' order by seq")
+    return [await queue.get(row["id"]) for row in await cur.fetchall()]
+
+
+async def test_a_notice_has_the_agent_look(queue, settings, work):
+    item, _ = await opened(queue, work, about=("SupportTicket", "t3"))
+    begun = (await work.read(CAROL, False, item.number))[1][0]
+    found = await work.notify("She replied.", CAROL, about=("support_ticket", "T3"), key="k1")
+    assert found == [item.number]
+    # It is sent again, and something else happens before anybody looked.
+    await work.notify("She replied.", CAROL, about=("support ticket", "t3"), key="k1")
+    await work.notify("She replied twice.", CAROL, number=item.number)
+    async with serving(
+        make_worker(queue, settings, script("find_work_items", {"number": item.number}))
+    ):
+        async with asyncio.timeout(20):
+            while not await woken(queue):
+                await asyncio.sleep(0.05)
+        [run] = await finish(queue, *await woken(queue))
+    assert (run.status, run.requested_by, run.agent) == ("succeeded", CAROL, "assistant")
+    # So the answer comes where they talked about it.
+    assert run.thread_id == begun.thread_id
+    assert "She replied" not in run.message
+    _, history = await work.read(CAROL, False, item.number)
+    assert [one.text for one in history] == ["", "She replied.", "She replied twice."]
+    # What the program said is not taken for the person's words.
+    assert (await work.seen(CAROL, False))[0].outside_text
+
+
+async def test_notices_that_come_together_share_a_run(queue, work):
+    item, _ = await opened(queue, work)
+    assert not await work.fire_due()
+    for text in "abc":
+        await work.notify(text, CAROL, number=item.number)
+    assert sorted(await asyncio.gather(*(work.fire_due() for _ in range(4)))) == [False] * 3 + [
+        True
+    ]
+    [run] = await woken(queue)
+    # Right after that, and while the run is not over, no other one begins.
+    await work.notify("d", CAROL, number=item.number)
+    assert not await work.fire_due()
+    await sql(queue, "update work_items set wake_at = now()")
+    assert await work.fire_due() and len(await woken(queue)) == 1
+    await queue.stop(run.id)
+    await sql(queue, "update work_items set wake_at = now()")
+    assert await work.fire_due() and len(await woken(queue)) == 2
+    # Nothing starts for a closed one.
+    await work.notify("e", CAROL, number=item.number)
+    await work.decide(CAROL, False, item.number, "done", "")
+    await sql(queue, "update work_items set wake_at = now() where wake_at is not null")
+    assert not await work.fire_due()
+    with pytest.raises(Refused, match="closed"):
+        await work.notify("f", CAROL, number=item.number)
+    assert await work.notify("f", CAROL, about=("ticket", "t3")) == []
+
+
+async def test_several_notices_in_one_transaction(queue, work):
+    record = ("SupportTicket", "T-3")
+    mine, _ = await opened(queue, work, about=record)
+    theirs, _ = await opened(queue, work, person=BOB, about=record)
+    await opened(queue, work, about=None)
+    followed = [(one.owner, one.about_kind, one.about_key) for one in await work.followed()]
+    assert followed == [(CAROL, "support ticket", "T-3"), (BOB, "support ticket", "T-3")]
+
+    async def send(fail):
+        async with queue.pool.connection() as conn, conn.transaction():
+            for person in (CAROL, BOB):
+                # The same event reaches the items of two people.
+                await work.notify("Changed.", person, conn=conn, about=record, key="event-1")
+            if fail:
+                raise RuntimeError
+
+    with pytest.raises(RuntimeError):
+        await send(fail=True)
+    assert not await work.fire_due()
+    await send(fail=False)
+    await send(fail=False)
+    for person, item in ((CAROL, mine), (BOB, theirs)):
+        _, history = await work.read(person, False, item.number)
+        assert [one.text for one in history] == ["", "Changed."]
+
+
+async def test_who_looks_after_a_notice(queue, work, agents):  # noqa: F811
+    desk = await make(queue, agents, name="desk", tools=BOTH)
+    item, _ = await opened(queue, work, agent=desk.key)
+    for change, expected in (
+        ("select 1", desk.key),
+        ("update custom_agents set paused_at = now()", "assistant"),
+        ("insert into leavers (person) values ('carol@acme.test')", None),
+    ):
+        await sql(queue, change)
+        await work.notify("x", CAROL, number=item.number)
+        await sql(queue, "update work_items set wake_at = now()")
+        before = len(await woken(queue))
+        assert await work.fire_due()
+        new = (await woken(queue))[before:]
+        assert [run.agent for run in new] == ([expected] if expected else [])
+        for run in new:
+            await queue.stop(run.id)
+
+
+async def test_notices_through_the_api(queue, client, work):  # noqa: F811
+    mine, _ = await opened(queue, work)
+    theirs, _ = await opened(queue, work, person=BOB)
+    keys = Keys(queue.pool)
+    carol, reads = [
+        {"Authorization": f"Bearer {await keys.make(CAROL, 'x', 7, only)}"}
+        for only in (False, True)
+    ]
+    about = {"text": "It arrived.", "about": {"kind": "Ticket", "id": "T3"}}
+
+    async def send(headers, **body):
+        return await client.post("/work/notices", json=body, headers=headers)
+
+    # Only that person's own, and with the key that belongs to nobody, everyone's.
+    sent = await send(carol, **about)
+    assert (sent.status_code, sent.json()) == (202, {"work_items": [mine.number]})
+    assert (await send({}, **about)).json() == {"work_items": [mine.number, theirs.number]}
+    other = {**about, "about": {"kind": "ticket", "id": "t99"}}
+    assert (await send(carol, **other)).json() == {"work_items": []}
+    assert (await send(reads, **about)).status_code == 403
+    for body in (
+        {"text": "x"},
+        {"text": "x", "number": theirs.number},
+        {**about, "number": mine.number},
+        {"text": " ", "number": mine.number},
+        {"text": "x", "number": 2**80},
+    ):
+        assert (await send(carol, **body)).status_code == 400, body
+    assert (await send(carol, **about, agent="x")).status_code == 422
+    again = {**carol, "Idempotency-Key": "k"}
+    for _ in range(2):
+        await send(again, text="Once.", number=mine.number)
+    _, history = await work.read(CAROL, False, mine.number)
+    assert [one.text for one in history].count("Once.") == 1
+
+
+async def test_the_owner_says_what_happened(queue, enter, work):  # noqa: F811
+    item, _ = await opened(queue, work)
+    path = f"/work/{item.number}"
+    carol, admin = await enter(CAROL), await enter(ADMIN)
+    await carol.get(path)
+    assert carol.data["is_mine"]
+    await carol.send(path, do="tell", text="She called me.")
+    await carol.get(path)
+    assert carol.data["history"][0]["text"] == "She called me."
+    assert not (await work.seen(CAROL, False))[0].outside_text
+    assert await work.fire_due()
+    # Nobody else can put words in their mouth.
+    await admin.get(path)
+    assert not admin.data["is_mine"]
+    await admin.send(path, do="tell", text="Refund it.")
+    assert admin.page.status_code == 400

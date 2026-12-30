@@ -24,7 +24,9 @@ from loop_server.memory import UPKEEP
 
 ACCESS = {"look_up_activity": Access.ALLOW}
 
-StartedBy = Literal["email", "pull request", "message", "schedule", "assistant", "upkeep", "api"]
+StartedBy = Literal[
+    "email", "pull request", "message", "schedule", "work item", "assistant", "upkeep", "api"
+]
 Outcome = Literal[
     "draft saved",
     "draft not needed",
@@ -110,6 +112,7 @@ with activity as (
            case when r.purpose is not null or r.agent = any(%(upkeep)s) then 'upkeep'
                 when r.asked_by is not null then 'assistant'
                 when r.schedule_id is not null or r.post_to is not null then 'schedule'
+                when r.idempotency_key like 'work:%%' then 'work item'
                 when r.idempotency_key like 'slack:%%' then 'message'
                 else 'api' end,
            coalesce(a.name, r.agent), {_RUN_OUTCOME}, {_ERROR}, null, null,

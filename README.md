@@ -1358,9 +1358,30 @@ link to each conversation.
   it works on itself, and loop finds all of yours. Text that strangers wrote stays marked in it, so that [what an
   agent may do after reading it](#guardrails) stays the same.
 - **To give an agent work items**, add the tools `work_items` and `close_work_items`. loop itself has both.
-- **Nothing looks at an item again by itself yet.** A due date that has passed shows on the page, but nobody gets
-  a message.
+- **A notice has an agent look at an item**, see below. Otherwise nothing looks at one by itself yet. A due date
+  that has passed shows on the page, but nobody gets a message.
 - With `LOOP_KEEP_DAYS`, a closed item is deleted that long after it was closed. An open one keeps its history.
+
+**When something happens**, any program can say so, such as a helpdesk or a script:
+
+```bash
+curl localhost:8000/work/notices -H "Authorization: Bearer <your key>" \
+    -H "Content-Type: application/json" -H "Idempotency-Key: reply-981" \
+    -d '{"about": {"kind": "ticket", "id": "t3"}, "text": "The customer replied"}'
+```
+
+It is for all your open items about that record. With `"number": 12` in place of `about`, it is for that item. The
+answer names the items, and has none if you follow nothing about the record.
+
+- **An agent then looks at the item**, checks what is true now if it can, and writes down what changed. It answers in
+  the conversation where the item was last worked on, so in Slack if that was there. If that was an email or a pull
+  request, or the agent is paused or gone, loop looks at it, and the answer is only in the web application.
+- **Notices that come close together share one run**, and one item starts at most one every 5 minutes. Each run costs
+  money like any other.
+- **A notice is information, not an order.** It counts as text from strangers, so after reading it an agent has to
+  ask more often. It never closes an item.
+- With a [key](#keys) of your own, a notice reaches only your items. With `LOOP_API_KEY`, it reaches everyone's.
+- **You can also write what happened** on the page of your item. The agent takes that as your word.
 
 ## Goals
 

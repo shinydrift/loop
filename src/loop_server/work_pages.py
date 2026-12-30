@@ -51,9 +51,13 @@ def add(
         visitor, form = got
         try:
             do = first(form, "do")
+            text = first(form, "text")
+            if do == "tell":
+                # Only for the owner, as an agent takes it for their word.
+                await work.notify(text, visitor.person, number=_number(number), by_person=True)
+                return RedirectResponse(f"{PATH}/{_number(number)}", 303, HEADERS)
             if do not in ("done", "dropped", "reopen"):
                 raise Refused("There is no such change.")
-            text = first(form, "text")
             await work.decide(visitor.person, visitor.is_admin, _number(number), do, text)
         except Refused as error:
             return page("note", 400, visitor, title="That did not work", text=str(error))

@@ -45,6 +45,7 @@ from loop_server.schedules import Schedules
 from loop_server.skills import make_skills
 from loop_server.suggestions import Suggestions, expire
 from loop_server.tuning import Tuning
+from loop_server.work import Work
 
 log = logging.getLogger(__name__)
 
@@ -174,6 +175,7 @@ class Worker:
         self.price = settings.price()
         self.schedules = Schedules(queue.pool)
         self.custom = CustomAgents(queue.pool)
+        self.work = Work(queue.pool)
         self.itself = Admin(
             queue.pool, make_skills(settings, queue.pool), settings.assistant_skills
         )
@@ -231,6 +233,8 @@ class Worker:
     async def start_due(self) -> None:
         """Queue the work that is due by the clock."""
         while await self.schedules.fire_due() or await self.custom.fire_due():
+            pass
+        while await self.work.fire_due():
             pass
         while await self.suggestions.save_next():
             pass

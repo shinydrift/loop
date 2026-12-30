@@ -1,5 +1,5 @@
 import * as React from "react"
-import { CheckIcon, ListChecksIcon, RotateCcwIcon, XIcon } from "lucide-react"
+import { CheckIcon, ListChecksIcon, MessageSquarePlusIcon, RotateCcwIcon, XIcon } from "lucide-react"
 
 import { AgentName } from "@/components/agent"
 import { Field, Form } from "@/components/form"
@@ -123,6 +123,7 @@ export function WorkItemPage({ data }: { data: Data }) {
             <Decide data={data} act="reopen" />
           ) : (
             <>
+              {data.is_mine && <Decide data={data} act="tell" />}
               <Decide data={data} act="done" />
               <Decide data={data} act="dropped" />
             </>
@@ -186,6 +187,13 @@ export function WorkItemPage({ data }: { data: Data }) {
 }
 
 const ACTS = {
+  tell: {
+    button: "Say what happened",
+    icon: MessageSquarePlusIcon,
+    title: "What happened?",
+    label: "The agent looks at the item again and goes by this",
+    said: "Saved. The agent looks at it now",
+  },
   done: {
     button: "It is done",
     icon: CheckIcon,
@@ -244,13 +252,13 @@ function Decide({ data, act }: { data: Data; act: keyof typeof ACTS }) {
           className="grid gap-5"
         >
           <Field label={label}>
-            {(id) => <Textarea id={id} name="text" maxLength={1000} rows={3} />}
+            {(id) => <Textarea id={id} name="text" maxLength={1000} rows={3} required={act === "tell"} />}
           </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button disabled={busy}>{button}</Button>
+            <Button disabled={busy}>{act === "tell" ? "Send" : button}</Button>
           </DialogFooter>
         </Form>
       </DialogContent>

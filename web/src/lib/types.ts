@@ -532,6 +532,7 @@ export type WorkItems = { items: WorkItem[]; closed: boolean }
 
 export type WorkItemPage = WorkItem & {
   done_when: string[]
+  is_mine: boolean
   created_at: string
   history: {
     what: string

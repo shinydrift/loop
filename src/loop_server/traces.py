@@ -59,6 +59,7 @@ _TURN = f"""
            case when r.purpose is not null or r.agent = any(%(upkeep)s) then 'Background work'
                 when e.id is not null then 'Email' when p.id is not null then 'Pull request'
                 when r.schedule_id is not null or r.post_to is not null then 'Booked work'
+                when r.idempotency_key like 'work:%%' then 'Work item'
                 when r.idempotency_key like 'slack:%%' then 'Slack message' else 'API' end as began,
            r.finished_at is null and exists (
                select 1 from actions w join runs o on o.id = w.run_id

@@ -994,6 +994,8 @@ HAPPENED = {
     "opened": "Opened",
     "asked_again": "Asked for again",
     "noted": "Noted",
+    "notice": "Notice from a program",
+    "told": "Written",
     "done": "Closed as done",
     "dropped": "Given up",
     "reopened": "Opened again",
@@ -1010,6 +1012,7 @@ def _one_work_item(visitor: Visitor, item: WorkItem, history: Sequence[WorkEvent
     return {
         **_work_item(visitor, item),
         "done_when": item.done_when,
+        "is_mine": item.owner == visitor.person,
         "created_at": when(item.created_at, visitor),
         "history": [
             {
