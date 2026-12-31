@@ -26,6 +26,8 @@ mcp:
   # Serves the actions in the ontology too. loop asks the person before each one.
   writes: true
   actor: loop
+  # loop asks what changed, to wake the work items that are about it.
+  events: true
   # loop says who is asking, in a token that it signs. serve.py hands out the key to check it with.
   auth:
     issuer: loop

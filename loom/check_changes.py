@@ -9,6 +9,7 @@ import asyncio
 import os
 import sys
 
+from loop_server.changes import Changes, ask_what_changed
 from loop_server.config import Settings
 from loop_server.loom import AUDIENCE, Unavailable, ask_loom, make_loom
 
@@ -31,7 +32,15 @@ async def main(step: str) -> None:
         assert await run("record_order", ORDER, only_look=True) == ("previewed", [])
         assert not (await ask("get_order", key="check"))["found"]
         assert await run("record_order", ORDER) == ("applied", [])
-        assert await run("set_ticket_status", TICKET) == ("applied", [])
+        # Loom tells what changed since, and by which change.
+        async with Changes(None, loom).connected("check@example.com") as client:
+            start = await ask_what_changed(client, "SupportTicket", ["t2"], None)
+            made = await ask("run_set_ticket_status", parameters=TICKET, dryRun=False)
+            assert made["status"] == "applied", made
+            found = await ask_what_changed(client, "SupportTicket", ["t2"], start.cursor)
+        [event] = found.events
+        assert event["data"]["properties"] == ["status"], event
+        assert event["data"]["source"] == {"kind": "action", "editId": made["editId"]}, event
     assert (await ask("get_order", key="check"))["object"]["total"] == "12.50"
     assert (await ask("get_support_ticket", key="t2"))["object"]["status"] == "resolved"
     assert await run("record_order", ORDER) == ("refused", ["object_exists"])

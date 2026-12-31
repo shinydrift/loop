@@ -11,7 +11,7 @@ on itself, as it may go by the instructions of somebody else. loop itself finds 
 
 Something can also happen to an item from outside: a program sends a notice through the API, or the
 owner writes something on its page. notify() writes that down and has an agent look at the item.
-Whatever else learns of changes, such as a stream of updates, should use it as well.
+Whatever else learns of changes should use it as well, as changes.py does for records in Loom.
 """
 
 from collections.abc import Sequence
@@ -49,9 +49,10 @@ A work item keeps a job open until it is really done, over many conversations. O
 open_work_item only if someone wants a job followed through or tracked, or if your job says so, and
 never for what you can finish in this answer. When a job may have been worked on before, look with
 find_work_items first. Write down with update_work_item what you found or did, and what it waits for
-now. Nothing looks at an item by itself unless a notice comes in, so do not promise that. An item is
-done only once all that it needs is true: then call close_work_item and say how you know. The person
-confirms it, so do not ask for a yes yourself. Call an item by its number, such as #12."""
+now. Nothing looks at an item by itself unless a notice comes in, so do not promise that. If it is
+about a record in Loom, a change there sends one. An item is done only once all that it needs is
+true: then call close_work_item and say how you know. The person confirms it, so do not ask for a
+yes yourself. Call an item by its number, such as #12."""
 
 MOST_OPEN = 200
 MOST_CRITERIA = 10

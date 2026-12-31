@@ -29,7 +29,7 @@ async def queue(database_url):
             await conn.execute(
                 "truncate runs, given_files, sent_files, live_answers, threads, actions, "
                 "suggestions, findings, eval_runs, eval_results, eval_cases, eval_ratings, "
-                "work_items, work_events, "
+                "work_items, work_events, loom_places, loom_edits, "
                 "bad_answers, goals, goal_checks, agent_goals, health_limits, "
                 "run_events, schedules, notes, emails, mailboxes, "
                 "slack_conversations, slack_channels, pull_requests, repositories, roles, "

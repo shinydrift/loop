@@ -35,9 +35,9 @@ class FakeLoom:
         self.asked_by, self.url = [], ""
         write_keys(self.key, self.public)
 
-    def who(self) -> str:
+    def who(self, request=None) -> str:
         """The person in the token, checked with the public key alone."""
-        token = get_http_request().headers["authorization"].removeprefix("Bearer ")
+        token = (request or get_http_request()).headers["authorization"].removeprefix("Bearer ")
         [key] = json.loads(self.public.read_text())["keys"]
         assert jwt.get_unverified_header(token)["kid"] == key["kid"] and "d" not in key
         claims = jwt.decode(
