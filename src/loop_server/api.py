@@ -40,6 +40,7 @@ from loop_server.signin import make_sign_ins
 from loop_server.skills import make_skills
 from loop_server.traces import ITSELF, Traces
 from loop_server.visits import Visitor
+from loop_server.work import Work
 
 EVENTS = "text/event-stream"
 
@@ -54,6 +55,29 @@ class NewRun(BaseModel):
     thread_id: UUID | None = None
     # The name of an agent, for a new thread. Leave out for loop itself.
     agent: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[^\x00]+$")
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # As the item says what it is about, such as "order" and "o123".
+    kind: str = Field(min_length=1, max_length=300)
+    id: str = Field(min_length=1, max_length=300)
+
+
+class Notice(BaseModel):
+    """That something happened, for one work item or for all about a record."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=1_000)
+    number: int | None = None
+    about: Record | None = None
+
+
+class Noted(BaseModel):
+    # The open items that it was for. None is no mistake: nobody follows that record.
+    work_items: list[int]
 
 
 class RunView(BaseModel):
@@ -416,6 +440,22 @@ def create_app(settings: ApiSettings, models: Models | None = None) -> FastAPI:
         if EVENTS in accept:
             return await follow(run)
         return await show(run)
+
+    @app.post("/work/notices", status_code=202)
+    async def send_notice(
+        body: Notice,
+        person: Sender,
+        idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
+    ) -> Noted:
+        """Say that something happened to a work item, or to the record it is about. An agent then
+        looks at it. Send the same Idempotency-Key when you try again."""
+        about = (body.about.kind, body.about.id) if body.about else None
+        key = f"{person or ''}:{idempotency_key}" if idempotency_key else None
+        return Noted(
+            work_items=await Work(pool).notify(
+                body.text, person, number=body.number, about=about, key=key
+            )
+        )
 
     @app.get("/runs/{run_id}")
     async def read_run(run: Allowed) -> RunView:
