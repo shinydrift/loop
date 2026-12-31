@@ -88,11 +88,21 @@ class Edits:
             result = await self._run(tool_name, args, person)
         except Unavailable:
             raise ToolException(f"Loom did not answer. {unclear}") from None
+        if edit := result.get("editId"):
+            await self._remember(run_id, edit)
         if result.get("status") == "refused":
             raise ToolException(f"Not done: {_reasons(result)}")
         if result.get("status") != "applied":
             raise ToolException(f"{_reasons(result)} {unclear}")
         return f"Done. {_describe(result)}"
+
+    async def _remember(self, run_id: UUID, edit: str) -> None:
+        """Whose change it was, for changes.py."""
+        async with self.queue.pool.connection() as conn:
+            await conn.execute(
+                "insert into loom_edits (edit_id, run_id) values (%s, %s) on conflict do nothing",
+                (edit, run_id),
+            )
 
     async def _run(
         self, tool_name: str, args: dict[str, Any], person: str, only_look: bool = False

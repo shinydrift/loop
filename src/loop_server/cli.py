@@ -22,6 +22,7 @@ from loop_server import conversations, email, evals, pulls, scores
 from loop_server.agents import CustomBuilder, build_agents, build_itself, its_github
 from loop_server.api import create_app
 from loop_server.cases import Cases
+from loop_server.changes import Changes
 from loop_server.check import problem_with
 from loop_server.config import (
     ApiSettings,
@@ -84,6 +85,7 @@ async def run_worker(settings: Settings) -> None:
         agents, custom = build_agents(model, queue, *own), CustomBuilder(model, queue, *parts)
         tests = Runner(pool, settings, models, shared, loom, known, written, connected)
         testing = asyncio.create_task(tests.serve(stop))
+        listening = asyncio.create_task(Changes(pool, loom).serve(stop)) if loom else None
         await Worker(
             queue,
             agents["assistant"],
@@ -93,6 +95,9 @@ async def run_worker(settings: Settings) -> None:
             models,
             itself,
         ).serve(stop)
+        if listening:
+            # It could be waiting for an answer. What it had not saved, it asks for again.
+            listening.cancel()
         await testing
 
 

@@ -1358,8 +1358,9 @@ link to each conversation.
   it works on itself, and loop finds all of yours. Text that strangers wrote stays marked in it, so that [what an
   agent may do after reading it](#guardrails) stays the same.
 - **To give an agent work items**, add the tools `work_items` and `close_work_items`. loop itself has both.
-- **A notice has an agent look at an item**, see below. Otherwise nothing looks at one by itself yet. A due date
-  that has passed shows on the page, but nobody gets a message.
+- **A notice has an agent look at an item**, see below, and so does [a change in Loom](#when-a-record-changes-in-loom).
+  Otherwise nothing looks at one by itself yet. A due date that has passed shows on the page, but nobody gets a
+  message.
 - With `LOOP_KEEP_DAYS`, a closed item is deleted that long after it was closed. An open one keeps its history.
 
 **When something happens**, any program can say so, such as a helpdesk or a script:
@@ -1382,6 +1383,22 @@ answer names the items, and has none if you follow nothing about the record.
   ask more often. It never closes an item.
 - With a [key](#keys) of your own, a notice reaches only your items. With `LOOP_API_KEY`, it reaches everyone's.
 - **You can also write what happened** on the page of your item. The agent takes that as your word.
+
+### When a record changes in Loom
+
+With [business data](#business-data), loop asks Loom about every 10 seconds what changed in the records that open
+items are about. A change sends the item a notice, such as "Support ticket t3 changed in Loom: status". Asking uses no
+model. There is nothing to set up: Loom offers this with `events: true` in [`loom.yaml`](loom/loom.yaml).
+
+- **It does not matter who changed the record**: another person's agent, a data load, or another program that writes to
+  the same tables. What changes in a system that Loom is loaded from counts once it is loaded.
+- **The item has to name the record as Loom does**, such as ticket t3. The kind can be shorter, if only one type in Loom
+  fits. With an id that Loom does not have, nothing happens.
+- **loop asks as the owner of the item.** Nobody hears of a record that Loom does not show them, and the notice names
+  what changed but not the new values.
+- **An item is not woken by its own changes**, which are those made in a conversation that worked on it.
+- **If loop was away for longer than Loom keeps its history**, 3 days with [loop's upkeep](#upkeep-of-looms-data), each item
+  gets one notice that its record may have changed.
 
 ## Goals
 
