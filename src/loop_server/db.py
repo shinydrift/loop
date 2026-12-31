@@ -200,9 +200,12 @@ async def note_outside_text(conn: AsyncConnection, run_id: UUID, source: str = "
     """
     others = "array_remove(outside_from, %(source)s::text)"
     add = f"outside_text = true, outside_from = {others} || %(source)s::text"
+    # The thread before the run, as everywhere, so that calls at the same moment cannot block each
+    # other. The run needs what the first part returns, so that part is always first.
     await conn.execute(
-        f"with r as (update runs set {add} where id = %(run)s returning thread_id) "
-        f"update threads set {add} where id = (select thread_id from r)",
+        f"with t as (update threads set {add} "
+        "where id = (select thread_id from runs where id = %(run)s) returning id) "
+        f"update runs set {add} where id = %(run)s and thread_id = (select id from t)",
         {"source": source, "run": run_id},
     )
 

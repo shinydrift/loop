@@ -18,6 +18,7 @@ from test_worker import finish, serving
 from loop_server.agent import build_agent, make_tools
 from loop_server.context import arrange
 from loop_server.conversations import HANDOVER_REQUEST, Conversations, usage
+from loop_server.db import note_outside_text
 from loop_server.memory import Memory
 from loop_server.services import make_private
 from loop_server.worker import Worker, without_old_notes
@@ -219,6 +220,27 @@ async def test_someone_else_goes_on_without_what_was_looked_up(queue, settings, 
     state = await worker.agents["assistant"].aget_state(config)
     assert not state.values.get("files")
     assert await _private(queue, first) is None
+
+
+async def test_lookups_at_the_same_moment_do_not_block_each_other(queue):
+    """An agent that another one asked marks both conversations, and a document marks its own."""
+
+    async def read_document(run):
+        async with queue.pool.connection() as conn:
+            await note_outside_text(conn, run.id, "documents")
+
+    for _ in range(20):
+        run = await queue.enqueue("hi", requested_by=ALICE)
+        asked = await queue.ask(run.id, "call", "sales", "?", "?", "assistant")
+        # Raises if the database had to end one of them.
+        await asyncio.gather(
+            *(make_private(queue.pool, asked.id, ALICE, "loom") for _ in range(4)),
+            *(read_document(asked) for _ in range(4)),
+        )
+        for one in (run, asked):
+            assert await _private(queue, one) == ALICE
+        cur = await sql(queue, "select outside_from from threads where id = %s", asked.thread_id)
+        assert sorted((await cur.fetchone())["outside_from"]) == ["documents", "loom"]
 
 
 async def _handover_run(queue, run):
