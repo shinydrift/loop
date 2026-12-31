@@ -2,11 +2,11 @@
 # team's documents. It holds none of loop's own code or secrets, and no real documents. See "Business
 # data", "What an agent knows" and "Documents" in the README.
 FROM python:3.13-slim-bookworm
-# Loom 0.2.0 and what came right after it, its feed of changes:
+# Loom 0.2.0 and what came right after it, its feed of changes and who made them:
 # https://github.com/shinydrift/loom-ontology/blob/main/CHANGELOG.md. For a new version,
 # change the number, the commit and the checksum, and requirements.txt if its needs changed.
-ARG COMMIT=42db98db14e996fdaed7ec5165d10df5c768cee8
-ADD --checksum=sha256:e118b99893db9c7896f594f8ba71b381ca25254187252050f1317c130b768f1c \
+ARG COMMIT=8b4c96970264e6c60fba71c69933b65d7e78d74b
+ADD --checksum=sha256:d3233f8d6c0ddbc688c6b3f72b0dbbbfe4746d2787224ffd0f19e45d7ebd2347 \
     https://github.com/shinydrift/loom-ontology/archive/${COMMIT}.tar.gz /loom.tar.gz
 RUN mkdir /loom && tar -xzf /loom.tar.gz -C /loom --strip-components 1 && rm /loom.tar.gz
 COPY requirements.txt /

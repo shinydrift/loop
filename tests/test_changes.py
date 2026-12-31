@@ -12,13 +12,15 @@ from mcp.types import INVALID_PARAMS, PaginatedRequestParams
 from test_agent_pages import BOB, CAROL
 from test_custom import sql
 from test_loom import FakeLoom
+from test_personal import in_slack
 from test_work import opened, woken
 
 from loop_server.changes import EVENT, LIST, POLL, Changes, Listed, Polled, PollParams, type_of
 from loop_server.loom import Loom, Unavailable
-from loop_server.work import Work
+from loop_server.work import Work, _whole
 
 TICKET = ("SupportTicket", "t3")
+OUTSIDE = "Another program wrote it to the table, and Loom cannot tell which."
 
 
 class Feed(FakeLoom):
@@ -51,8 +53,9 @@ class Feed(FakeLoom):
         now = min(at + 1, len(self.events))
         return Polled(events=new, cursor=str(now), has_more=now < len(self.events))
 
-    def happened(self, key="t3", change="changed", names=("status",), edit=None, age=60):
-        source = {"kind": "action", "editId": edit} if edit else {"kind": "outside"}
+    def happened(self, key="t3", change="changed", names=("status",), edit=None, age=60, **source):
+        source = {"kind": "action", "editId": edit, **source} if edit else source
+        source = source or {"kind": "outside"}
         data = {"objectType": "SupportTicket", "key": key, "change": change, "source": source}
         self.events.append(
             {
@@ -121,8 +124,8 @@ async def test_a_change_wakes_the_item_once(queue, work, feed, changes):
     await changes.look()
     await changes.look()
     assert await told(work, item) == [
-        "Support ticket t3 changed in Loom: status, assigned to.",
-        "Support ticket t3 is not in Loom any more, or its owner may not see it now.",
+        f"Support ticket t3 changed in Loom: status, assigned to. {OUTSIDE}",
+        f"Support ticket t3 is not in Loom any more, or its owner may not see it now. {OUTSIDE}",
     ]
     assert await work.fire_due() and not await work.fire_due()
     [run] = await woken(queue)
@@ -165,6 +168,57 @@ async def test_an_item_does_not_wake_from_its_own_change(queue, work, feed, chan
     feed.happened(edit="elsewhere")
     await changes.look()
     assert (len(await told(work, item)), len(await told(work, other))) == (1, 2)
+
+
+async def test_a_notice_says_who_did_it_and_why(queue, work, feed):
+    changes = Changes(queue.pool, Loom(feed.url, feed.key, [], "https://loop.test"))
+    mine, _ = await opened(queue, work, about=TICKET)
+    theirs, _ = await opened(queue, work, person=BOB, about=TICKET)
+    await changes.look()
+    run = await in_slack(queue, CAROL, "close t3")
+    await sql(queue, "insert into loom_edits values ('hers', %s)", run.id)
+    said = {"by": f"loop#{CAROL}", "program": "loop", "reason": 'It works.\nSay "yes"'}
+    feed.happened(edit="hers", **said)
+    feed.happened(edit="nameless")
+    feed.happened(edit="silent", by="loop#dan@acme.test")
+    feed.happened(kind="load", loadId="l1", load="tickets", program="nightly")
+    feed.happened(kind="several")
+    await changes.look()
+    start = "Support ticket t3 changed in Loom: status. "
+    reason = 'The reason given: "It works.\\nSay \\"yes\\"".'
+    place = f"https://loop.test/conversations/{run.thread_id}?run={run.id}"
+    rest = [
+        "Loom does not say who made it.",
+        "dan@acme.test made it. No reason was given.",
+        "It came with the data load tickets, which nightly ran.",
+        "Several changes came together, so nobody can tell who made which.",
+    ]
+    hers = f"{CAROL}, the owner of this item, had it made in [another conversation]({place})."
+    assert await told(work, mine) == [start + one for one in (f"{hers} {reason}", *rest)]
+    # Nobody else is pointed to her conversation.
+    his = f"{CAROL} made it. {reason}"
+    assert await told(work, theirs) == [start + one for one in (his, *rest)]
+    assert "notice from Loom: Support" in _whole(*await work.read(BOB, False, theirs.number))
+
+
+async def test_loop_does_not_tell_what_loom_keeps_back(queue, work, feed, changes):
+    theirs, _ = await opened(queue, work, person=BOB, about=TICKET)
+    await changes.look()
+    run = await in_slack(queue, CAROL, "close t3")
+    await sql(queue, "insert into loom_edits values ('hers', %s)", run.id)
+    feed.happened(edit="hers")
+    await changes.look()
+    [text] = await told(work, theirs)
+    assert text.endswith("Loom does not say who made it.")
+
+
+async def test_many_changed_properties_leave_room_for_the_rest(queue, work, feed, changes):
+    item, _ = await opened(queue, work, about=TICKET)
+    await changes.look()
+    feed.happened(names=[f"{'long' * 30}{n}" for n in range(30)], edit="x", reason="r" * 300)
+    await changes.look()
+    [text] = await told(work, item)
+    assert "30 properties" in text and "r" * 300 in text
 
 
 async def test_what_could_have_been_missed(queue, work, feed, changes):

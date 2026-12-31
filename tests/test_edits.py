@@ -16,7 +16,7 @@ from test_slack import make_app, make_client, slack  # noqa: F401
 from test_worker import finish, serving
 
 from loop_server.custom import CustomAgents
-from loop_server.edits import _telling, _unseen
+from loop_server.edits import _offered, _telling, _unseen
 from loop_server.loom import make_loom
 
 TOOLS = Path(__file__).parent.parent / "loom" / "tools.json"
@@ -30,9 +30,9 @@ class Shop(FakeLoom):
         super().__init__(folder)
         self.ticket = {"ticketId": "t2", "status": "open", "body": TRICK}
         self.ticket |= {"customerId": "c2", "openedAt": "2026-03-07T08:05:00+00:00"}
-        self.orders, self.changed_by, self.breaks = {}, [], None
+        self.orders, self.changed_by, self.breaks, self.reasons = {}, [], None, []
 
-    def run(self, kind, key, before, after, only_look):
+    def run(self, kind, key, before, after, only_look, reason=None):
         """As Loom answers. after is the refusal, if it is a text."""
         person = self.who()
         result = {"objectType": kind, "key": key, "before": before, "after": None, "failures": []}
@@ -44,6 +44,7 @@ class Shop(FakeLoom):
         if only_look:
             return json.dumps({**result, "status": "previewed"})
         self.changed_by.append(person)
+        self.reasons.append(reason)
         if kind == "Order":
             self.orders[key] = after
         else:
@@ -70,13 +71,13 @@ async def shop(tmp_path, settings, monkeypatch):
         return json.dumps({"found": key == "c1", "object": customer if key == "c1" else None})
 
     @server.tool
-    def run_set_ticket_status(parameters: dict, dryRun: bool) -> str:
+    def run_set_ticket_status(parameters: dict, dryRun: bool, reason: str | None = None) -> str:
         after = {**fake.ticket, "status": parameters["newStatus"]}
         if after == fake.ticket:
             after = "The ticket has this status already"
         if fake.who() == "nobody@acme.test":
             after = "policy 'staff' does not allow this"
-        return fake.run("SupportTicket", parameters["ticket"], fake.ticket, after, dryRun)
+        return fake.run("SupportTicket", parameters["ticket"], fake.ticket, after, dryRun, reason)
 
     @server.tool
     def run_record_order(parameters: dict, dryRun: bool) -> str:
@@ -166,6 +167,31 @@ async def test_an_own_agent_asks_each_time_and_no_changes_nothing(queue, setting
         await queue.decide(run.id, action.id, approve=True)
         await finish(queue, run)
     assert shop.changed_by == [ALICE] and shop.orders == {"o9": ORDER}
+
+
+async def test_the_reason_is_shown_first_and_kept_with_the_change(queue, settings, shop):
+    sales = await make_agent(queue, "sales", ["loom_changes"])
+    model = closer()
+    model.args = {**CLOSE, "reason_for_change": "She called.\nIt works again"}
+    async with working(queue, settings, shop, model):
+        run = await in_slack(queue, ALICE, "close it", agent=sales.key)
+        action = await asked(queue, run)
+        assert action.preview["text"].endswith(
+            '\n\nReason, for everyone who can see this record: "She called. It works again"'
+        )
+        await queue.decide(run.id, action.id, approve=True)
+        await finish(queue, run)
+    assert shop.reasons == ["She called. It works again"] and shop.ticket["status"] == "resolved"
+
+
+def test_a_reason_is_only_asked_for_where_loom_keeps_it(settings, shop):
+    tool = make_loom(using(settings, shop)).changes[0]
+    assert "reason_for_change" in _offered(tool)["properties"]
+    older = {"properties": {"parameters": tool.input_schema["properties"]["parameters"]}}
+    assert (
+        _offered(tool.model_copy(update={"input_schema": older}))
+        == older["properties"]["parameters"]
+    )
 
 
 async def test_nobody_is_asked_about_what_cannot_be_done(queue, settings, shop):

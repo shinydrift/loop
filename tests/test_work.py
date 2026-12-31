@@ -17,7 +17,7 @@ from loop_server.custom import Refused
 from loop_server.db import note_outside_text
 from loop_server.keys import Keys
 from loop_server.retention import delete_old
-from loop_server.work import MOST_SHOWN, Work, _moment
+from loop_server.work import MOST_SHOWN, Work, _moment, _whole
 
 GOAL = "Get an answer to the customer of ticket t3"
 NEEDS = ["The customer has the answer", "The ticket is resolved"]
@@ -435,6 +435,10 @@ async def test_notices_through_the_api(queue, client, work):  # noqa: F811
         await send(again, text="Once.", number=mine.number)
     _, history = await work.read(CAROL, False, mine.number)
     assert [one.text for one in history].count("Once.") == 1
+    # By the name of its key, and the one that belongs to nobody has none.
+    assert [one.sender for one in history if one.kind == "notice"] == ["x", None, "x"]
+    assert "notice from x: Once." in _whole(mine, history)
+    assert "notice from a program: It arrived." in _whole(mine, history)
 
 
 async def test_the_owner_says_what_happened(queue, enter, work):  # noqa: F811

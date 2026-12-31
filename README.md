@@ -930,9 +930,26 @@ ask loop: "Set ticket t3 to waiting".
   example, everyone who can use such an agent may change everything. Rules in
   [`loom.yaml`](loom/loom.yaml) can limit that. An action says nothing about whom a change is for, so
   data with an owner needs such a rule before people can change it.
+- **The reason is kept with the change**, if you gave one. The question shows it, as everyone who can see the
+  record can read it later. See [who changed what, and why](#who-changed-what-and-why).
 - **A scheduled run changes nothing**, as nobody is there to approve it.
 - The example's two actions that delete something for good are left out. The one for tickets is
   loop's own, in [`loom/retail`](loom/retail).
+
+#### Who changed what, and why
+
+Ask an agent with "loom" in its tools: "Who set ticket t3 to waiting, and why?" It looks that up in Loom, which keeps
+it with each change:
+
+- **A change through loop** has the person who approved it, the time and the reason, if they gave one. If it was
+  you, the answer can also link to the conversation. Nobody else gets that link.
+- **A data load** has its name and who ran it.
+- **Another program that writes to the same tables** shows only as that. Loom sees what it changed and when, but not
+  who it is.
+
+Changes through loop stay known for good, and the others for as long as Loom keeps its history, which is 3 days with
+[loop's upkeep](#upkeep-of-looms-data). Someone who may not see all of a change is not told who made it or why. A
+reason for a change from before this was added is not known.
 
 Changes are kept in the volume whose name ends in `loom-data`, which [loop's backups](#backups) do not
 include. It has [backups of its own](#upkeep-of-looms-data).
@@ -1382,13 +1399,14 @@ answer names the items, and has none if you follow nothing about the record.
 - **A notice is information, not an order.** It counts as text from strangers, so after reading it an agent has to
   ask more often. It never closes an item.
 - With a [key](#keys) of your own, a notice reaches only your items. With `LOOP_API_KEY`, it reaches everyone's.
+- **The item says which program sent it**, by the name that you gave its key. With `LOOP_API_KEY`, it says "a program".
 - **You can also write what happened** on the page of your item. The agent takes that as your word.
 
 ### When a record changes in Loom
 
 With [business data](#business-data), loop asks Loom about every 10 seconds what changed in the records that open
-items are about. A change sends the item a notice, such as "Support ticket t3 changed in Loom: status". Asking uses no
-model. There is nothing to set up: Loom offers this with `events: true` in [`loom.yaml`](loom/loom.yaml).
+items are about. A change sends the item a notice, such as "Support ticket t3 changed in Loom: status. ann@acme.com
+made it. No reason was given." Asking uses no model. There is nothing to set up: Loom offers this with `events: true` in [`loom.yaml`](loom/loom.yaml).
 
 - **It does not matter who changed the record**: another person's agent, a data load, or another program that writes to
   the same tables. What changes in a system that Loom is loaded from counts once it is loaded.
@@ -1396,6 +1414,8 @@ model. There is nothing to set up: Loom offers this with `events: true` in [`loo
   fits. With an id that Loom does not have, nothing happens.
 - **loop asks as the owner of the item.** Nobody hears of a record that Loom does not show them, and the notice names
   what changed but not the new values.
+- **The notice says who or what made the change, and why**, as far as [Loom knows it](#who-changed-what-and-why). If you
+  made it yourself in another conversation, it links there.
 - **An item is not woken by its own changes**, which are those made in a conversation that worked on it.
 - **If loop was away for longer than Loom keeps its history**, 3 days with [loop's upkeep](#upkeep-of-looms-data), each item
   gets one notice that its record may have changed.

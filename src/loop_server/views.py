@@ -1016,7 +1016,7 @@ def _one_work_item(visitor: Visitor, item: WorkItem, history: Sequence[WorkEvent
         "created_at": when(item.created_at, visitor),
         "history": [
             {
-                "what": HAPPENED[one.kind],
+                "what": f"Notice from {one.sender}" if one.sender else HAPPENED[one.kind],
                 "at": when(one.at, visitor),
                 "by": by(one),
                 "text": one.text,
