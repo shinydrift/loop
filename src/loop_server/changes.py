@@ -5,7 +5,8 @@ another program. loop asks every few seconds, without a model, for the records o
 and hands what it hears to Work.notify().
 
 It asks as the owner of each item. So nobody hears of a change that Loom would not show them. An
-item is not woken by what was changed in a conversation that worked on it.
+item is not woken by what was changed in a conversation that worked on it. The notice says who or
+what made the change, and why, as far as Loom or loop know it and the owner may.
 """
 
 import asyncio
@@ -33,6 +34,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.custom import Refused
 from loop_server.loom import Loom, Unavailable
+from loop_server.origins import in_words, origins
 from loop_server.wording import words
 from loop_server.work import Item, Work
 
@@ -50,6 +52,8 @@ MOST_ANSWERS = 10
 # nobody here seems to have made is left for the next time while it is so new.
 SETTLED = timedelta(seconds=5)
 MOST_NAMES = 20
+# So that a notice has room for who made the change, and why.
+MOST_CHARACTERS = 300
 
 
 class PollParams(RequestParams):
@@ -195,7 +199,7 @@ class Changes:
     ) -> bool:
         """Whether that is settled. If not, ask again later from the same place."""
         edits = [event["data"]["source"].get("editId") for event in found.events]
-        made_by = await _made_by(conn, [edit for edit in edits if edit])
+        made_by = await origins(conn, edits)
         for event, edit in zip(found.events, edits, strict=True):
             age = datetime.now(UTC) - datetime.fromisoformat(event["timestamp"])
             if edit and edit not in made_by and age < SETTLED:
@@ -204,8 +208,10 @@ class Changes:
         for event, edit in zip(found.events, edits, strict=True):
             for item in items:
                 is_its = str(event["data"]["key"]) == item.about_key
-                if is_its and made_by.get(edit) not in own[item.id]:
-                    text = _what_happened(object_type, event["data"])
+                origin = made_by.get(edit)
+                if is_its and not (origin and origin.thread_id in own[item.id]):
+                    source = in_words(event["data"]["source"], origin, item.owner, self.loom.ui_url)
+                    text = f"{_what_happened(object_type, event['data'])} {source}"
                     await self._notify(conn, item, text, event["eventId"])
         if found.truncated:
             for item in items:
@@ -218,7 +224,9 @@ class Changes:
 
     async def _notify(self, conn: AsyncConnection, item: Item, text: str, key: str) -> None:
         try:
-            await self.work.notify(text, item.owner, conn=conn, number=item.number, key=key)
+            await self.work.notify(
+                text, item.owner, conn=conn, number=item.number, key=key, sender="Loom"
+            )
         except Refused:
             pass  # It was closed in the meantime.
 
@@ -288,17 +296,6 @@ async def _save(
     return cur.rowcount == 1
 
 
-async def _made_by(conn: AsyncConnection, edits: Sequence[str]) -> dict[str | None, UUID]:
-    """The conversation in which each of these changes was made, if an agent made it."""
-    cur = await conn.execute(
-        "select e.edit_id, coalesce(asker.thread_id, r.thread_id) as thread_id "
-        "from loom_edits e join runs r on r.id = e.run_id "
-        "left join runs asker on asker.id = r.asked_by where e.edit_id = any(%s)",
-        (list(edits),),
-    )
-    return {row["edit_id"]: row["thread_id"] for row in await cur.fetchall()}
-
-
 async def _conversations(conn: AsyncConnection, items: Sequence[UUID]) -> dict[UUID, set[UUID]]:
     """Those that worked on each of these items."""
     found = defaultdict(set)
@@ -325,4 +322,6 @@ def _what_happened(object_type: str, data: dict[str, Any]) -> str:
     shown = ", ".join(names[:MOST_NAMES])
     if more := len(names) - MOST_NAMES:
         shown += f" and {more} more" if more > 0 else ""
+    if len(shown) > MOST_CHARACTERS:
+        shown = f"{len(names)} properties"
     return f"{record} changed in Loom: {shown}."

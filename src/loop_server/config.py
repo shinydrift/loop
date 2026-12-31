@@ -157,6 +157,8 @@ class Settings(BaseSettings):
     gmail_client_secret: SecretStr = SecretStr("")
     # Where browsers reach "loop-server api". People come back to it from Google's sign-in.
     public_url: str = "http://127.0.0.1:8000"
+    # The web application, for links to it. See UiSettings.
+    ui_url: str = ""
 
     # Hosts in the server's own network that admins may connect loop to, with commas between them.
     # All other connections have to be at a public https address.
@@ -262,8 +264,6 @@ class SlackSettings(Settings):
     slack_bot_token: SecretStr
     # An app-level token with connections:write: starts with "xapp-".
     slack_app_token: SecretStr
-    # The web application, for links to it. See UiSettings.
-    ui_url: str = ""
 
 
 class GitHubSettings(Settings):

@@ -35,12 +35,25 @@ async def main(step: str) -> None:
         # Loom tells what changed since, and by which change.
         async with Changes(None, loom).connected("check@example.com") as client:
             start = await ask_what_changed(client, "SupportTicket", ["t2"], None)
-            made = await ask("run_set_ticket_status", parameters=TICKET, dryRun=False)
+            made = await ask(
+                "run_set_ticket_status", parameters=TICKET, dryRun=False, reason="Only a check"
+            )
             assert made["status"] == "applied", made
             found = await ask_what_changed(client, "SupportTicket", ["t2"], start.cursor)
         [event] = found.events
         assert event["data"]["properties"] == ["status"], event
-        assert event["data"]["source"] == {"kind": "action", "editId": made["editId"]}, event
+        source = {
+            "kind": "action",
+            "editId": made["editId"],
+            "action": "setTicketStatus",
+            "by": "loop#check@example.com",
+            "program": "loop",
+            "reason": "Only a check",
+        }
+        assert event["data"]["source"] == source, event
+    # Who did it and why can be looked up later.
+    past = await ask("list_object_changes", objectType="SupportTicket", key="t2", limit=1)
+    assert past["changes"][0]["source"]["reason"] == "Only a check", past
     assert (await ask("get_order", key="check"))["object"]["total"] == "12.50"
     assert (await ask("get_support_ticket", key="t2"))["object"]["status"] == "resolved"
     assert await run("record_order", ORDER) == ("refused", ["object_exists"])

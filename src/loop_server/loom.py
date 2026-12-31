@@ -29,6 +29,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 from loop_server.guard import RUN_KEY
+from loop_server.origins import with_origins
 from loop_server.services import LOOM_PREFIX, make_private, person_of
 
 with suppress_langchain_beta_warning():
@@ -40,6 +41,8 @@ TOKEN_SECONDS = 60
 CALL_SECONDS = 60
 
 READS = re.compile(r"traverse|(get|search|list|match)_\w+")
+# Who changed something, when and why.
+HISTORY = "list_object_changes"
 # One for each action that Loom's owner describes.
 CHANGES = re.compile(r"run_\w+")
 
@@ -55,6 +58,8 @@ class Loom:
     url: str
     key_file: Path
     tools: Sequence[Tool]
+    # The web application, for links to conversations.
+    ui_url: str = ""
 
     def token(self, person: str) -> str:
         return sign(self.key_file, AUDIENCE, person)
@@ -136,7 +141,7 @@ def make_loom(settings: Settings) -> Loom | None:
         ) from None
     if other := [tool.name for tool in tools if not _known(tool)]:
         raise ValueError(f"LOOP_LOOM_TOOLS: {other[0]} neither reads nor is an action.")
-    return Loom(settings.loom_url, settings.loom_key_file, tools)
+    return Loom(settings.loom_url, settings.loom_key_file, tools, settings.ui_url)
 
 
 def loom_tools(pool: AsyncConnectionPool, loom: Loom) -> list[BaseTool]:
@@ -155,6 +160,10 @@ def _as_person(remote: Tool, pool: AsyncConnectionPool, loom: Loom) -> BaseTool:
             raise ToolException("Loom has no key to know people by. Tell them.") from None
         client = Client(loom.url, auth=BearerAuth(token), timeout=CALL_SECONDS)
         content, _ = await (await as_langchain_tool(remote, client)).coroutine(**arguments)
+        if remote.name == HISTORY and len(content) == 1 and content[0]["type"] == "text":
+            async with pool.connection() as conn:
+                text = await with_origins(conn, content[0]["text"], person, loom.ui_url)
+            return [{**content[0], "text": text}]
         return content
 
     return StructuredTool(

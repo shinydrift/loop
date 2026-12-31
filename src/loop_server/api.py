@@ -193,6 +193,8 @@ class Caller:
     # None for the key that sees every conversation. It belongs to nobody.
     person: str | None
     read_only: bool = False
+    # What the person called the key, which says what program it is for.
+    program: str | None = None
 
 
 def create_app(settings: ApiSettings, models: Models | None = None) -> FastAPI:
@@ -217,7 +219,7 @@ def create_app(settings: ApiSettings, models: Models | None = None) -> FastAPI:
             if secrets.compare_digest(given, key.get_secret_value().encode()):
                 return Caller(person)
         if credentials and (key := await keys.find(credentials.credentials)):
-            return Caller(key.person, key.read_only)
+            return Caller(key.person, key.read_only, key.name)
         raise HTTPException(401, "Missing or wrong API key")
 
     async def may_change(caller: Annotated[Caller, Depends(authorize)]) -> Caller:
@@ -444,16 +446,22 @@ def create_app(settings: ApiSettings, models: Models | None = None) -> FastAPI:
     @app.post("/work/notices", status_code=202)
     async def send_notice(
         body: Notice,
-        person: Sender,
+        caller: Annotated[Caller, Depends(may_change)],
         idempotency_key: Annotated[str | None, Header(min_length=1, max_length=200)] = None,
     ) -> Noted:
         """Say that something happened to a work item, or to the record it is about. An agent then
         looks at it. Send the same Idempotency-Key when you try again."""
         about = (body.about.kind, body.about.id) if body.about else None
+        person = caller.person
         key = f"{person or ''}:{idempotency_key}" if idempotency_key else None
         return Noted(
             work_items=await Work(pool).notify(
-                body.text, person, number=body.number, about=about, key=key
+                body.text,
+                person,
+                number=body.number,
+                about=about,
+                key=key,
+                sender=caller.program,
             )
         )
 

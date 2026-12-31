@@ -12,7 +12,7 @@ from fastmcp.server.dependencies import get_http_request
 from scripted import ScriptedModel
 from test_crash import until
 from test_custom import ask, sql
-from test_personal import ALICE, BOB, asked, tool_results
+from test_personal import ALICE, BOB, asked, in_slack, tool_results
 from test_slack import slack  # noqa: F401
 from test_worker import finish, serving
 
@@ -21,6 +21,7 @@ from loop_server.config import Settings
 from loop_server.custom import CustomAgents
 from loop_server.loom import make_loom, write_keys
 from loop_server.memory import Memory
+from loop_server.origins import with_origins
 from loop_server.slack import make_app, make_client
 from loop_server.worker import Worker
 
@@ -109,6 +110,32 @@ async def sales(queue):
         queue, "update runs set status = 'stopped', finished_at = now(), delivered_at = now()"
     )
     return made
+
+
+async def test_a_look_at_who_changed_something_points_only_to_own_conversations(queue):
+    run = await in_slack(queue, ALICE, "close it")
+    await sql(queue, "insert into loom_edits values ('e1', %s)", run.id)
+    sources = [
+        {"kind": "action", "editId": "e1", "by": f"loop#{ALICE}"},
+        {"kind": "action", "editId": "e2", "by": f"loop#{BOB}", "reason": "Asked for"},
+        {"kind": "outside"},
+    ]
+    answer = json.dumps({"changes": [{"source": source} for source in sources]})
+    async with queue.pool.connection() as conn:
+        hers, his = [
+            [
+                one["source"]
+                for one in json.loads(
+                    await with_origins(conn, answer, person, "https://loop.test")
+                )["changes"]
+            ]
+            for person in (ALICE, BOB)
+        ]
+        assert await with_origins(conn, "no such type", ALICE, "") == "no such type"
+    assert hers[0]["by"] == ALICE and hers[0]["askedForByThisPerson"]
+    assert hers[0]["conversation"].endswith(f"/conversations/{run.thread_id}?run={run.id}")
+    assert his[0] == {"kind": "action", "editId": "e1", "by": ALICE}
+    assert hers[1:] == his[1:] == [{**sources[1], "by": BOB}, sources[2]]
 
 
 async def test_only_known_tools_are_kept(settings, loom):
