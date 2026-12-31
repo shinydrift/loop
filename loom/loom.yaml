@@ -10,9 +10,10 @@ catalogs:
 
 engine:
   type: duckdb
-  # One question may hold this much, and is stopped with a message if it needs more. Two run at once,
-  # so together they stay within the 2 GB that compose.yaml gives Loom.
-  options: { max_scan: 400MB, memory_limit: 500MB }
+  # One question may hold this much, and is stopped with a message if it needs more. Only two that
+  # need more than 10 MB run at once, so together they stay within the 2 GB that compose.yaml gives
+  # Loom.
+  options: { max_scan: 400MB, large_scans: 2, memory_limit: 500MB }
 
 mcp:
   name: loom-retail
@@ -20,9 +21,8 @@ mcp:
   host: 0.0.0.0
   port: 8765
   allowed_hosts: ["loom:8765"]
-  # Each question holds all that it searches in memory. Two at once are nearly as fast as four, and
-  # need much less.
-  concurrent_reads: 2
+  # So many questions at once, of any size. Looking up one record never waits for a large search.
+  concurrent_reads: 32
   # Serves the actions in the ontology too. loop asks the person before each one.
   writes: true
   actor: loop

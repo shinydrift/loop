@@ -890,11 +890,12 @@ and daily sales.
   channel, others still see the answers.
 - **Only the worker, the API and the web application can reach Loom**, and Loom can reach neither the
   database nor the internet.
-- **Loom answers up to two questions at a time**, and further ones wait. Each holds what it searches
-  in memory, up to 400 MB. One that needs more is stopped, and the agent is told to filter for an exact
+- **Loom answers up to 32 questions at a time.** Only two of them can be large searches, which hold more
+  than 10 MB in memory. Further large ones wait, and looking up a record never waits for them. A search
+  can hold up to 400 MB. One that needs more is stopped, and the agent is told to filter for an exact
   value, such as a status. Without such a filter, a word can be searched in about 800,000 support
   tickets. For more, raise `max_scan` in [`loom.yaml`](loom/loom.yaml), and `LOOP_LOOM_MEMORY` in
-  `.env` by at least twice as much.
+  `.env` by at least twice as much. All in all, one Loom answers about 40 small questions a second.
 - What an agent reads goes to the model provider, and is kept in the database like the rest of the
   conversation.
 

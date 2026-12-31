@@ -73,6 +73,13 @@ async def make_private(
             (run_id, run_id),
         )
         runs = [row["id"] for row in await cur.fetchall()]
+        # An agent can look up several things at once. If two of these calls took the two threads in
+        # a different order, each would wait for the other, and the database would end one.
+        await conn.execute(
+            "select 1 from threads where id in (select thread_id from runs where id = any(%s)) "
+            "order by id for no key update",
+            (runs,),
+        )
         cur = await conn.execute(
             "update threads t set private_to = %s from runs r "
             "where r.id = any(%s) and t.id = r.thread_id "

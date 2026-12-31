@@ -2,16 +2,19 @@
 # team's documents. It holds none of loop's own code or secrets, and no real documents. See "Business
 # data", "What an agent knows" and "Documents" in the README.
 FROM python:3.13-slim-bookworm
-# Loom 0.2.0 and what came right after it, its feed of changes and who made them:
+# Loom 0.2.0 and what came right after it, its feed of changes, who made them, and many reads at once:
 # https://github.com/shinydrift/loom-ontology/blob/main/CHANGELOG.md. For a new version,
 # change the number, the commit and the checksum, and requirements.txt if its needs changed.
-ARG COMMIT=8b4c96970264e6c60fba71c69933b65d7e78d74b
-ADD --checksum=sha256:d3233f8d6c0ddbc688c6b3f72b0dbbbfe4746d2787224ffd0f19e45d7ebd2347 \
+ARG COMMIT=04777b82e66da2db71edacbe3cc09e74648fa56b
+ADD --checksum=sha256:ff5c31164493d7dbfdf0f3e0371f938541fdb27b64022276403bc1c32a81cb7a \
     https://github.com/shinydrift/loom-ontology/archive/${COMMIT}.tar.gz /loom.tar.gz
 RUN mkdir /loom && tar -xzf /loom.tar.gz -C /loom --strip-components 1 && rm /loom.tar.gz
 COPY requirements.txt /
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /requirements.txt
 ENV PYTHONPATH=/loom/src PYTHONUNBUFFERED=1
+# For less memory when much is asked at once: few threads that unpack files, however many processors
+# there are, and memory that is given back soon.
+ENV PYICEBERG_MAX_WORKERS=4 ARROW_DEFAULT_MEMORY_POOL=system MALLOC_ARENA_MAX=2
 COPY loom.yaml /loom/examples/retail/loom.yaml
 COPY retail /loom/examples/retail/ontology/actions
 # Its two actions that delete something for good are left out. The data goes into a volume, which
