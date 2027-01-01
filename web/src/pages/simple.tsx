@@ -1,6 +1,7 @@
 import { InfoIcon } from "lucide-react"
 
-import { Logo, ThemeMenu } from "@/components/layout"
+import { ThemeMenu } from "@/components/layout"
+import { Logo } from "@/components/logo"
 import { PageHead } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"

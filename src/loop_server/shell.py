@@ -72,6 +72,8 @@ def _loaded() -> str:
         return f"<!-- {html.escape(NOT_BUILT)} -->\n"
     styles = "".join(f'<link rel="stylesheet" href="/static/{one}">\n' for one in built["css"])
     return (
+        # For browsers that do not show the other one, such as older Safari.
+        '<link rel="icon" href="/static/icon-32.png" type="image/png" sizes="32x32">\n'
         '<link rel="icon" href="/static/icon.svg" type="image/svg+xml">\n'
         # Before anything is drawn, so that a dark page does not begin with a white flash.
         '<script src="/static/theme.js"></script>\n'

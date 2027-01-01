@@ -15,7 +15,6 @@ import {
   GlobeIcon,
   HeadsetIcon,
   HeartIcon,
-  InfinityIcon,
   type LucideIcon,
   MailIcon,
   MegaphoneIcon,
@@ -36,6 +35,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { LoopIcon } from "@/components/logo"
 import { useRouter } from "@/lib/router"
 import type { Look } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -111,7 +111,7 @@ export function AgentIcon({
   const { payload } = useRouter()
   const isItself = name === "loop"
   const { icon, color } = look ?? payload.visitor?.looks[name] ?? UNCHOSEN
-  const Icon = isItself ? InfinityIcon : (ICONS[icon] ?? BotIcon)
+  const Icon = isItself ? LoopIcon : (ICONS[icon] ?? BotIcon)
   return (
     <span
       aria-hidden
