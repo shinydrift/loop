@@ -79,7 +79,8 @@ async def _empty(conn: AsyncConnection, thread, part: int) -> None:
         await conn.execute(f"delete from {table} where thread_id = %s", (saved_as,))
     runs = "(select id from runs where thread_id = %s and coalesce(part, 0) = %s)"
     for query in (
-        f"update actions set args = '{{}}', note = null, result = null where run_id in {runs}",
+        f"update actions set args = '{{}}', note = null, result = null, slack_message = null "
+        f"where run_id in {runs}",
         # What the model cost stays, for the reports.
         f"delete from run_events where kind <> 'model_call' and run_id in {runs}",
         f"delete from given_files where run_id in {runs}",

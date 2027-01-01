@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import aiohttp
 import httpx2
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
 from slack_sdk.errors import SlackApiError
@@ -86,6 +87,8 @@ STOPPED_ALL = "I stopped everything that was running in our direct messages."
 SLOW_SECONDS = 60
 WORKING = "This is taking a while. I am still working on it, and will answer here."
 NOT_STARTED = "I have not started on this yet. It is waiting for its turn, and I will answer here."
+
+UNKNOWN_QUESTION = "I no longer know this request. Please ask me again."
 
 LIMIT_REACHED = "Today's spending limit is reached."
 PLAN_USED_UP = "The Claude plan that I run on is used up for now."
@@ -660,34 +663,56 @@ def make_app(
         ack: Callable[..., Awaitable], body: dict[str, Any], action: dict[str, Any], respond
     ) -> None:
         await ack()
-        user_id = body["user"]["id"]
+        user_id, choice, message = body["user"]["id"], action["action_id"], body["message"]
         run_id, action_id = (UUID(part) for part in action["value"].split(":"))
-        try:
-            run = await queue.get(run_id)
-            user = await members.find(user_id)
-            person = person_of(user) if user else None
-            if run is None or person is None or run.requested_by != person:
-                await respond(
-                    "Only the person who asked for this can decide.",
-                    response_type="ephemeral",
-                    replace_original=False,
-                )
-                return
-            approve = action["action_id"] == "approve"
-            await queue.decide(run_id, action_id, approve, decided_by=person)
-            outcome = f"{'Approved' if approve else 'Declined'} by <@{user_id}>."
-        except NotPending:
-            outcome = "This is no longer waiting for a decision."
-        except Exception:
-            log.exception("could not record a decision")
+
+        async def note(result: str, by: str) -> None:
+            """Every press leaves a trace, as otherwise nobody can tell a lost one from none."""
+            log.info("%s pressed for action %s of run %s: %s", choice, action_id, run_id, result)
+            about = {"action_id": str(action_id), "choice": choice, "result": result, "by": by}
+            await queue.log(run_id, "button_pressed", **about)
+
+        async def tell(text: str) -> None:
             await respond(
-                "That was not recorded. Please press the button again.",
+                text,
                 response_type="ephemeral",
                 replace_original=False,
+                thread_ts=message.get("thread_ts"),
             )
+
+        try:
+            run = await queue.get(run_id)
+            if run is None:
+                log.warning("%s pressed for run %s, which is not here", choice, run_id)
+                await tell(UNKNOWN_QUESTION)
+                return
+            user = await members.find(user_id)
+            person = person_of(user) if user else None
+            if person is None or run.requested_by != person:
+                await note("not theirs to decide", person or user_id)
+                await tell("Only the person who asked for this can decide.")
+                return
+            await note_pressed(queue, action_id, body)
+            try:
+                decided = await queue.decide(
+                    run_id, action_id, choice == "approve", decided_by=person
+                )
+                result = "saved" if decided else "no such action"
+            except NotPending:
+                decided, result = True, "already answered"
+        except Exception:
+            log.exception("could not record a decision")
+            await tell("That was not recorded. Please press the button again.")
             return
-        shown = [b for b in body["message"]["blocks"] if b["type"] != "actions"]
-        await respond(text=outcome, blocks=[*shown, mrkdwn(outcome)], replace_original=True)
+        # It is saved by now, so nothing below may say otherwise. Delivery shows it if this fails.
+        try:
+            await note(result, person)
+            if decided:
+                await show_answer(queue, client, action_id)
+            else:
+                await tell(UNKNOWN_QUESTION)
+        except Exception:
+            log.exception("could not show a decision yet")
 
     @app.action(re.compile("^suggestion_(approve|decline)$"))
     async def on_suggestion(
@@ -916,6 +941,91 @@ async def hand_to(queue: RunQueue, thread_id: UUID, agent: str) -> bool:
     return True
 
 
+async def note_pressed(queue: RunQueue, action_id: UUID, body: dict[str, Any]) -> None:
+    """Remember the message whose button was pressed, if it is not the one we know of.
+
+    It is from before we kept that, was answered already, or was posted twice after a crash.
+    """
+    message = body["message"]
+    if not any(block["type"] == "actions" for block in message["blocks"]):
+        return
+    pressed = question_in_slack(body["channel"]["id"], message["ts"], message["blocks"])
+    async with queue.pool.connection() as conn:
+        await conn.execute(
+            "update actions set slack_message = %s "
+            "where id = %s and slack_message->>'ts' is distinct from %s",
+            (Jsonb(pressed), action_id, message["ts"]),
+        )
+
+
+def question_in_slack(channel: str, ts: str, blocks: list[dict[str, Any]]) -> dict[str, Any]:
+    shown = [block for block in blocks if block["type"] != "actions"]
+    return {"channel": channel, "ts": ts, "blocks": shown}
+
+
+async def show_answer(queue: RunQueue, client: AsyncWebClient, action_id: UUID) -> None:
+    """Put what became of a question in place of its buttons."""
+    async with queue.pool.connection() as conn, conn.transaction():
+        # One at a time, so that an older state cannot end up on top. Not a lock on the action, as
+        # the worker would have to wait for Slack.
+        await conn.execute(
+            "select pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(action_id),)
+        )
+        cur = await conn.execute(
+            "select a.run_id, a.status, a.decided_by, a.slack_message, (select count(*) "
+            "from actions o where o.run_id = a.run_id and o.status = 'pending') as waiting "
+            "from actions a where a.id = %s and a.slack_message is not null "
+            "and a.status <> 'pending'",
+            (action_id,),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return
+        message, waiting, by = row["slack_message"], row["waiting"], None
+        try:
+            if row["decided_by"] and "@" in row["decided_by"]:
+                by = await with_address(client, row["decided_by"])
+        except SlackApiError:
+            log.warning("could not look up who decided", exc_info=True)
+        text = answer_text(row["status"], by and by["id"], waiting)
+        try:
+            await client.chat_update(
+                channel=message["channel"],
+                ts=message["ts"],
+                text=text,
+                blocks=[*message["blocks"], mrkdwn(text)],
+            )
+        except SlackApiError as error:
+            reason = error.response["error"]
+            if reason in PASSING_ERRORS:
+                raise
+            # For example, the message was deleted.
+            log.error("Slack refused to update a question of run %s: %s", row["run_id"], reason)
+            await log_event(conn, row["run_id"], "slack_refused", error=reason)
+            waiting = 0
+        # Forgotten once nothing in it can change, or else shown again when another is answered.
+        left = Jsonb({**message, "waiting": waiting}) if waiting else None
+        await conn.execute(
+            "update actions set slack_message = %s where id = %s and slack_message = %s",
+            (left, action_id, Jsonb(message)),
+        )
+
+
+def answer_text(status: str, user_id: str | None, waiting: int) -> str:
+    if status == "cancelled":
+        return "Stopped, so I did not do this."
+    if status == "expired":
+        text = "Nobody answered in time, so I did not do this."
+    else:
+        text = "Declined" if status == "rejected" else "Approved"
+        text += f" by <@{user_id}>." if user_id else "."
+    if waiting == 1:
+        text += " One more request needs an answer before I continue."
+    elif waiting:
+        text += f" {waiting} more requests need an answer before I continue."
+    return text
+
+
 class Delivery:
     """Posts what the database says Slack has not been told yet.
 
@@ -931,7 +1041,8 @@ class Delivery:
         while not stop.is_set():
             try:
                 while (
-                    await self.announce_action()
+                    await self.show_answered()
+                    or await self.announce_action()
                     or await self.ask_in_private()
                     or await self.deliver_run()
                     or await self.post_scheduled()
@@ -956,6 +1067,24 @@ class Delivery:
             except TimeoutError:
                 pass
 
+    async def show_answered(self) -> bool:
+        """Show an answer that the message does not show yet, wherever it was given."""
+        async with self.queue.pool.connection() as conn:
+            cur = await conn.execute(
+                """
+                select a.id from actions a
+                where a.slack_message is not null and a.status <> 'pending'
+                  and a.slack_message->>'waiting' is distinct from (
+                      select count(*)::text from actions o
+                      where o.run_id = a.run_id and o.status = 'pending')
+                order by a.decided_at limit 1
+                """
+            )
+            row = await cur.fetchone()
+        if row:
+            await show_answer(self.queue, self.client, row["id"])
+        return row is not None
+
     async def announce_action(self) -> bool:
         action = await self._post_next(
             """
@@ -970,8 +1099,19 @@ class Delivery:
             """,
             "update actions set announced_at = now() where id = %s",
             self._approval,
+            self._keep_question,
         )
         return action is not None
+
+    async def _keep_question(
+        self, conn, row: dict[str, Any], channel: str, thread_ts: str | None
+    ) -> None:
+        """Remember where a question is, to show later what became of it."""
+        message, sent = row["posted"]
+        question = question_in_slack(sent["channel"], sent["ts"], message["blocks"])
+        await conn.execute(
+            "update actions set slack_message = %s where id = %s", (Jsonb(question), row["id"])
+        )
 
     async def ask_in_private(self) -> bool:
         """Ask the person whose access it is, when an email or a pull request started the run."""
@@ -1004,9 +1144,11 @@ class Delivery:
                     details += f"\n\nAfter {STRANGERS_HOURS} hours without an answer, I go on "
                     details += "without this."
                     for message in approval_messages({**row, "details": details}):
-                        await self.client.chat_postMessage(
+                        sent = await self.client.chat_postMessage(
                             channel=user["id"], **message, unfurl_links=False, unfurl_media=False
                         )
+                        row["posted"] = message, sent
+                        await self._keep_question(conn, row, sent["channel"], None)
             except SlackApiError as error:
                 if error.response["error"] in PASSING_ERRORS:
                     raise
@@ -1543,9 +1685,10 @@ class Delivery:
             try:
                 for message in await compose(row):
                     # Fetching a preview would tell the linked site about the message.
-                    await self.client.chat_postMessage(
+                    sent = await self.client.chat_postMessage(
                         **place, **message, unfurl_links=False, unfurl_media=False
                     )
+                    row["posted"] = message, sent
             except SlackApiError as error:
                 if error.response["error"] in PASSING_ERRORS:
                     raise
