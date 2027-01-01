@@ -1623,7 +1623,10 @@ plain environment variables and never restart by themselves.
   agents, skills, connections, roles, models and limits have it, and those that change notes and
   schedules are `CAREFUL`.
 - **An approval covers one call, once.** The run waits until every pending action has an
-  answer. An approved action that fails or is cut off is never repeated. The agent is told
+  answer, and the message in Slack says when another one is missing. Wherever you answer, that
+  message shows it. The record of the run has each press of a button, as `button_pressed`. If one is
+  missing there and in the log of the Slack part, it never reached loop, for example because the
+  computer was asleep. An approved action that fails or is cut off is never repeated. The agent is told
   what is known and has to ask again. Later messages in the thread wait too.
 - **Spend caps.** No new model call starts once a run has spent `LOOP_MAX_RUN_USD` ($1) or the
   day, in UTC, has reached `LOOP_MAX_DAY_USD` ($10). Calls already under way finish, so

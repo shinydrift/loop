@@ -5,6 +5,7 @@ import json
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest_asyncio
 from aiohttp import WSMsgType, web
@@ -65,6 +66,9 @@ class FakeSlack:
         # What conversations.replies answers: messages, or the name of an error.
         self.thread = []
         self.page_size = 200
+        # What a press last showed, in the message itself or to the person alone.
+        self.shown = None
+        self.posted = 0
 
     async def handle(self, request: web.Request) -> web.Response:
         method = request.path.strip("/")
@@ -84,6 +88,8 @@ class FakeSlack:
         else:
             data = {**request.query, **await request.post()}
         self.calls[method].append(data)
+        if method in ("respond", "chat.update"):
+            self.shown = data
         if error := self.errors.get(data.get("channel")) or self.errors.get(method):
             return web.json_response({"ok": False, "error": error})
         if method == "files.info":
@@ -113,6 +119,9 @@ class FakeSlack:
         answer = {"ok": True, "team_id": "T1", "ts": "1.1", "url": self.socket_url}
         if method == "chat.getPermalink":
             answer["permalink"] = f"https://slack.test/{data['channel']}/{data['message_ts']}"
+        if method == "chat.postMessage" and "blocks" in data:
+            self.posted += 1
+            answer["ts"] = data["ts"] = f"{self.posted}.1"
         return web.json_response({**answer, "channel": data.get("channel")})
 
     def replies(self, data):
@@ -192,12 +201,13 @@ class FakeSlack:
                 "type": "block_actions",
                 "team": {"id": "T1"},
                 "user": {"id": user},
-                "message": message,
+                "message": {"ts": "0.1", **message},
+                "channel": {"id": message["channel"]},
                 "response_url": f"{self.url}/respond",
                 "actions": [{**button, "block_id": "b"}],
             }
         )
-        return self.calls["respond"][-1]
+        return self.shown
 
 
 @pytest_asyncio.fixture
@@ -329,10 +339,113 @@ async def test_only_the_person_who_asked_can_approve(queue, settings, slack):
         await slack.said("C1", 2)
         late = await slack.click("UALICE", message, "decline")
     assert sent == [1]
-    assert "no longer waiting" in late["text"]
+    # A second press changes nothing, and does not look as if the first was lost.
+    assert late["text"] == "Approved by <@UALICE>."
     [run] = await runs(queue)
     [action] = await queue.list_actions(run["id"])
     assert (action.status, action.decided_by) == ("done", "alice@acme.test")
+
+
+async def ask_for(queue, slack, *names):
+    """A run that waits for a yes to each of these, and the messages that ask for it."""
+    await slack.event("UALICE", "<@UBOT> do it", "C1", ts="5.0")
+    run = await queue.claim(30, 5)
+    actions = [await queue.propose_action(run.id, name, "send", {"to": name}) for name in names]
+    await queue.wait(run)
+    await slack.said("C1", len(names))
+    return run, actions, slack.calls["chat.postMessage"][: len(names)]
+
+
+async def updated(slack, count):
+    async def check():
+        return len(slack.calls["chat.update"]) >= count
+
+    await until(check, 15)
+    return [(call["ts"], call["text"]) for call in slack.calls["chat.update"]]
+
+
+async def presses(queue, run):
+    events = await queue.list_events(run.id)
+    return [e.detail["result"] for e in events if e.kind == "button_pressed"]
+
+
+async def test_an_approval_says_when_another_one_is_needed(queue, slack):
+    run, _, (one, two) = await ask_for(queue, slack, "one", "two")
+    first = await slack.click("UALICE", one, "approve")
+    more = "One more request needs an answer before I continue."
+    assert first["text"] == f"Approved by <@UALICE>. {more}"
+    assert (await queue.get(run.id)).status == "waiting"
+    await slack.click("UALICE", two, "decline")
+    assert (await queue.get(run.id)).status == "queued"
+    # The first message no longer asks for more.
+    assert (await updated(slack, 3))[1:] == [
+        (two["ts"], "Declined by <@UALICE>."),
+        (one["ts"], "Approved by <@UALICE>."),
+    ]
+    await asyncio.sleep(0.3)
+    assert len(slack.calls["chat.update"]) == 3
+    assert await presses(queue, run) == ["saved", "saved"]
+
+
+async def test_an_answer_is_shown_wherever_it_was_given(queue, slack):
+    run, (one, two, _), messages = await ask_for(queue, slack, "one", "two", "three")
+    await queue.decide(run.id, one.id, True, decided_by="alice@acme.test")
+    more = "2 more requests need an answer before I continue."
+    assert await updated(slack, 1) == [(messages[0]["ts"], f"Approved by <@UALICE>. {more}")]
+    await queue.expire(run.id, two.id)
+    await updated(slack, 3)
+    await queue.stop(run.id)
+    await asyncio.sleep(0.5)
+    last = dict(await updated(slack, 5))
+    # Stopped before the approved one was done, so that one was not done either.
+    assert [last[message["ts"]] for message in messages] == [
+        "Stopped, so I did not do this.",
+        "Nobody answered in time, so I did not do this.",
+        "Stopped, so I did not do this.",
+    ]
+
+
+async def test_an_answer_is_shown_once_slack_works_again(queue, slack, monkeypatch):
+    run, [action], [message] = await ask_for(queue, slack, "one")
+    # Only the press itself tries, so that the test need not wait for the pause after an error.
+    show_answered = slack.delivery.show_answered
+    monkeypatch.setattr(slack.delivery, "show_answered", AsyncMock(return_value=False))
+    slack.errors["chat.update"] = "internal_error"
+    await slack.click("UALICE", message, "approve")
+    assert (await queue.list_actions(run.id))[0].status == "approved"
+    assert slack.calls["respond"] == []  # Nothing says that it was not recorded.
+    slack.errors.clear()
+    monkeypatch.setattr(slack.delivery, "show_answered", show_answered)
+    assert (await updated(slack, 2))[-1] == (message["ts"], "Approved by <@UALICE>.")
+
+
+async def test_a_message_that_is_gone_is_not_updated_again(queue, slack):
+    run, _, [message] = await ask_for(queue, slack, "one")
+    slack.errors["chat.update"] = "message_not_found"
+    await slack.click("UALICE", message, "approve")
+    await asyncio.sleep(0.3)
+    assert len(slack.calls["chat.update"]) == 1
+
+
+async def test_a_press_on_an_older_or_repeated_message(queue, slack):
+    run, [action], [message] = await ask_for(queue, slack, "one")
+    async with queue.pool.connection() as conn:
+        await conn.execute("update actions set slack_message = null")
+    other = {**message, "ts": "77.7"}
+    assert (await slack.click("UALICE", other, "approve"))["ts"] == "77.7"
+    assert (await slack.click("UALICE", message, "approve"))["ts"] == message["ts"]
+    assert await presses(queue, run) == ["saved", "already answered"]
+
+
+async def test_a_press_for_something_unknown_does_not_look_approved(queue, slack):
+    run, [action], [message] = await ask_for(queue, slack, "one")
+    for value in (f"{uuid4()}:{action.id}", f"{run.id}:{uuid4()}"):
+        buttons = [{**one, "value": value} for one in message["blocks"][-1]["elements"]]
+        blocks = [*message["blocks"][:-1], {"type": "actions", "elements": buttons}]
+        asked = {**message, "blocks": blocks, "thread_ts": "5.0"}
+        told = await slack.click("UALICE", asked, "approve")
+        assert "no longer know" in told["text"] and told["thread_ts"] == "5.0"
+    assert (await queue.list_actions(run.id))[0].status == "pending"
 
 
 async def test_stop_ends_a_live_run(queue, settings, slack):
