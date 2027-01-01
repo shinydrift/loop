@@ -7,7 +7,6 @@ import {
   FlaskConicalIcon,
   GraduationCapIcon,
   InboxIcon,
-  InfinityIcon,
   LightbulbIcon,
   ListChecksIcon,
   LogOutIcon,
@@ -21,6 +20,7 @@ import {
   UsersIcon,
 } from "lucide-react"
 
+import { Logo } from "@/components/logo"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -50,7 +50,6 @@ import {
 import { type Theme, useTheme } from "@/hooks/use-theme"
 import { useRouter } from "@/lib/router"
 import type { Visitor } from "@/lib/types"
-import { cn } from "@/lib/utils"
 
 const GROUPS = [
   {
@@ -88,19 +87,6 @@ const GROUPS = [
 ]
 
 const isIn = (path: string, section: string) => path === section || path.startsWith(`${section}/`)
-
-export function Logo({ className }: { className?: string }) {
-  return (
-    <div
-      className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground",
-        className
-      )}
-    >
-      <InfinityIcon className="size-5" />
-    </div>
-  )
-}
 
 function Navigation({ visitor }: { visitor: Visitor }) {
   const { path } = useRouter()

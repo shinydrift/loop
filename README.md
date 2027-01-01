@@ -1,4 +1,9 @@
-# loop
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/logo/logo-white.svg">
+    <img src=".github/logo/logo-black.svg" alt="loop" height="80">
+  </picture>
+</h1>
 
 A server that keeps a team's agents working between messages, crashes and restarts.
 

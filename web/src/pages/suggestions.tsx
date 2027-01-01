@@ -1,3 +1,4 @@
+import type { ComponentType } from "react"
 import {
   ArrowRightIcon,
   BotIcon,
@@ -5,13 +6,12 @@ import {
   CheckIcon,
   GraduationCapIcon,
   InboxIcon,
-  InfinityIcon,
-  type LucideIcon,
   StickyNoteIcon,
   XIcon,
 } from "lucide-react"
 
 import { Form } from "@/components/form"
+import { LoopIcon } from "@/components/logo"
 import { ListCard, Nothing, PageHead, Problem, Said } from "@/components/parts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -28,11 +28,11 @@ const BECAME: Record<string, { text: string; variant: "success" | "secondary" | 
   failed: { text: "Approved, but not saved", variant: "destructive" },
 }
 
-const ICONS: Record<string, LucideIcon> = {
+const ICONS: Record<string, ComponentType<{ className?: string }>> = {
   note: StickyNoteIcon,
   agent: BotIcon,
   skill: GraduationCapIcon,
-  loop: InfinityIcon,
+  loop: LoopIcon,
   knowledge: BrainIcon,
 }
 
@@ -115,7 +115,7 @@ export function SuggestionsPage({ data, isAdmin }: { data: Suggestions; isAdmin:
 }
 
 function About({ one }: { one: Suggestion }) {
-  const Icon = ICONS[one.kind] ?? InfinityIcon
+  const Icon = ICONS[one.kind] ?? LoopIcon
   const became = BECAME[one.status]
   return (
     <>
