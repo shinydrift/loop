@@ -1625,6 +1625,7 @@ computer, all parts read the same `.env`.
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
 | `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, ui, and api for connecting Gmail and other systems |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, ui, api |
+| `LOOP_OUTLOOK_CLIENT_SECRET` | slack, email, ui, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
 | The file `LOOP_LOOM_KEY_FILE`, from `loop-server loom-key` | worker, ui, api |
 
