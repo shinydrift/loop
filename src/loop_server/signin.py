@@ -1,7 +1,7 @@
 """People's own accounts: signing in, and keeping the sign-ins encrypted.
 
-GitHub signs people in with a short code. Google does not offer that for Gmail, so there people
-open a link and come back to a page of this server (see connect.py).
+GitHub signs people in with a short code. For an inbox, people open a link and come back to a page
+of this server (see connect.py), as Google does not offer a code for Gmail.
 """
 
 import asyncio
@@ -11,6 +11,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import aiohttp
@@ -20,18 +21,48 @@ from psycopg_pool import AsyncConnectionPool
 
 from loop_server.config import Settings
 from loop_server.google import GoogleSignIn
+from loop_server.microsoft import MicrosoftSignIn
 from loop_server.people import as_person
 
-GITHUB, GMAIL = "github", "gmail"
-# Where Google sends people back to, on this server.
-GMAIL_PATH = "/connect/gmail"
+GITHUB, GMAIL, OUTLOOK = "github", "gmail", "outlook"
 # Of an agent that new email starts.
-NO_INBOX = 'No inbox is connected. Sending me "connect gmail" fixes it.'
+NO_INBOX = 'No inbox is connected. Sending me "connect gmail" or "connect outlook" fixes it.'
 LINK_MINUTES = 10
 # Get a new token this long before the old one ends.
 EARLY_SECONDS = 300
 
 Renew = Callable[[str], Awaitable[dict[str, Any] | None]]
+
+
+@dataclass(frozen=True)
+class MailService:
+    """Where people can have an inbox that starts an agent of theirs."""
+
+    key: str
+    title: str
+    # Whom they sign in to, and where they can withdraw that.
+    company: str
+    withdraw: str
+
+    @property
+    def path(self) -> str:
+        """Where the company sends people back to, on this server."""
+        return f"/connect/{self.key}"
+
+
+MAIL = {
+    one.key: one
+    for one in (
+        MailService(GMAIL, "Gmail", "Google", "https://myaccount.google.com/connections"),
+        MailService(
+            OUTLOOK,
+            "Outlook",
+            "Microsoft",
+            "https://myapps.microsoft.com, or for a personal account to "
+            "https://account.live.com/consent/Manage",
+        ),
+    )
+}
 
 
 class SignInFailed(Exception):
@@ -167,10 +198,12 @@ class SignIns:
         key: str,
         github: GitHubSignIn | None,
         gmail: GoogleSignIn | None = None,
+        outlook: MicrosoftSignIn | None = None,
     ) -> None:
         self.pool = pool
-        # None if this server has no Google client.
+        # None if this server has no app at Google or Microsoft.
         self.gmail = gmail
+        self.outlook = outlook
         # None if this server has no GitHub App.
         self.github = github
         # The first key encrypts. The others only read what was encrypted before a change of key.
@@ -194,13 +227,34 @@ class SignIns:
                 "delete from sign_ins where person = %s and service = coalesce(%s, service)",
                 (person, service),
             )
-            if cur.rowcount and service in (None, GMAIL):
+            if cur.rowcount and (service is None or service in MAIL):
                 await _tell_agent(conn, person)
             return cur.rowcount > 0
 
-    async def start_link(self, person: str) -> str:
-        """The address at Google where this person can connect their Gmail."""
-        return self.gmail.link(*await self.begin_link(person, GMAIL))
+    @property
+    def mail(self) -> dict[str, GoogleSignIn | MicrosoftSignIn]:
+        """Of the mail services, those that are set up on this server."""
+        found = {GMAIL: self.gmail, OUTLOOK: self.outlook}
+        return {key: one for key, one in found.items() if one}
+
+    async def start_link(self, person: str, service: str = GMAIL) -> str:
+        """The address where this person can connect their inbox. Raises SignInFailed."""
+        for other in MAIL.values():
+            # One agent works with one inbox, and both would have the same address.
+            if other.key != service and person in await self.connected(other.key):
+                raise SignInFailed(
+                    f"Your {other.title} is connected, and you can have one inbox. Say "
+                    f'"disconnect {other.key}" first.'
+                )
+        return self.mail[service].link(*await self.begin_link(person, service))
+
+    async def connected(self, service: str) -> dict[str, datetime]:
+        """Who has a sign-in there, and since when."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select person, connected_at from sign_ins where service = %s", (service,)
+            )
+            return {row["person"]: row["connected_at"] for row in await cur.fetchall()}
 
     async def begin_link(self, person: str, service: str) -> tuple[str, str]:
         """What a link has to hold: whose it is, as a secret, and what proves who began it."""
@@ -297,6 +351,8 @@ class SignIns:
                         "delete from sign_ins where person = %s and service = %s",
                         (person, service),
                     )
+                    if service in MAIL:
+                        await _tell_agent(conn, person)
         if tokens is None:
             what = f"Their {name} sign-in has ended" if ended else f"They have not connected {name}"
             say = f"connect {name.lower()}"
@@ -349,8 +405,10 @@ def make_sign_ins(pool: AsyncConnectionPool, settings: Settings) -> SignIns | No
     client_id = settings.github_client_id
     github = GitHubSignIn(client_id, check_email=settings.github_check_email) if client_id else None
     has_google = settings.gmail_client_id and settings.gmail_client_secret
-    google = GoogleSignIn(settings, settings.public_url + GMAIL_PATH) if has_google else None
-    return SignIns(pool, key, github, google)
+    google = GoogleSignIn(settings, settings.public_url + MAIL[GMAIL].path) if has_google else None
+    back = settings.public_url + MAIL[OUTLOOK].path
+    microsoft = MicrosoftSignIn(settings, back) if settings.has_outlook else None
+    return SignIns(pool, key, github, google, microsoft)
 
 
 def _hash(state: str) -> bytes:

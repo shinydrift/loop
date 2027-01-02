@@ -30,6 +30,7 @@ from loop_server.people import as_person
 from loop_server.roles import Role, Roles
 from loop_server.schedules import BadSchedule, check_cron, next_time
 from loop_server.services import GITHUB_READS, service_of
+from loop_server.signin import MAIL
 from loop_server.skills import Skills
 from loop_server.toolbox import SETS, Toolbox
 
@@ -493,7 +494,9 @@ class CustomAgents:
         if own and (existing is None or own.id != existing.id):
             raise Refused(f"New email to them starts {own.name} already. Change that one.")
         if own is None and not await self._has_inbox(person):
-            raise Refused('They have no inbox connected. They can send "connect gmail".')
+            raise Refused(
+                'They have no inbox connected. They can send "connect gmail" or "connect outlook".'
+            )
 
     async def check_role(self, person: str, role: Role, existing: CustomAgent | None) -> None:
         """Whether this person may add agents, or change this one."""
@@ -571,9 +574,9 @@ class CustomAgents:
     async def _has_inbox(self, person: str) -> bool:
         async with self.pool.connection() as conn:
             cur = await conn.execute(
-                "select 1 from sign_ins where person = %s and service = 'gmail' "
+                "select 1 from sign_ins where person = %s and service = any(%s) "
                 "union select 1 from mailboxes where coalesce(person, address) = %s",
-                (person, person),
+                (person, list(MAIL), person),
             )
             return await cur.fetchone() is not None
 
@@ -851,7 +854,7 @@ def custom_agent_tools(agents: CustomAgents) -> list[BaseTool]:
                 long it is and what to point out. Such an agent can have skills, and tools if an
                 admin gives them, and a cron as well. Nobody can ask it anything.
             watch_inbox: True to have each new email to this person start it, once they connected
-                their Gmail. It gets the email, can save a draft reply, and never sends one. For
+                their inbox. It gets the email, can save a draft reply, and never sends one. For
                 drafts, say in the instructions which emails need a reply and how to write it. One
                 person can have one such agent. It can have skills, and tools if an admin gives
                 them, but no cron. For someone else's, use offer_email_change.

@@ -14,7 +14,7 @@ from test_slack import slack  # noqa: F401
 
 from loop_server.api import create_app
 from loop_server.config import ApiSettings, Settings
-from loop_server.connect import gmail_router
+from loop_server.connect import mail_router
 from loop_server.gmail import Gmail
 from loop_server.google import GoogleSignIn
 from loop_server.signin import GMAIL, SignIns
@@ -46,7 +46,7 @@ async def browser(settings, sign_ins, fake):  # noqa: F811
         return Gmail(session, settings, token, fake.url, f"{fake.url}/token")
 
     app = create_app(ApiSettings(database_url=settings.database_url, api_key="k" * 16))
-    app.include_router(gmail_router(config, sign_ins, gmail))
+    app.include_router(mail_router(config, sign_ins, GMAIL, gmail))
     async with AsyncClient(transport=ASGITransport(app), base_url=BASE) as client:
         yield client
 

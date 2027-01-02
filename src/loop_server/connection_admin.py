@@ -47,7 +47,7 @@ CHANGES = {name for name, access in ACCESS.items() if access is Access.ASK}
 MAX_SHOWN = 24_000
 # Of a tool that is off, in a list.
 SHOWN_CHARACTERS = 200
-RESERVED = {*SETS, "github", "gmail", "loop"}
+RESERVED = {*SETS, "github", "gmail", "outlook", "loop"}
 
 # For the assistant.
 ABOUT = """

@@ -8,8 +8,8 @@ from slack_sdk.errors import SlackApiError
 
 from loop_server.config import (
     ApiSettings,
+    EmailSettings,
     GitHubSettings,
-    GmailSettings,
     Settings,
     SlackSettings,
     UiSettings,
@@ -41,7 +41,7 @@ async def problem_with(part: str) -> str | None:
         if part == "worker":
             return await _worker(Settings())
         if part == "email":
-            return await _email(GmailSettings())
+            return await _email(EmailSettings())
         if part == "github":
             GitHubSettings()
             return None
@@ -96,9 +96,9 @@ async def _worker(settings: Settings) -> str | None:
     return None
 
 
-async def _email(settings: GmailSettings) -> str | None:
+async def _email(settings: EmailSettings) -> str | None:
     token = settings.gmail_refresh_token.get_secret_value()
-    if not token:
+    if not token or not settings.has_gmail:
         return None
     async with _session() as session:
         try:

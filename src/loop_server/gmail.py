@@ -10,7 +10,6 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Callable
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.policy import SMTP
@@ -22,12 +21,10 @@ import aiohttp
 from aiohttp import web
 
 from loop_server.config import GmailClientSettings
-from loop_server.db import RunQueue
-from loop_server.email import Attachment, Email, EmailWatcher, OwnerIsAnswering
+from loop_server.email import Attachment, Email, EmailGone, OwnerIsAnswering, with_warning
 from loop_server.formats import for_email
 from loop_server.google import TOKEN_URL, GoogleSignIn
 from loop_server.received import NotFetched
-from loop_server.signin import SignIns
 
 log = logging.getLogger(__name__)
 
@@ -77,7 +74,8 @@ class Gmail:
 
     async def new_emails(self, bookmark: str | None) -> tuple[list[Email], str]:
         now = int(time.time())
-        if bookmark is None:
+        # An inbox can have moved here from another service, with a bookmark of that one.
+        if bookmark is None or not re.fullmatch(r"\d+ \d+", bookmark):
             return [], f"{(await self._call('GET', 'profile'))['historyId']} {now}"
         history_id, checked_at = bookmark.split()
         try:
@@ -161,9 +159,17 @@ class Gmail:
             raise NotFetched("Gmail did not give it out") from None
 
     async def save_draft(self, conversation: str, message_id: str, body: str) -> None:
-        thread = await self._thread(conversation)
-        original = next(message for message in thread if message["id"] == message_id)
-        body = with_warning(original, body)
+        try:
+            thread = await self._thread(conversation)
+        except GmailError as error:
+            if error.status == 404:
+                raise EmailGone from None
+            raise
+        original = next((message for message in thread if message["id"] == message_id), None)
+        if original is None:
+            raise EmailGone
+        sender = parseaddr(header(original, "From"))[1]
+        body = with_warning(sender, reply_address(original), body)
         for later in after(thread, original):
             labels = later.get("labelIds", [])
             if "DRAFT" in labels and same_text(body_text(later["payload"]), for_email(body)[0]):
@@ -243,71 +249,6 @@ class Gmail:
             return self._token
 
 
-class Inboxes:
-    """Watches the inbox in the settings and every one that a person connected."""
-
-    def __init__(
-        self,
-        queue: RunQueue,
-        connect: Callable[[str], Gmail],
-        sign_ins: SignIns | None,
-        fixed: str = "",
-    ) -> None:
-        self.queue = queue
-        self.connect = connect
-        self.sign_ins = sign_ins
-        self.fixed = fixed
-
-    async def serve(self, stop: asyncio.Event, check_seconds: float, poll_seconds: float) -> None:
-        # By person and refresh token, so that signing in again starts anew.
-        running: dict[tuple[str | None, str], tuple[str, asyncio.Event, asyncio.Task]] = {}
-        try:
-            while not stop.is_set():
-                try:
-                    wanted = await self._wanted()
-                    for key in [key for key in running if key not in wanted]:
-                        await self._end(running.pop(key))
-                    for key in [key for key in wanted if key not in running]:
-                        await self._begin(key, running, check_seconds, poll_seconds)
-                except Exception:
-                    log.exception("could not look up the inboxes; trying again")
-                try:
-                    async with asyncio.timeout(check_seconds):
-                        await stop.wait()
-                except TimeoutError:
-                    pass
-        finally:
-            for watched in running.values():
-                watched[1].set()
-            await asyncio.gather(*(task for _, _, task in running.values()))
-
-    async def _wanted(self) -> list[tuple[str | None, str]]:
-        found = await self.sign_ins.inboxes() if self.sign_ins else {}
-        return [*found.items(), *([(None, self.fixed)] if self.fixed else [])]
-
-    async def _begin(self, key, running, check_seconds: float, poll_seconds: float) -> None:
-        person, token = key
-        gmail = self.connect(token)
-        try:
-            await gmail.connect()
-        except Exception:
-            log.exception("could not open the inbox of %s; trying again", person or "the settings")
-            return
-        if gmail.address in {address for address, _, _ in running.values()}:
-            return  # Connected twice. Two watchers would only do the same work.
-        stop = asyncio.Event()
-        watcher = EmailWatcher(self.queue, gmail, person)
-        task = asyncio.create_task(watcher.serve(stop, check_seconds, poll_seconds))
-        running[key] = (gmail.address, stop, task)
-        log.info("watching the inbox %s", gmail.address)
-
-    async def _end(self, watched: tuple[str, asyncio.Event, asyncio.Task]) -> None:
-        address, stop, task = watched
-        stop.set()
-        await task
-        log.info("no longer watching the inbox %s", address)
-
-
 def when(message: dict[str, Any]) -> int:
     return int(message["internalDate"])
 
@@ -326,15 +267,6 @@ def header(message: dict[str, Any], name: str) -> str:
 
 def reply_address(original: dict[str, Any]) -> str:
     return parseaddr(header(original, "Reply-To") or header(original, "From"))[1]
-
-
-def with_warning(original: dict[str, Any], body: str) -> str:
-    """The sender picks where a reply goes. Point it out if that is somewhere else altogether."""
-    sender, to = parseaddr(header(original, "From"))[1], reply_address(original)
-    if sender.lower().rpartition("@")[2] == to.lower().rpartition("@")[2]:
-        return body
-    warning = f"[Check this before you send: it goes to {to}, but the email came from {sender}.]"
-    return f"{warning}\n\n{body}"
 
 
 def make_reply(original: dict[str, Any], address: str, body: str) -> EmailMessage:

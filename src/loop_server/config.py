@@ -155,7 +155,12 @@ class Settings(BaseSettings):
     # From the OAuth client in Google Cloud.
     gmail_client_id: str = ""
     gmail_client_secret: SecretStr = SecretStr("")
-    # Where browsers reach "loop-server api". People come back to it from Google's sign-in.
+    # From the app registration at Microsoft. The tenant is the id of a company whose people
+    # alone can sign in, or "common" for everyone.
+    outlook_client_id: str = ""
+    outlook_client_secret: SecretStr = SecretStr("")
+    outlook_tenant: str = Field(default="common", pattern=r"^[A-Za-z0-9.-]+$")
+    # Where browsers reach "loop-server api". People come back to it when they sign in elsewhere.
     public_url: str = "http://127.0.0.1:8000"
     # The web application, for links to it. See UiSettings.
     ui_url: str = ""
@@ -163,6 +168,10 @@ class Settings(BaseSettings):
     # Hosts in the server's own network that admins may connect loop to, with commas between them.
     # All other connections have to be at a public https address.
     internal_hosts: Annotated[list[str], NoDecode] = []
+
+    @property
+    def has_outlook(self) -> bool:
+        return bool(self.outlook_client_id and self.outlook_client_secret.get_secret_value())
 
     @property
     def is_local(self) -> bool:
@@ -296,15 +305,24 @@ class UiSettings(GmailClientSettings, Settings):
         return value
 
 
-class GmailSettings(GmailClientSettings, Settings):
+class EmailSettings(Settings):
     # Without LOOP_ENCRYPTION_KEY, "loop-server gmail-login" prints it. With it, sign-ins are kept
     # in the database and this stays empty.
     gmail_refresh_token: SecretStr = SecretStr("")
     email_check_seconds: float = 60
 
-    @field_validator("gmail_refresh_token")
-    @classmethod
-    def some_sign_in(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
-        if not value and not info.data.get("encryption_key"):
-            raise ValueError("Set this, or LOOP_ENCRYPTION_KEY to keep sign-ins in the database.")
-        return value
+    @property
+    def has_gmail(self) -> bool:
+        return bool(self.gmail_client_id and self.gmail_client_secret.get_secret_value())
+
+    @model_validator(mode="after")
+    def some_inbox(self) -> "EmailSettings":
+        if not self.has_gmail and not self.has_outlook:
+            raise ValueError(
+                "Set LOOP_GMAIL_CLIENT_ID and LOOP_GMAIL_CLIENT_SECRET, or LOOP_OUTLOOK_CLIENT_ID "
+                "and LOOP_OUTLOOK_CLIENT_SECRET."
+            )
+        has_token = self.has_gmail and self.gmail_refresh_token.get_secret_value()
+        if not has_token and not self.encryption_key.get_secret_value():
+            raise ValueError("Set LOOP_ENCRYPTION_KEY, to keep sign-ins in the database.")
+        return self

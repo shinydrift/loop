@@ -48,7 +48,8 @@ LITTLE_EDITING = 0.9
 # agent saw, is in the agent's words, and so perhaps in those of a stranger.
 NEWER_FOLLOWED = "a newer email followed"
 OWNER_WAS_FIRST = "the owner answered first"
-CODE_REASONS = (NEWER_FOLLOWED, OWNER_WAS_FIRST)
+EMAIL_IS_GONE = "the email was deleted"
+CODE_REASONS = (NEWER_FOLLOWED, OWNER_WAS_FIRST, EMAIL_IS_GONE)
 
 MAX_BODY = 20_000
 MAX_EARLIER = 40_000
@@ -85,6 +86,10 @@ class OwnerIsAnswering(Exception):
     """The owner already answered this email, or has begun to."""
 
 
+class EmailGone(Exception):
+    """The email that a draft answers is not in the mailbox any more."""
+
+
 class Mailbox(Protocol):
     """What an email service has to offer. Give it no way to send."""
 
@@ -105,7 +110,7 @@ class Mailbox(Protocol):
         """Save a draft reply to the sender of a message, in its conversation.
 
         Repeating a call must not leave a second draft. Raises OwnerIsAnswering if the owner
-        sent or began a reply first.
+        sent or began a reply first, and EmailGone if the message was deleted.
         """
         ...
 
@@ -291,6 +296,8 @@ class EmailWatcher:
                 done, values = "filed_at = now()", ()
             except OwnerIsAnswering:
                 done, values = "skip_reason = %s", (OWNER_WAS_FIRST,)
+            except EmailGone:
+                done, values = "skip_reason = %s", (EMAIL_IS_GONE,)
             await conn.execute(f"update emails set {done} where id = %s", (*values, email["id"]))
             return True
 
@@ -326,6 +333,14 @@ class EmailWatcher:
                 (likeness, email["id"]),
             )
             return True
+
+
+def with_warning(sender: str, to: str, body: str) -> str:
+    """The sender picks where a reply goes. Point it out if that is somewhere else altogether."""
+    if sender.lower().rpartition("@")[2] == to.lower().rpartition("@")[2]:
+        return body
+    warning = f"[Check this before you send: it goes to {to}, but the email came from {sender}.]"
+    return f"{warning}\n\n{body}"
 
 
 def texts_in(message: str) -> str:

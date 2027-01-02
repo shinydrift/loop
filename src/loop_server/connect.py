@@ -3,6 +3,7 @@
 import html
 import logging
 from collections.abc import Callable
+from typing import Any
 from urllib.parse import parse_qs
 
 import aiohttp
@@ -13,9 +14,10 @@ from loop_server.config import Settings
 from loop_server.connections import PAGE_PATH, RETURN_PATH, Connection, Connections
 from loop_server.gmail import Gmail
 from loop_server.google import GoogleRefused
+from loop_server.microsoft import MicrosoftRefused
 from loop_server.oauth import Failed, about_loop
 from loop_server.people import as_person
-from loop_server.signin import GMAIL, GMAIL_PATH, SignIns
+from loop_server.signin import GMAIL, MAIL, SignIns
 
 log = logging.getLogger(__name__)
 
@@ -40,51 +42,62 @@ class WithoutQuery(logging.Filter):
         return True
 
 
-AGAIN = 'Say "connect gmail" to loop in Slack to get a new link.'
-
-
-def gmail_router(settings: Settings, sign_ins: SignIns, gmail: Callable[..., Gmail] = Gmail):
+def mail_router(
+    settings: Settings, sign_ins: SignIns, service: str = GMAIL, gmail: Callable[..., Gmail] = Gmail
+):
+    """For an inbox at one of the mail services."""
     router = APIRouter()
+    mail = MAIL[service]
+    sign_in = sign_ins.mail[service]
+    again = f'Say "connect {service}" to loop in Slack to get a new link.'
 
     # Without the API key, as a browser opens it. The state in the link says who it is for.
-    @router.get(GMAIL_PATH, include_in_schema=False)
+    @router.get(mail.path, include_in_schema=False)
     async def finish(request: Request) -> PlainTextResponse:
         status, text = await connect(request)
         return PlainTextResponse(text, status, HEADERS)
 
     async def connect(request: Request) -> tuple[int, str]:
         query = request.query_params
-        started = await sign_ins.take_link(query.get("state", ""), GMAIL)
+        started = await sign_ins.take_link(query.get("state", ""), service)
         if started is None:
-            return 400, f"This link has run out or was used already. {AGAIN}"
+            return 400, f"This link has run out or was used already. {again}"
         person, verifier = started
         if "code" not in query:
-            return 400, f"Google did not connect anything. {AGAIN}"
+            return 400, f"{mail.company} did not connect anything. {again}"
         try:
-            token = await sign_ins.gmail.redeem(query["code"], verifier)
-            async with aiohttp.ClientSession(
-                trust_env=True, timeout=aiohttp.ClientTimeout(total=30)
-            ) as session:
-                inbox = gmail(session, settings, token)
-                await inbox.connect()
-        except GoogleRefused as error:
-            return 400, f"{error}. {AGAIN}"
+            tokens, addresses = await redeem(query["code"], verifier)
+        except (GoogleRefused, MicrosoftRefused) as error:
+            return 400, f"{error}. {again}"
         except Exception:
-            log.exception("could not finish a Gmail sign-in")
-            return 502, f"Something went wrong with the sign-in. {AGAIN}"
+            log.exception("could not finish a sign-in for %s", mail.title)
+            return 502, f"Something went wrong with the sign-in. {again}"
         # Else someone could pass their link on, and have another person's inbox as their own.
-        if as_person(inbox.address) != person:
+        if person not in map(as_person, addresses):
             return 403, (
-                f"This link was for {person}, and you signed in as {inbox.address}. Nothing was "
-                f"connected. {AGAIN}"
+                f"This link was for {person}, and you signed in as {addresses[0]}. Nothing was "
+                f"connected. {again}"
             )
-        await sign_ins.save(person, inbox.address, {"refresh_token": token}, GMAIL)
+        await sign_ins.save(person, addresses[0], tokens, service)
         return 200, (
-            f"{inbox.address} is connected. New emails can now start an agent of yours, which can "
-            "save reply drafts in Gmail and never sends an email. If you have none, ask loop for "
-            'one. To undo this, say "disconnect gmail" to loop in Slack. You can '
-            "close this page."
+            f"{addresses[0]} is connected. New emails can now start an agent of yours, which can "
+            f"save reply drafts in {mail.title} and never sends an email. If you have "
+            f'none, ask loop for one. To undo this, say "disconnect {service}" to loop in Slack. '
+            "You can close this page."
         )
+
+    async def redeem(code: str, verifier: str) -> tuple[dict[str, Any], list[str]]:
+        """The tokens to keep, and the addresses of whoever signed in."""
+        if service != GMAIL:
+            tokens = await sign_in.redeem(code, verifier)
+            return tokens, await sign_in.addresses(tokens["access_token"])
+        token = await sign_in.redeem(code, verifier)
+        async with aiohttp.ClientSession(
+            trust_env=True, timeout=aiohttp.ClientTimeout(total=30)
+        ) as session:
+            inbox = gmail(session, settings, token)
+            await inbox.connect()
+        return {"refresh_token": token}, [inbox.address]
 
     return router
 
