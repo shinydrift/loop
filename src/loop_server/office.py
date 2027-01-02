@@ -5,6 +5,7 @@ The rules are those for the same changes by asking loop in Slack, and so are the
 is first shown in full. It is made once the person agrees, if it would still be the same then.
 """
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Mapping
@@ -15,7 +16,7 @@ from uuid import UUID
 
 from psycopg.rows import class_row
 
-from loop_server.admin import Admin, Itself, Rules
+from loop_server.admin import Admin, Itself
 from loop_server.config import Settings
 from loop_server.connection_admin import SIGN_INS, ConnectionAdmin
 from loop_server.connections import MODES, Connection, Connections, is_of, kept
@@ -23,7 +24,11 @@ from loop_server.custom import Person, Refused
 from loop_server.db import SHIPPED
 from loop_server.desk import Change, Choice, Desk, Review
 from loop_server.guard import NotPossible
+from loop_server.plugin_admin import CHANGES as PLUGIN_CHANGES
+from loop_server.plugin_admin import PluginAdmin, Step, describe
+from loop_server.plugins import BadPlugin, Installed, Listed, Plugin, read_plugin
 from loop_server.roles import ROLES
+from loop_server.rules import Rules
 from loop_server.signin import GITHUB
 from loop_server.skills import MAIN, BadSkill, File, Header, Package, as_file
 from loop_server.toolbox import SETS
@@ -57,6 +62,10 @@ TITLES = {
     "add_connection": ("Connect {name}", "Connect it"),
     "remove_connection": ("Remove {name}", "Remove it"),
     "switch_connection_tools": ("Switch tools of {name}", "Save it"),
+    "install_plugin": ("Install the plugin {name}", "Install it"),
+    "finish_plugin": ("Finish the plugin {name}", "Switch it on"),
+    "update_plugin": ("Update the plugin {name}", "Update it"),
+    "remove_plugin": ("Remove the plugin {name}", "Remove it"),
     "answer_email_offer": ("Change the agent for your email", "Answer"),
 }
 
@@ -169,6 +178,23 @@ class Link:
         return self.connection.sign_in not in (BUILT_IN, GITHUB)
 
 
+@dataclass(frozen=True)
+class PluginRow:
+    """A plugin, as it is installed or else as it can be."""
+
+    plugin: Plugin
+    added_by: str
+    installed: Installed | None
+    # Whether there is another version than the one that is installed.
+    is_newer: bool
+    # What is left to do for whoever looks.
+    steps: list[Step]
+    # All that it adds.
+    text: str = ""
+    # The plugin with its other version, which may ask for more.
+    other: Plugin | None = None
+
+
 class Office:
     def __init__(self, desk: Desk, settings: Settings, connections: Connections) -> None:
         self.desk, self.agents, self.pool = desk, desk.agents, desk.pool
@@ -177,7 +203,10 @@ class Office:
         self.shared = self.agents.skills
         self.admin = Admin(self.pool, self.shared, settings.assistant_skills)
         self.connecting = ConnectionAdmin(connections, self.agents)
-        self.rules = Rules(self.agents, self.admin, self.connecting, desk.model_admin)
+        self.plugging = PluginAdmin(self.admin, self.connecting, self.agents)
+        self.rules = Rules(
+            self.agents, self.admin, self.connecting, desk.model_admin, self.plugging
+        )
 
     # What the pages show.
 
@@ -279,6 +308,32 @@ class Office:
                 "limits": await self.desk.model_admin.seen_limits(),
                 "model": own or model,
             },
+        )
+
+    async def plugins(self, visitor: Visitor) -> list[PluginRow]:
+        listed = await self.plugging.plugins.listed()
+        there = await self.plugging.plugins.installed()
+        names = [*there, *(name for name in listed if name not in there)]
+        return [await self._plugin(visitor, listed.get(name), there.get(name)) for name in names]
+
+    async def plugin(self, visitor: Visitor, name: str) -> PluginRow | None:
+        listed = (await self.plugging.plugins.listed()).get(name)
+        there = (await self.plugging.plugins.installed()).get(name)
+        return await self._plugin(visitor, listed, there) if listed or there else None
+
+    async def _plugin(
+        self, visitor: Visitor, listed: Listed | None, there: Installed | None
+    ) -> PluginRow:
+        plugin = there.plugin if there else listed.plugin
+        is_newer = bool(there and listed and listed.plugin.hash != plugin.hash)
+        return PluginRow(
+            plugin=plugin,
+            added_by=listed.added_by if listed else "",
+            installed=there,
+            is_newer=is_newer,
+            steps=await self.plugging.steps(visitor.person, there) if there else [],
+            text=describe(plugin, there.answers if there else {}),
+            other=listed.plugin if is_newer else None,
         )
 
     async def links(self) -> list[Link]:
@@ -411,6 +466,8 @@ class Office:
             await self.agents.give_role(by, args)
         elif change == "answer_email_offer":
             await self.rules.offers.decide(by, args["agree"], shown)
+        elif change in PLUGIN_CHANGES:
+            return await self.plugging.change(by, change, args, shown)
         else:
             return await self.connecting.change(by, change, args, shown)
         return ""
@@ -438,6 +495,28 @@ class Office:
         if (new := shown.get("tools", {}).get(tool)) and _digest(new["tool"]) != seen:
             raise Refused("The service changed this tool since you opened the page. Look again.")
         await self.connecting.change(Person(visitor.person), change, args, shown)
+
+    async def upload_plugin(self, visitor: Visitor, files: Mapping[str, bytes]) -> str:
+        """Put a plugin into the list. It does nothing until an admin installs it, or updates to
+        it. Returns its name."""
+        self._only_admins(visitor)
+        try:
+            plugin = await asyncio.to_thread(read_plugin, files)
+        except BadPlugin as error:
+            raise Refused(str(error)) from None
+        await self.plugging.plugins.upload(plugin, visitor.person)
+        return plugin.name
+
+    async def drop_plugin(self, visitor: Visitor, name: str) -> None:
+        """Take one that somebody uploaded off the list. One that is installed goes on working."""
+        self._only_admins(visitor)
+        if not await self.plugging.plugins.drop_upload(name):
+            raise Refused("Nobody uploaded a plugin of that name.")
+
+    @staticmethod
+    def _only_admins(visitor: Visitor) -> None:
+        if not visitor.is_admin:
+            raise Refused("Only an admin can change plugins.")
 
     async def _look(self, visitor: Visitor, change: str, args: dict[str, Any]) -> dict[str, Any]:
         by = Person(visitor.person)

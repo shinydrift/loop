@@ -65,6 +65,13 @@ MAIL = {
 }
 
 
+def not_installed(mail: MailService) -> str:
+    return (
+        f"{mail.title} is a plugin, and it is not installed here yet. An admin can ask me to "
+        f'"install the {mail.key} plugin".'
+    )
+
+
 class SignInFailed(Exception):
     """The message is meant for the person."""
 
@@ -237,8 +244,28 @@ class SignIns:
         found = {GMAIL: self.gmail, OUTLOOK: self.outlook}
         return {key: one for key, one in found.items() if one}
 
+    async def mail_on(self) -> set[str]:
+        """The mail services that people can connect, as an admin installed their plugin."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select mail from plugins where removed_at is null and mail is not null"
+            )
+            return {row["mail"] for row in await cur.fetchall()}
+
+    async def end_mail(self, service: str) -> None:
+        """Delete everyone's sign-ins at a mail service."""
+        async with self.pool.connection() as conn, conn.transaction():
+            await conn.execute("delete from sign_in_links where service = %s", (service,))
+            cur = await conn.execute(
+                "delete from sign_ins where service = %s returning person", (service,)
+            )
+            for row in await cur.fetchall():
+                await _tell_agent(conn, row["person"])
+
     async def start_link(self, person: str, service: str = GMAIL) -> str:
         """The address where this person can connect their inbox. Raises SignInFailed."""
+        if service not in await self.mail_on():
+            raise SignInFailed(not_installed(MAIL[service]))
         for other in MAIL.values():
             # One agent works with one inbox, and both would have the same address.
             if other.key != service and person in await self.connected(other.key):

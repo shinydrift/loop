@@ -13,6 +13,7 @@ import {
   MessagesSquareIcon,
   MonitorIcon,
   MoonIcon,
+  PackageIcon,
   PlugIcon,
   SettingsIcon,
   SunIcon,
@@ -66,6 +67,7 @@ const GROUPS = [
       { title: "Agents", path: "/agents", icon: BotIcon },
       { title: "Skills", path: "/skills", icon: GraduationCapIcon },
       { title: "Tools", path: "/connections", icon: PlugIcon },
+      { title: "Plugins", path: "/plugins", icon: PackageIcon },
     ],
   },
   {

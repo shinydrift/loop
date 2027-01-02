@@ -27,8 +27,9 @@ from loop_server.health import Health
 from loop_server.health_limits import MEASURES
 from loop_server.keys import DAYS, Key
 from loop_server.memory import Note
-from loop_server.office import OFF, Colleague, House, SkillRow
+from loop_server.office import OFF, Colleague, House, PluginRow, SkillRow
 from loop_server.office import Link as Connected
+from loop_server.office_pages import to_you
 from loop_server.personal import Account
 from loop_server.practice import Cast
 from loop_server.questions import Asked as Question
@@ -794,6 +795,37 @@ def _skills(visitor: Visitor, rows: Sequence[SkillRow]) -> Data:
     return {"skills": [{**_skill(visitor, row), **left_out} for row in rows]}
 
 
+def _plugin(visitor: Visitor, row: PluginRow) -> Data:
+    plugin, there = row.plugin, row.installed
+    return {
+        "name": plugin.name,
+        "title": show_hidden(plugin.title),
+        "about": show_hidden(plugin.about),
+        "version": show_hidden(plugin.version),
+        "added_by": row.added_by,
+        "installed_by": there.installed_by if there else "",
+        "installed_at": when(there.installed_at, visitor) if there else "",
+        "is_newer": row.is_newer,
+        "has_agents": bool(there and any(there.has.agents.values())),
+        "steps": [
+            {"kind": one.kind, "text": to_you(one.text), "service": one.service}
+            for one in row.steps
+        ],
+        # Nobody should agree to what they cannot see.
+        "text": show_hidden(row.text),
+        "questions": [
+            {"key": one.key, "ask": show_hidden(one.ask)}
+            for one in (row.other or plugin).questions
+            if not (there and there.answers.get(one.key))
+        ],
+    }
+
+
+def _plugins(visitor: Visitor, rows: Sequence[PluginRow]) -> Data:
+    left_out = {"text": "", "questions": []}
+    return {"plugins": [{**_plugin(visitor, row), **left_out} for row in rows]}
+
+
 def _people(visitor: Visitor, people: Sequence[Colleague], roles: Mapping[str, str]) -> Data:
     return {
         "people": [
@@ -1056,6 +1088,8 @@ VIEWS: dict[str, Callable[..., Data]] = {
     "suggestions": _suggestions,
     "skills": _skills,
     "skill": _skill,
+    "plugins": _plugins,
+    "plugin": _plugin,
     "people": _people,
     "settings": _settings,
     "connections": _connections,

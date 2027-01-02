@@ -20,7 +20,7 @@ from loop_server.custom import CustomAgent, Person, Refused
 from loop_server.desk import Desk, differences
 from loop_server.forms import BadForm, body_of
 from loop_server.manage import to_save
-from loop_server.office import Link, Office, SkillRow
+from loop_server.office import Link, Office, PluginRow, SkillRow
 from loop_server.office_pages import download, to_you
 from loop_server.roles import Role
 from loop_server.skills import MAX_BYTES, BadSkill, package, unzip
@@ -88,6 +88,12 @@ class NewConnection(Sent):
     name: str
     url: str
     links_to: str | None = None
+
+
+class Answers(Sent):
+    """To the questions of a plugin, by their key."""
+
+    answers: dict[str, str] = {}
 
 
 class VersionView(BaseModel):
@@ -203,6 +209,24 @@ class ConnectionView(BaseModel):
     agents: list[str]
     tools: list[ToolView]
     problem: str
+
+
+class PluginView(BaseModel):
+    name: str
+    title: str
+    version: str
+    about: str
+    # Who uploaded it. Empty for one that comes with loop.
+    added_by: str
+    installed_by: str
+    installed_at: datetime | None
+    # Whether there is another version than the one that is installed.
+    is_newer: bool
+    # What is left to do for whoever asks.
+    steps: list[str]
+    questions: dict[str, str]
+    # All that it adds.
+    adds: str
 
 
 def manage_router(
@@ -550,7 +574,79 @@ def manage_router(
         await change(visitor, "switch_connection_tools", {"name": name, **wanted})
         return _connection(await shown_link(visitor, name))
 
+    # Plugins
+
+    async def shown_plugin(visitor: Visitor, name: str) -> PluginView:
+        if (row := await office.plugin(visitor, name)) is None:
+            raise HTTPException(404, "No such plugin")
+        return _plugin(row)
+
+    async def change_plugin(
+        visitor: Visitor, change_name: str, name: str, **args: Any
+    ) -> PluginView:
+        await shown_plugin(visitor, name)
+        await change(visitor, change_name, {"name": name, **args})
+        return await shown_plugin(visitor, name)
+
+    @router.get("/plugins")
+    async def list_plugins(visitor: Reader) -> list[PluginView]:
+        """Those that are installed, and those that can be."""
+        return [_plugin(one) for one in await office.plugins(visitor)]
+
+    @router.get("/plugins/{name}")
+    async def read_plugin(visitor: Reader, name: str) -> PluginView:
+        return await shown_plugin(visitor, name)
+
+    @router.post("/plugins", status_code=201, openapi_extra=zipped)
+    async def upload_plugin(visitor: Admin, request: Request) -> PluginView:
+        """Put a plugin into the list, as a zip file, or a new version of one that somebody
+        uploaded. It does nothing until it is installed or updated."""
+        try:
+            files = await asyncio.to_thread(unzip, await sent_file(request), True)
+        except BadSkill as error:
+            raise Refused(str(error)) from None
+        return await shown_plugin(visitor, await office.upload_plugin(visitor, files))
+
+    @router.post("/plugins/{name}/install")
+    async def install_plugin(visitor: Admin, name: str, body: Answers) -> PluginView:
+        return await change_plugin(visitor, "install_plugin", name, answers=body.answers)
+
+    @router.post("/plugins/{name}/finish")
+    async def finish_plugin(visitor: Admin, name: str) -> PluginView:
+        """Switch on its tools and add its agents, once you are signed in where it needs that."""
+        return await change_plugin(visitor, "finish_plugin", name)
+
+    @router.post("/plugins/{name}/update")
+    async def update_plugin(visitor: Admin, name: str, body: Answers) -> PluginView:
+        return await change_plugin(visitor, "update_plugin", name, answers=body.answers)
+
+    @router.post("/plugins/{name}/remove", status_code=204)
+    async def remove_plugin(visitor: Admin, name: str, keep_agents: bool = True) -> None:
+        """Remove it from this server. It stays in the list."""
+        await shown_plugin(visitor, name)
+        await change(visitor, "remove_plugin", {"name": name, "keep_agents": keep_agents})
+
+    @router.delete("/plugins/{name}", status_code=204)
+    async def drop_plugin(visitor: Admin, name: str) -> None:
+        """Take one that somebody uploaded off the list."""
+        await shown_plugin(visitor, name)
+        await office.drop_plugin(visitor, name)
+
     return router
+
+
+def _plugin(row: PluginRow) -> PluginView:
+    one, there = row.plugin, row.installed
+    return PluginView(
+        **{name: getattr(one, name) for name in ("name", "title", "version", "about")},
+        added_by=row.added_by,
+        installed_by=there.installed_by if there else "",
+        installed_at=there.installed_at if there else None,
+        is_newer=row.is_newer,
+        steps=[to_you(step.text) for step in row.steps],
+        questions={each.key: each.ask for each in (row.other or one).questions},
+        adds=row.text,
+    )
 
 
 def _skill(row: SkillRow) -> SkillView:

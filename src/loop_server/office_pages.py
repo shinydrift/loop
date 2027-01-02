@@ -23,9 +23,10 @@ from loop_server.tuning import LIMITS
 from loop_server.visits import Visitor
 
 SKILLS, PEOPLE, SETTINGS, CONNECTIONS = "/skills", "/people", "/settings", "/connections"
+PLUGINS = "/plugins"
 # What the pages save without another look. All of it can be put back.
 BY_ITSELF = ("save_skill", "change_loop", "choose_model", "change_limits")
-PATHS = (SKILLS, PEOPLE, SETTINGS, CONNECTIONS)
+PATHS = (SKILLS, PEOPLE, SETTINGS, CONNECTIONS, PLUGINS)
 
 
 def add(
@@ -284,13 +285,72 @@ def add(
         except Refused as error:
             return refused(visitor, error)
 
+    # Plugins
 
-async def _unpacked(files: dict[str, bytes]) -> dict[str, bytes]:
+    @app.get(PLUGINS)
+    async def plugins(request: Request) -> Response:
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        return page("plugins", visitor=visitor, rows=await office.plugins(visitor))
+
+    @app.get(f"{PLUGINS}/{{name}}")
+    async def plugin(request: Request, name: str) -> Response:
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        if (row := await office.plugin(visitor, name)) is None:
+            return refused(visitor, "There is no such plugin.", 404)
+        return page("plugin", visitor=visitor, row=row)
+
+    @app.post(f"{PLUGINS}/files")
+    async def upload_plugin(request: Request) -> Response:
+        visitor = await visitor_of(request)
+        if visitor is None:
+            return signed_out(request)
+        try:
+            # Before all of it is read.
+            if not visitor.is_admin:
+                raise BadForm("Only an admin can change this.", 403)
+            sent = await read_upload(request, visitor)
+            files = await _unpacked(sent.files, hidden=True)
+            name = await office.upload_plugin(visitor, files)
+        except BadForm as error:
+            return refused(visitor, str(error), error.status)
+        except (Refused, BadSkill) as error:
+            return refused(visitor, str(error))
+        return RedirectResponse(f"{PLUGINS}/{name}", 303, HEADERS)
+
+    @app.post(f"{PLUGINS}/{{name}}")
+    async def change_plugin(request: Request, name: str) -> Response:
+        if isinstance(got := await sent(request), Response):
+            return got
+        visitor, form = got
+        path, do = f"{PLUGINS}/{name}", first(form, "do")
+        if do == "drop":
+            try:
+                await office.drop_plugin(visitor, name)
+            except Refused as error:
+                return refused(visitor, error)
+            return RedirectResponse(PLUGINS, 303, HEADERS)
+        args: dict[str, Any] = {"name": name}
+        if do in ("install", "update"):
+            answers = {key[7:]: first(form, key) for key in form if key.startswith("answer_")}
+            args["answers"] = answers
+        elif do == "remove":
+            args["keep_agents"] = first(form, "agents") != "remove"
+        elif do != "finish":
+            return refused(visitor, "There is no such change.")
+        then = PLUGINS if do == "remove" else path
+        return await change(visitor, form, path, f"{do}_plugin", args, then)
+
+
+async def _unpacked(files: dict[str, bytes], hidden: bool = False) -> dict[str, bytes]:
     """Those in a zip file, if that is all there is."""
     if len(files) == 1:
         [(path, data)] = files.items()
-        if PurePosixPath(path).suffix.lower() in (".zip", ".skill"):
-            return await asyncio.to_thread(unzip, data)
+        if PurePosixPath(path).suffix.lower() in (".zip", ".skill", ".plugin"):
+            return await asyncio.to_thread(unzip, data, hidden)
     return files
 
 
@@ -317,6 +377,7 @@ def to_you(text: str) -> str:
             "Do it under Tools, or tell loop in Slack",
         ),
         ("They have not connected", "You have not connected"),
+        (", by sending me ", ", under Tools or in Slack with "),
         ("Their ", "Your "),
         ("they were asked", "you looked at it"),
         ("This is their own agent. Change it with save_agent.", "This is your own agent."),

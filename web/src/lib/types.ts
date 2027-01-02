@@ -414,6 +414,27 @@ export type Skill = {
   brings_code: boolean
 }
 
+export type Plugin = {
+  name: string
+  title: string
+  about: string
+  version: string
+  /** Who uploaded it. Empty for one that comes with loop. */
+  added_by: string
+  /** Empty if it is not installed. */
+  installed_by: string
+  installed_at: string
+  /** Whether there is another version than the one that is installed. */
+  is_newer: boolean
+  has_agents: boolean
+  /** What is left to do for whoever looks. */
+  steps: { kind: "account" | "inbox" | "finish"; text: string; service: string }[]
+  /** All that it adds. */
+  text: string
+  /** Those without an answer so far. */
+  questions: { key: string; ask: string }[]
+}
+
 export type People = {
   people: { person: string; role: string; given_by: string; last_at: string }[]
   roles: (Option & { may: string })[]
@@ -560,6 +581,8 @@ export type Pages = {
   suggestions: Suggestions
   skills: { skills: Skill[] }
   skill: Skill
+  plugins: { plugins: Plugin[] }
+  plugin: Plugin
   people: People
   settings: Settings
   connections: Connections

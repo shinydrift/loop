@@ -45,7 +45,7 @@ it was on 29 December 2026. All of the above is built, but not all of it has bee
   schedule, reading GitHub, searching the web, running code, the nightly rereading of conversations, and the
   web application, with Gemini and Claude models.
 - **Built, but not yet seen working with real models or services**: tests started in the web application,
-  goals that a model reads, drafts in [Outlook](#outlook), [work items](#work-items), answers streamed through the API, changes to business data, and the
+  goals that a model reads, drafts in [Outlook](#outlook), [plugins](#plugins), [work items](#work-items), answers streamed through the API, changes to business data, and the
   suggestions for admins from what a team ran into. The automated tests use stand-ins for these.
 - **Not tried**: a team of several people, a cluster such as EKS, and a company's own business data, as only
   made-up examples come with loop. Many people at once were only tried in load tests, with stand-in models.
@@ -563,15 +563,13 @@ Behind the scenes, `learner` and `tidier` keep [notes](#memory), `dreamer` and `
 
 ### Searching the web
 
-loop has no search of its own, but an agent can have one through a [connection](#connecting-other-systems).
-[Exa](https://exa.ai/docs/get-started/exa-mcp) searches and reads pages. Send these to loop, as an admin, and
-approve what it asks:
+loop has no search of its own, but there is a [plugin](#plugins) for it.
+[Exa](https://exa.ai/docs/get-started/exa-mcp) searches and reads pages. As an admin:
 
-1. "Connect exa, https://mcp.exa.ai/mcp, and keep links to the pages that it finds (links_to `*`)"
-2. `connect exa`, to sign in with your own Exa account
-3. "Switch on web_search_exa and web_fetch_exa at once"
-4. "Make an agent called research that answers questions from the web and gives the address of each page
-   it relies on. Its only tools are exa:web_search_exa and exa:web_fetch_exa, and it gets no notes"
+1. Send loop "Install the exa plugin", and approve it after you have looked at what it adds.
+2. Send `connect exa`, to sign in with your own Exa account.
+3. Send "Finish the exa plugin". loop shows what agents are told about the two tools, switches them on, and
+   adds the agent **research**, which answers questions from the web.
 
 - **Everyone who uses it sends `connect exa` once**, and searches with their own Exa account. Exa also works
   without one, but it offers a sign-in at the same address, and loop always uses a sign-in that a service
@@ -823,6 +821,78 @@ each time" or "Switch off give_files". It counts from the next message on, for a
   notes, whatever is chosen here.
 - **What loop needs to manage agents, skills and settings is not in the list**, and works as before.
 
+## Plugins
+
+A plugin adds all that one kind of work needs: an agent with its instructions, skills, connections to
+other systems, and how their tools may be used. loop offers one when somebody asks for something that
+it cannot do yet. These come with loop:
+
+| Plugin | What it adds |
+|---|---|
+| `outlook` | People can connect their [Outlook](#outlook) inbox |
+| `gmail` | People can connect their [Gmail](#gmail) inbox |
+| `exa` | An agent for [research on the web](#searching-the-web), with Exa |
+
+**Admins install them**, by asking loop or on the page Plugins of the web application:
+
+1. **Install.** You see everything that it adds: each agent's instructions, each skill, each address that
+   data goes to. If it has questions, such as the name of your business, you answer them first.
+2. **Connect your own account**, if one of its systems needs a sign-in.
+3. **Finish.** Only now does loop know what each system says about its tools. It shows that word for word,
+   switches them on as the plugin asks for, and adds the agents, which are yours from then on.
+
+- **A plugin holds no program that loop runs.** It only describes things that an admin could also set up by
+  hand, by the same rules. Scripts in a skill run in the [sandbox](#running-code), as always.
+- **What is there already stays.** A connection to the same address is used, and an agent of the same name is
+  not replaced.
+- **An update waits for an admin**, who sees what changes. An agent or skill that somebody changed here keeps
+  those changes, and so does how you set a tool.
+- **Removing one** takes its connections, skills and everyone's sign-ins for them along. You choose whether
+  its agents stay.
+- Whoever had an inbox connected before there were plugins has its plugin installed already.
+
+### Making your own
+
+A plugin is a folder, or a zip file of one, in [the format of Claude's
+plugins](https://code.claude.com/docs/en/plugins-reference). An admin uploads it on the page Plugins, or with
+`POST /plugins`. It does nothing until it is installed. The [Exa plugin](src/loop_server/catalogue/exa) is a
+short example.
+
+| File | What it has |
+|---|---|
+| `.claude-plugin/plugin.json` | `name`, `version`, `description` and `author` |
+| `.mcp.json` | Systems to connect, each with the `url` of its MCP server |
+| `skills/<name>/SKILL.md` | [Skills](#skills), with their other files |
+| `loop.yaml` | What only loop knows, see below |
+
+```yaml
+title: Ticket help
+# Or gmail. People can connect their inbox there.
+mail: outlook
+connections:
+  # As in .mcp.json.
+  linear:
+    links_to: linear.app
+    tools:
+      # ask, at_once or always. See "How tools may be used".
+      list_issues: at_once
+questions:
+  - key: shop
+    ask: "What is your shop called?"
+agents:
+  - name: tickets
+    instructions: Help the people of {{shop}} with their tickets.
+    tools: ["linear:list_issues"]
+    skills: []
+    # True to have new email to its owner start it.
+    watch_inbox: false
+    # True to keep the notes about a person from it.
+    without_notes: false
+```
+
+What else such a plugin has, such as hooks, commands, and programs that run an MCP server, loop does not use.
+It names them before you install it. A schedule is not part of a plugin: ask loop to give the agent one.
+
 ## Connecting other systems
 
 Admins can connect any system that has an MCP server, the common way for services to give agents
@@ -966,7 +1036,8 @@ compose rm --stop loom`, delete that volume with `docker volume rm`, and start a
 ## Email drafts
 
 A new email can start an agent of yours, which leaves a reply draft in Gmail or [Outlook](#outlook). First
-connect your inbox: say **connect gmail** or **connect outlook** to loop in Slack, open the link it sends you
+an admin installs the [plugin](#plugins) for it: "Install the outlook plugin", or "Install the gmail plugin".
+Then connect your inbox: say **connect gmail** or **connect outlook** to loop in Slack, open the link it sends you
 in a direct message, and allow what it asks for. Then ask loop: "Make me an agent that drafts replies to my
 email". It starts with the next new email. After **disconnect gmail** or **disconnect outlook** it waits until
 you connect again. You can have one inbox connected at a time.

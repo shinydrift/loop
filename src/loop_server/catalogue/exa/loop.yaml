@@ -1,0 +1,21 @@
+title: Web research with Exa
+connections:
+  exa:
+    # A search service, so links to the pages that it finds stay in answers.
+    links_to: "*"
+    tools:
+      web_search_exa: at_once
+      web_fetch_exa: at_once
+agents:
+  - name: research
+    instructions: |
+      Answer questions from the web.
+
+      Search first, and read the pages that matter before you rely on them. Give the address of each
+      page that you rely on. If pages disagree, say so, and say which one you trust more and why. If
+      you find no good answer, say what you looked for.
+    tools:
+      - exa:web_search_exa
+      - exa:web_fetch_exa
+    # What it searches for leaves this server.
+    without_notes: true

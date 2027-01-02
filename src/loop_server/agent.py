@@ -20,6 +20,7 @@ from loop_server import (
     loom,
     manage,
     offers,
+    plugin_admin,
     sandbox,
     skills,
     tuning,
@@ -99,6 +100,7 @@ def make_tools(
     connecting: "connection_admin.ConnectionAdmin | None" = None,
     tuned: "tuning.TuningAdmin | None" = None,
     business: loom.Loom | None = None,
+    plugging: plugin_admin.PluginAdmin | None = None,
 ) -> list[BaseTool]:
     agents = custom.CustomAgents(pool, shared, business)
     return [
@@ -115,6 +117,7 @@ def make_tools(
         *([skills.list_tool(shared)] if shared else []),
         *(admin.admin_tools(admins) if admins else []),
         *(connection_admin.connection_tools(connecting) if connecting else []),
+        *(plugin_admin.plugin_tools(plugging) if plugging else []),
         *(tuning.tuning_tools(tuned) if tuned else []),
     ]
 
@@ -145,6 +148,7 @@ ACCESS: dict[str, Access] = {
     **offers.ACCESS,
     **admin.ACCESS,
     **connection_admin.ACCESS,
+    **plugin_admin.ACCESS,
     **tuning.ACCESS,
     **asking.ACCESS,
     **sandbox.ACCESS,

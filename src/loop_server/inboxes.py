@@ -59,11 +59,12 @@ class Inboxes:
 
     async def _wanted(self) -> list[Key]:
         found: list[Key] = []
+        on = await self.sign_ins.mail_on() if self.sign_ins else set()
         if self.gmail:
-            there = await self.sign_ins.inboxes() if self.sign_ins else {}
+            there = await self.sign_ins.inboxes() if GMAIL in on else {}
             found += [(GMAIL, person, token) for person, token in there.items()]
             found += [(GMAIL, None, self.fixed)] if self.fixed else []
-        if self.outlook and self.sign_ins:
+        if self.outlook and OUTLOOK in on:
             found += [
                 (OUTLOOK, person, str(since))
                 for person, since in (await self.sign_ins.connected(OUTLOOK)).items()

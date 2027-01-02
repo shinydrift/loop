@@ -46,6 +46,7 @@ from loop_server.memory import BadNote, Memory
 from loop_server.models import Models, make_model
 from loop_server.outlook import Outlook
 from loop_server.people import as_person
+from loop_server.plugins import Added, Plugins, shipped
 from loop_server.practice import Runner
 from loop_server.roles import ROLES, Role, Roles
 from loop_server.signin import GMAIL, OUTLOOK, make_sign_ins
@@ -177,6 +178,9 @@ async def login_gmail(host: str, port: int, person: str | None) -> None:
             await gmail.connect()
             person = person or as_person(gmail.address)
             await sign_ins.save(person, gmail.address, {"refresh_token": token}, GMAIL)
+            # Whoever runs the server needs no admin for that.
+            if GMAIL not in await sign_ins.mail_on():
+                await Plugins(pool).install(shipped()[GMAIL], {}, Added(), person)
             print(f"Signed in. The inbox {gmail.address} is connected for {person}.")
             return
     print(

@@ -23,9 +23,9 @@ import { useRouter } from "@/lib/router"
 import type { Skill } from "@/lib/types"
 
 /** What the server takes at most, before it is packed for the way. */
-const MOST = 11_000_000
+export const MOST = 11_000_000
 
-const encoded = (file: File) =>
+export const encoded = (file: File) =>
   new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "")
@@ -70,7 +70,7 @@ function useUpload(data?: Skill) {
 }
 
 /** A button to pick files or a folder with. */
-function Picker({
+export function Picker({
   label,
   icon,
   filesLabel,
