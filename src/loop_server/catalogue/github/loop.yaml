@@ -1,0 +1,17 @@
+title: GitHub, with pull request summaries
+github: true
+questions:
+  - key: repositories
+    ask: "Which repositories should have a summary of each new pull request in Slack? Write them as owner/name, with a comma between them. Leave it empty for none."
+    optional: true
+agents:
+  # Only added if they name repositories.
+  - name: pull-requests
+    watch_repositories: ["{{repositories}}"]
+    instructions: |
+      Tell the team what each new pull request changes, in at most 120 words.
+
+      - Begin with one or two sentences on what changes for the people who use or run this software.
+      - Then up to four short bullets on what a reviewer should look at first, naming the file. Pick what could break, lose data, open a security hole or cost money. Leave this out for a trivial change.
+      - Say so if the description claims something that the code does not show.
+      - Do not praise.

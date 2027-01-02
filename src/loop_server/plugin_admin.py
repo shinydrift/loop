@@ -8,6 +8,7 @@ then adds the agents. Each change goes through the same rules as one made by han
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
@@ -17,9 +18,10 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 
 from loop_server.admin import Admin
+from loop_server.config import REPOSITORY
 from loop_server.connection_admin import ConnectionAdmin
 from loop_server.connections import MODES, WHAT_IT_FINDS, Connection, is_usable
-from loop_server.custom import By, CustomAgent, CustomAgents, Person, Refused
+from loop_server.custom import MAX_WATCHED, By, CustomAgent, CustomAgents, Person, Refused
 from loop_server.db import RunQueue, clean, note_outside_text
 from loop_server.guard import Access, NotPossible, current_run_id
 from loop_server.plugins import (
@@ -32,7 +34,7 @@ from loop_server.plugins import (
     Template,
     Wanted,
 )
-from loop_server.signin import MAIL, SignIns
+from loop_server.signin import GITHUB, MAIL, SignIns
 from loop_server.skills import BadSkill
 from loop_server.wording import changed_lines, lines, value
 
@@ -48,23 +50,25 @@ CHANGES = {name for name, access in ACCESS.items() if access is Access.ASK}
 # So that all of it fits into the question in Slack.
 MAX_SHOWN = 24_000
 # What of an agent comes from the plugin. The rest is its owner's.
+SHOWN = ("watch_repositories", "instructions", "tools", "skills")
 FIELDS = ("instructions", "tools", "skills", "without_notes", "watch_inbox")
 
 # For the assistant.
 ABOUT = """
 
 Some of what you can offer comes as plugins, which an admin installs when somebody needs it: for
-example an inbox at Gmail or Outlook, or web research. When someone asks for something that neither
-you nor an agent here can do, look at list_plugins before you say so. If one fits, say what it adds
-and offer it. Only admins can install one, with install_plugin. They see all that it adds and
-approve it, so do not ask for a yes yourself. First ask them the questions that show_plugin has, if
-any. After that, tell them the steps that are left."""
+example GitHub, an inbox at Gmail or Outlook, or web research. When someone asks for something that
+neither you nor an agent here can do, look at list_plugins before you say so. If one fits, say what
+it adds and offer it. Only admins can install one, with install_plugin. They see all that it adds
+and approve it, so do not ask for a yes yourself. First ask them the questions that show_plugin has,
+if any. After that, tell them the steps that are left."""
 
 
 @dataclass(frozen=True)
 class Step:
     """What is left to do before all of a plugin works. kind: "account" for a sign-in of whoever
-    looks, "finish" for finish_plugin, "inbox" for an inbox of theirs."""
+    looks, "finish" for finish_plugin, "inbox" for an inbox of theirs, "channel" for finish_plugin
+    in the Slack channel that an agent should write to."""
 
     kind: str
     text: str
@@ -121,10 +125,10 @@ class PluginAdmin:
             raise Refused(f"The plugin {name} is not installed.")
         plugin = listed.plugin if listed else there.plugin
         if tool_name == "update_plugin":
-            if plugin.hash == there.plugin.hash:
+            answers = self._answers(plugin, args, there.answers)
+            if plugin.hash == there.plugin.hash and answers == there.answers:
                 raise Refused(f"There is no other version of {name}.")
             await self._check_new(by, plugin, there)
-            self._answers(plugin, args, there.answers)
         return person, plugin, there
 
     def _answers(
@@ -132,13 +136,21 @@ class PluginAdmin:
     ) -> dict[str, str]:
         given = {key: clean(str(one)).strip() for key, one in (args.get("answers") or {}).items()}
         asked = {one.key: one.ask for one in plugin.questions}
+        needed = {one.key: one.ask for one in plugin.questions if not one.optional}
         if unknown := set(given) - set(asked):
             raise Refused(f"The plugin does not ask for {min(unknown)}.")
         found = {**{key: one for key, one in before.items() if key in asked}, **given}
-        if missing := [f"{key}: {ask}" for key, ask in asked.items() if not found.get(key)]:
+        found = {key: one for key, one in found.items() if one}
+        if missing := [f"{key}: {ask}" for key, ask in needed.items() if key not in found]:
             raise Refused(f"These questions need an answer first. {' '.join(missing)}")
         if any(len(one) > MAX_ANSWER for one in found.values()):
             raise Refused(f"An answer can have {MAX_ANSWER} characters.")
+        for one in plugin.agents:
+            watched = (plugin.filled(one, found) or {}).get("watch_repositories", [])
+            if not all(re.fullmatch(REPOSITORY, name) for name in watched):
+                raise Refused("Write repositories as owner/name, with a comma between them.")
+            if len(watched) > MAX_WATCHED:
+                raise Refused(f"An agent can watch {MAX_WATCHED} repositories.")
         return found
 
     async def _check_new(self, by: By, plugin: Plugin, there: Installed | None = None) -> None:
@@ -148,6 +160,11 @@ class PluginAdmin:
             raise Refused(
                 f'{title} sign-in is not set up on this server yet. The part "{title}" of loop\'s '
                 "README says what whoever runs the server has to do."
+            )
+        if plugin.github and (self.sign_ins is None or self.sign_ins.github is None):
+            raise Refused(
+                'GitHub sign-in is not set up on this server yet. The part "Your own GitHub '
+                "access\" of loop's README says what whoever runs the server has to do."
             )
         for name, one in plugin.connections.items():
             now = await self.connections.named(name)
@@ -167,13 +184,14 @@ class PluginAdmin:
         for agent in plugin.agents:
             if missing := set(agent.skills) - set(names) - set(plugin.skills):
                 raise Refused(f"The agent {agent.name} needs the skill {min(missing)}.")
-            ours = [tool for tool in agent.tools if tool.partition(":")[0] in plugin.connections]
+            its = {*plugin.connections, *(["github"] if plugin.github else [])}
+            ours = [tool for tool in agent.tools if tool.partition(":")[0] in its]
             await self.agents.check_tools([tool for tool in agent.tools if tool not in ours])
 
     async def _is_same_skill(self, plugin: Plugin, name: str) -> bool:
         """Whether the skill is here already. Raises Refused if it is another one."""
         skills, new = await self.admin.shared.current(), plugin.skills[name]
-        if name not in skills.names():
+        if name not in skills.names() or skills.is_bundled(name):
             return False
         try:
             old = skills.load(name)
@@ -221,7 +239,7 @@ class PluginAdmin:
             if await self._is_same_skill(plugin, name):
                 parts.append(f"The skill {name} is there already, so it stays as it is.")
         for one in plugin.agents:
-            if await self.agents.named(one.name):
+            if plugin.filled(one, answers) and await self.agents.named(one.name):
                 parts.append(
                     f"An agent called {one.name} is there already, so it stays and this one is not "
                     "added."
@@ -255,6 +273,8 @@ class PluginAdmin:
                 parts.append(f"{agent.name} was changed here, so it stays as it is.")
             elif agent and not _may_renew(agent, person):
                 parts.append(f"{agent.name} works by itself for {agent.saved_by}, so it stays.")
+            elif agent and plugin.filled(one, answers) is None:
+                parts.append(f"{agent.name} stays as it is. Remove the agent if you are done.")
         return "\n".join(parts)
 
     async def _removing(self, person: str, there: Installed, keep_agents: bool) -> str:
@@ -273,6 +293,12 @@ class PluginAdmin:
                 f"Nobody can connect {MAIL[there.mail].title} any more, and everyone's sign-ins "
                 "for it are deleted. Agents that new email there starts no longer work."
             )
+        if plugin.github and not await self._needs_github(there):
+            parts.append(
+                "Nobody can connect GitHub any more, and everyone's sign-ins for it are deleted. "
+                "Agents that new pull requests start no longer work. "
+                f"{await self.connecting._who_has('github')}"
+            )
         for agent in await self._agents_of(person, there):
             what = "stays, and can only do what it does without these" if keep_agents else "goes"
             parts.append(f"The agent {agent.name} {what}.")
@@ -282,7 +308,7 @@ class PluginAdmin:
 
     async def _finishing(self, by: By, person: str, there: Installed) -> tuple[str, dict[str, Any]]:
         """What to show, and the tools to save if they approve that."""
-        plugin, parts, tools = there.plugin, [], {}
+        plugin, parts, tools, elsewhere = there.plugin, [], {}, ""
         for name, one in plugin.connections.items():
             if await self.connections.named(name) is None:
                 parts.append(f"The connection {name} to {one.url} is added again.")
@@ -298,15 +324,20 @@ class PluginAdmin:
             parts.append(text)
         for one, agent in await self._agents_left(person, there):
             args = await self._definition(there, one, agent)
+            # Where its answers go is only clear in Slack.
+            no_channel = isinstance(by, Person) and not by.channel
+            if args["watch_repositories"] and no_channel and not agent:
+                elsewhere = f"{one.name} can only be added in Slack. {_in_a_channel(plugin)}"
+                continue
             # Those that this step switches on cannot be had yet.
             new = {f"{name}:{tool}" for name, some in tools.items() for tool in some}
             known = [tool for tool in args["tools"] if tool not in new]
             if problem := await self.agents.refusal(by, "save_agent", {**args, "tools": known}):
                 raise Refused(f"The agent {one.name}: {problem}")
-            shown = {key: args[key] for key in ("instructions", "tools", "skills") if args[key]}
+            shown = {key: args[key] for key in SHOWN if args[key]}
             parts.append(f"{'Changed' if agent else 'New'} agent {args['name']}\n{lines(shown)}")
         if not parts:
-            raise Refused(f"Nothing is left to do for {there.name}.")
+            raise Refused(elsewhere or f"Nothing is left to do for {there.name}.")
         return "\n\n".join(parts), tools
 
     # Making it
@@ -350,13 +381,15 @@ class PluginAdmin:
                     made[name] = await self._connect(by, plugin, name)
             added = Added(connections={name: str(one.id) for name, one in made.items()})
             there = await self.plugins.install(plugin, answers, added, person)
+            if plugin.github:
+                await self.connections.bring_back_github()
         except Refused:
             for one in made.values():
                 await self.connections.remove(one)
             raise
         for name, one in plugin.skills.items():
             if not await self._is_same_skill(plugin, name):
-                await self.admin.upload(by, one, "none")
+                await self.admin.upload(by, one, await self.admin.seen(name))
                 skills[name] = await self.admin.seen(name)
         return await self._note(there, skills=skills)
 
@@ -397,10 +430,14 @@ class PluginAdmin:
                 continue
             if name not in skills and await self._is_same_skill(plugin, name):
                 continue
-            await self.admin.upload(by, one, skills.get(name, "none"))
+            await self.admin.upload(by, one, await self.admin.seen(name))
             skills[name] = await self.admin.seen(name)
         if there.mail and there.mail != plugin.mail and not await self._needs_mail(there):
             await self.sign_ins.end_mail(there.mail)
+        if plugin.github:
+            await self.connections.bring_back_github()
+        elif old.github:
+            await self._end_github(there)
         await self.plugins.update(there.id, plugin, self._answers(plugin, args, there.answers))
         now = (await self.plugins.installed())[there.name]
         return await self._note(now, connections=connections, tools=tools, skills=skills)
@@ -443,6 +480,8 @@ class PluginAdmin:
                 await self._remove_skill(by, name)
         if there.mail and not await self._needs_mail(there) and self.sign_ins:
             await self.sign_ins.end_mail(there.mail)
+        if there.plugin.github:
+            await self._end_github(there)
         for agent in [] if keep_agents else await self._agents_of(person, there):
             await self.agents.remove(by, agent.name)
         await self.plugins.remove(there.id)
@@ -474,7 +513,10 @@ class PluginAdmin:
             if person not in await self.sign_ins.connected(connection.service):
                 text = f'Connect your own account at {name}, by sending me "connect {name}".'
                 found.append(Step("account", text, connection.service))
-        left = [one for one, _ in await self._agents_left(person, there)]
+        both = await self._agents_left(person, there)
+        left = [one for one, _ in both]
+        watching = [one for one, now in both if one.watch_repositories and not now]
+        left = [one for one in left if one not in watching]
         if any(one.watch_inbox for one in left) and not await self.agents._has_inbox(person):
             services = [plugin.mail] if plugin.mail else sorted(MAIL)
             ways = " or ".join(f'"connect {one}"' for one in services)
@@ -483,6 +525,13 @@ class PluginAdmin:
             shown = [f"switch on {', '.join(some)}" for some in tools.values()]
             shown += [f"add the agent {one.name}" for one in left]
             found.append(Step("finish", f"Finish the plugin, to {' and '.join(shown)}."))
+        if watching:
+            if not await self.agents._has_github(person):
+                text = 'Connect your own GitHub, by sending me "connect github".'
+                found.append(Step("account", text, GITHUB))
+            names = ", ".join(one.name for one in watching)
+            text = f"Add the agent {names} in Slack. {_in_a_channel(plugin)}"
+            found.append(Step("channel", text))
         return found
 
     async def _tools_left(self, there: Installed) -> dict[str, dict[str, str]]:
@@ -506,6 +555,8 @@ class PluginAdmin:
         """Those to add, and those to change as nobody else did, with how they are now."""
         found = []
         for one in there.plugin.agents:
+            if there.plugin.filled(one, there.answers) is None:
+                continue
             if one.name not in there.has.agents:
                 # One of that name that was there before stays.
                 if await self.agents.named(one.name) is None:
@@ -531,7 +582,7 @@ class PluginAdmin:
             "name": agent.name,
             "cron": agent.cron,
             "timezone": agent.timezone,
-            "watch_repositories": agent.watches,
+            "watch_repositories": new["watch_repositories"] or agent.watches,
             "runs_as": agent.runs_as,
         }
 
@@ -561,6 +612,15 @@ class PluginAdmin:
                 found.append((name, any(name in one.plugin.connections for one in others)))
         return found
 
+    async def _needs_github(self, there: Installed) -> bool:
+        others = (await self.plugins.installed()).items()
+        return any(one.plugin.github for name, one in others if name != there.name)
+
+    async def _end_github(self, there: Installed) -> None:
+        connection = await self.connections.named(GITHUB)
+        if connection and not await self._needs_github(there):
+            await self.connections.remove(connection)
+
     async def _needs_mail(self, there: Installed) -> bool:
         """Whether another plugin needs the same mail service."""
         others = (await self.plugins.installed()).items()
@@ -578,6 +638,12 @@ def describe(plugin: Plugin, answers: Mapping[str, str]) -> str:
             f"Email: people can connect their {mail.title} inbox, each with their own sign-in at "
             f"{mail.company}. New email can then start an agent of theirs. loop never sends an "
             "email."
+        )
+    if plugin.github:
+        parts.append(
+            "GitHub: people can connect their GitHub, each with their own sign-in. Agents then "
+            "read code, issues and pull requests as that person. They only read, until an admin "
+            "switches on other tools."
         )
     for name, one in plugin.connections.items():
         text = (
@@ -599,8 +665,16 @@ def describe(plugin: Plugin, answers: Mapping[str, str]) -> str:
             text += _files(one.files)
         parts.append(text)
     for one in plugin.agents:
-        made = plugin.filled(one, answers)
         text = f"Agent {one.name}"
+        if (made := plugin.filled(one, answers)) is None:
+            text += ", only if you name repositories for it"
+            made = one.model_dump()
+        elif made["watch_repositories"]:
+            text += (
+                f", which starts with new pull requests in "
+                f"{', '.join(made['watch_repositories'])}, reads them with your GitHub access, and "
+                "writes to the Slack conversation where you add it"
+            )
         if one.watch_inbox:
             text += ", which starts with new email to you"
         if one.without_notes:
@@ -616,6 +690,10 @@ def _is_other(now: Connection, new: Wanted) -> bool:
     return (now.url, now.links_to) != (new.url, new.links_to)
 
 
+def _in_a_channel(plugin: Plugin) -> str:
+    return f'Send me "finish the {plugin.name} plugin" in the channel that it should write to.'
+
+
 def _files(files: Mapping[str, bytes]) -> str:
     return ", ".join(f"{value(path)} ({len(data)} bytes)" for path, data in sorted(files.items()))
 
@@ -629,12 +707,18 @@ def _may_renew(agent: CustomAgent, person: str) -> bool:
 
 def _fields(definition: Mapping[str, Any]) -> dict[str, Any]:
     found = {name: definition[name] for name in FIELDS}
+    if watched := definition.get("watch_repositories"):
+        found["watch_repositories"] = sorted(watched)
     return {**found, "tools": sorted(set(found["tools"])), "skills": sorted(set(found["skills"]))}
 
 
 def _made(agent: CustomAgent) -> str:
     """What tells whether somebody changed what the plugin set."""
-    return _digest(_fields({**vars(agent), "watch_inbox": agent.watches_inbox}))
+    return _digest(
+        _fields(
+            {**vars(agent), "watch_inbox": agent.watches_inbox, "watch_repositories": agent.watches}
+        )
+    )
 
 
 def _digest(of: Any) -> str:
@@ -685,7 +769,9 @@ def plugin_tools(admin: PluginAdmin) -> list[BaseTool]:
         shown = [describe(plugin, there.answers if there else {})]
         if there is None:
             shown += [f"Ask first, for {one.key}: {one.ask}" for one in plugin.questions]
-        else:
+        elif open := [one for one in plugin.questions if not there.answers.get(one.key)]:
+            shown += [f"Not answered yet, {one.key}: {one.ask}" for one in open]
+        if there:
             person = await admin.agents.person_of(run_id)
             left = await admin.steps(person, there)
             shown += [f"Left to do: {one.text}" for one in left] or ["Everything is ready."]
@@ -716,7 +802,8 @@ def plugin_tools(admin: PluginAdmin) -> list[BaseTool]:
     async def update_plugin(
         name: str, runtime: ToolRuntime, answers: dict[str, str] | None = None
     ) -> str:
-        """Move a plugin to the version that is there now. Only admins can. They see what changes
+        """Move a plugin to the version that is there now, or change answers to its questions. Only
+        admins can. They see what changes
         and approve it. What somebody changed here stays.
 
         Args:

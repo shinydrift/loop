@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from functools import cache
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -31,9 +31,8 @@ from loop_server.connections import NAME as CONNECTION
 from loop_server.custom import MAX_SKILLS, Refused
 from loop_server.custom import NAME as AGENT
 from loop_server.db import clean
-from loop_server.skills import MAIN, BadSkill, Package, package, unzip
+from loop_server.skills import CATALOGUE, MAIN, BadSkill, Package, package, unzip
 
-FOLDER = Path(__file__).parent / "catalogue"
 MANIFEST, SERVERS, EXTRA = ".claude-plugin/plugin.json", ".mcp.json", "loop.yaml"
 NAME = r"[a-z0-9]+(-[a-z0-9]+)*"
 MAX_NAME = 64
@@ -75,6 +74,7 @@ class Uses(Part):
 class Question(Part):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,29}$")
     ask: str = Field(min_length=1, max_length=300)
+    optional: bool = False
 
 
 class Template(Part):
@@ -85,6 +85,8 @@ class Template(Part):
     tools: list[str] = []
     skills: list[str] = Field(default=[], max_length=MAX_SKILLS)
     watch_inbox: bool = False
+    # New pull requests in these start it. It is left out if an answer that they need is empty.
+    watch_repositories: list[str] = []
     without_notes: bool = False
 
     @field_validator("instructions")
@@ -96,6 +98,8 @@ class Template(Part):
 class Extra(Part):
     title: str = Field(default="", max_length=80)
     mail: Literal["gmail", "outlook"] | None = None
+    # Whether people can connect their GitHub because of it.
+    github: bool = False
     connections: dict[str, Uses] = {}
     questions: list[Question] = Field(default=[], max_length=10)
     agents: list[Template] = Field(default=[], max_length=5)
@@ -118,6 +122,7 @@ class Plugin:
     about: str
     author: str
     mail: str | None
+    github: bool
     connections: Mapping[str, Wanted]
     skills: Mapping[str, Package]
     questions: Sequence[Question]
@@ -128,13 +133,20 @@ class Plugin:
     hash: str
     files: Mapping[str, bytes] = field(repr=False, default_factory=dict)
 
-    def filled(self, one: Template, answers: Mapping[str, str]) -> dict[str, Any]:
-        """The agent, with the answers in its instructions."""
-        made = one.model_dump()
-        # All at once, so that an answer cannot hold a gap of its own.
-        made["instructions"] = GAP.sub(
-            lambda found: answers.get(found[1], found[0]), one.instructions
-        )
+    def filled(self, one: Template, answers: Mapping[str, str]) -> dict[str, Any] | None:
+        """The agent, with the answers where they go. None if it should watch repositories, and
+        nobody named one."""
+        empty = {each.key: "" for each in self.questions if each.optional}
+
+        def fill(text: str) -> str:
+            # All at once, so that an answer cannot hold a gap of its own.
+            return GAP.sub(lambda found: {**empty, **answers}.get(found[1], found[0]), text)
+
+        watched = re.split(r"[\s,]+", " ".join(map(fill, one.watch_repositories)).lower())
+        made = {**one.model_dump(), "instructions": fill(one.instructions)}
+        made["watch_repositories"] = sorted({*filter(None, watched)})
+        if one.watch_repositories and not made["watch_repositories"]:
+            return None
         return made
 
 
@@ -170,6 +182,7 @@ def read_plugin(files: Mapping[str, bytes]) -> Plugin:
         about=_line(about.get("description") or "")[:1_000],
         author=_line(author.get("name", "") if isinstance(author, dict) else author)[:100],
         mail=extra.mail,
+        github=extra.github,
         connections=connections,
         skills=_skills(files),
         questions=extra.questions,
@@ -250,13 +263,16 @@ def _check(plugin: Plugin) -> None:
     if len(set(keys)) < len(keys) or len(set(names)) < len(names):
         raise BadPlugin(f"{EXTRA} has two questions or agents of the same name.")
     for one in plugin.agents:
-        if gaps := {found[1] for found in GAP.finditer(one.instructions)} - set(keys):
+        text = " ".join((one.instructions, *one.watch_repositories))
+        if gaps := {found[1] for found in GAP.finditer(text)} - set(keys):
             raise BadPlugin(f"The agent {one.name} needs {min(gaps)}, which no question asks for.")
         for tool in one.tools:
             name, _, which = tool.partition(":")
             if name in plugin.connections and which and which not in plugin.connections[name].tools:
                 raise BadPlugin(f"The agent {one.name} has {tool}, which {EXTRA} does not allow.")
-    nothing = not (plugin.mail or plugin.connections or plugin.skills or plugin.agents)
+    nothing = not (
+        plugin.mail or plugin.github or plugin.connections or plugin.skills or plugin.agents
+    )
     if nothing:
         raise BadPlugin("There is nothing in it that loop can use.")
 
@@ -298,7 +314,7 @@ def shipped() -> dict[str, Plugin]:
                 if path.is_file()
             }
         )
-        for folder in sorted(FOLDER.iterdir())
+        for folder in sorted(CATALOGUE.iterdir())
     ]
     return {one.name: one for one in found}
 

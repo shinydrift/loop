@@ -341,7 +341,8 @@ class Office:
         links = [await self._link(one) for one in await self.connections.all()]
         links.sort(key=lambda one: one.connection.name != "github")
         own = [await self._own(name) for name in SETS]
-        return [*links[:1], *own, *links[1:]]
+        first = [one for one in links if one.connection.name == "github"]
+        return [*first, *own, *links[len(first) :]]
 
     async def _own(self, name: str) -> Link:
         one, needs = SETS[name], SETS[name].needs

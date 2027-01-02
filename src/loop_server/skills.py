@@ -17,9 +17,10 @@ import re
 import stat
 import zipfile
 import zlib
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -47,6 +48,9 @@ from loop_server.received import as_data
 from loop_server.sandbox import SKILLS, safe_path
 
 log = logging.getLogger(__name__)
+
+# The plugins that come with loop, which can have skills. See plugins.py.
+CATALOGUE = Path(__file__).parent / "catalogue"
 
 ACCESS = {"list_skills": Access.ALLOW, "open_skill": Access.ALLOW}
 
@@ -163,6 +167,9 @@ class Skills:
     kept: AsyncConnectionPool | None = None
     # From the database, by name, once current() has read them.
     written: Mapping[str, Written] = field(default_factory=dict)
+    # Those of loop's plugins that count without the plugin, as somebody had them before there were
+    # plugins.
+    had: Collection[str] = ()
 
     async def current(self) -> "Skills":
         """With what admins wrote, as it is now."""
@@ -174,14 +181,34 @@ class Skills:
                 "select distinct on (name) name, description, text, is_removed, saved_by, "
                 "created_at, header, files from skill_versions order by name, seq desc"
             )
-            return replace(self, written={one.name: one for one in await cur.fetchall()})
+            written = {one.name: one for one in await cur.fetchall()}
+            # What an admin took away since does not come back.
+            left = [name for name in bundled() if name not in written]
+            cur = await conn.execute(
+                "select unnest(skills) as name from (select skills from assistant_versions "
+                "order by seq desc limit 1) as itself union "
+                "select unnest(v.skills) from custom_agents a "
+                "join custom_agent_versions v on v.agent_id = a.id where a.removed_at is null"
+            )
+            had = {*self.had, *(row["name"] for row in await cur.fetchall())}
+            return replace(self, written=written, had=had & set(left))
 
     def by_admin(self, name: str) -> Written | None:
         found = self.written.get(name)
         return found if found and not found.is_removed else None
 
     def names(self) -> list[str]:
-        return sorted({*self.in_folder(), *filter(self.by_admin, self.written)})
+        return sorted(
+            {*self.in_folder(), *filter(self.by_admin, self.written), *self._of_plugins()}
+        )
+
+    def _of_plugins(self) -> dict[str, Path]:
+        return {name: path for name, path in bundled().items() if name in self.had}
+
+    def is_bundled(self, name: str) -> bool:
+        """Whether it only counts as somebody had it before its plugin."""
+        is_here = self.by_admin(name) or name in self.in_folder()
+        return not is_here and name in self._of_plugins()
 
     def in_folder(self) -> list[str]:
         if self.folder is None:
@@ -199,6 +226,8 @@ class Skills:
     def load(self, name: str) -> Skill:
         check_name(name)
         folder = self.folder / name if self.folder else None
+        if self.is_bundled(name):
+            folder = self._of_plugins()[name]
         if found := self.by_admin(name):
             header = Header(**found.header)
             if found.files is not None:
@@ -279,10 +308,16 @@ class Skills:
         return "\n\nYour skills:\n" + "\n".join(lines) if lines else ""
 
 
-def make_skills(settings: Settings, pool: AsyncConnectionPool | None = None) -> Skills | None:
-    """None if there is neither a folder nor a database to have skills in."""
+def make_skills(settings: Settings, pool: AsyncConnectionPool | None = None) -> Skills:
     folder = settings.skills_path if settings.skills_path.is_dir() else None
-    return Skills(folder, pool) if folder or pool else None
+    # Tests of agents run without the database, and can use all.
+    return Skills(folder, pool, had=settings.assistant_skills if pool else [*bundled()])
+
+
+@cache
+def bundled() -> dict[str, Path]:
+    """The skills of the plugins that come with loop, by name."""
+    return {path.parent.name: path.parent for path in CATALOGUE.glob(f"*/skills/*/{MAIN}")}
 
 
 def _bytes(path: Path) -> bytes | None:

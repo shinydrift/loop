@@ -65,10 +65,10 @@ MAIL = {
 }
 
 
-def not_installed(mail: MailService) -> str:
+def not_installed(key: str, title: str) -> str:
     return (
-        f"{mail.title} is a plugin, and it is not installed here yet. An admin can ask me to "
-        f'"install the {mail.key} plugin".'
+        f"{title} is a plugin, and it is not installed here yet. An admin can ask me to "
+        f'"install the {key} plugin".'
     )
 
 
@@ -252,6 +252,14 @@ class SignIns:
             )
             return {row["mail"] for row in await cur.fetchall()}
 
+    async def github_on(self) -> bool:
+        """Whether people can connect GitHub, as an admin installed its plugin."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "select 1 from connections where sign_in = 'github' and removed_at is null"
+            )
+            return await cur.fetchone() is not None
+
     async def end_mail(self, service: str) -> None:
         """Delete everyone's sign-ins at a mail service."""
         async with self.pool.connection() as conn, conn.transaction():
@@ -265,7 +273,7 @@ class SignIns:
     async def start_link(self, person: str, service: str = GMAIL) -> str:
         """The address where this person can connect their inbox. Raises SignInFailed."""
         if service not in await self.mail_on():
-            raise SignInFailed(not_installed(MAIL[service]))
+            raise SignInFailed(not_installed(service, MAIL[service].title))
         for other in MAIL.values():
             # One agent works with one inbox, and both would have the same address.
             if other.key != service and person in await self.connected(other.key):

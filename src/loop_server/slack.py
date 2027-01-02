@@ -64,6 +64,7 @@ from loop_server.signin import (
     SignInFailed,
     SignIns,
     make_sign_ins,
+    not_installed,
 )
 from loop_server.slack_files import wanted
 from loop_server.slack_threads import SlackThreads, Unread, text_of
@@ -325,6 +326,9 @@ class Connecting:
             return
         if self.sign_ins is None or self.sign_ins.github is None:
             await self._say(place, "GitHub sign-in is not set up on this server yet.")
+            return
+        if change == "connect" and not await self.sign_ins.github_on():
+            await self._say(place, not_installed(GITHUB, "GitHub"))
             return
         # A code asked for earlier must not connect anything after this.
         if earlier := self.waiting.pop(person, None):
