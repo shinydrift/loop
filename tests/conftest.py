@@ -36,11 +36,19 @@ async def queue(database_url):
                 "visits, api_keys, leavers, custom_agents, custom_agent_versions, "
                 "agent_offers, skill_versions, "
                 "assistant_versions, limit_versions, model_versions, sign_ins, "
-                "sign_in_links, connections, connection_tools, tool_modes, "
+                "sign_in_links, plugins, plugin_uploads, "
+                "connections, connection_tools, tool_modes, "
                 "checkpoints, checkpoint_blobs, checkpoint_writes"
             )
             # As on every server.
             await add_github(conn)
+            # As on a server where people connected an inbox before there were plugins.
+            for mail in ("gmail", "outlook"):
+                await conn.execute(
+                    "insert into plugins (id, name, mail, installed_by) "
+                    "values (gen_random_uuid(), %s, %s, 'loop')",
+                    (mail, mail),
+                )
         yield RunQueue(pool)
 
 

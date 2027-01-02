@@ -23,6 +23,7 @@ from loop_server import (
     knowledge,
     loom,
     memory,
+    plugin_admin,
     pulls,
     sandbox,
     services,
@@ -31,7 +32,7 @@ from loop_server import (
     toolbox,
     work,
 )
-from loop_server.admin import Admin, Rules
+from loop_server.admin import Admin
 from loop_server.agent import ACCESS, FILE_ACCESS, INSTRUCTIONS, build_agent, make_tools
 from loop_server.connection_admin import ConnectionAdmin
 from loop_server.connections import Connections
@@ -45,6 +46,8 @@ from loop_server.guard import Access, connection_of
 from loop_server.knowledge import Changes, Knowledge, Unavailable
 from loop_server.loom import Loom
 from loop_server.models import Models
+from loop_server.plugin_admin import make_plugin_admin
+from loop_server.rules import Rules
 from loop_server.signin import SignIns
 from loop_server.skills import Skills
 from loop_server.standins import Offered
@@ -175,8 +178,13 @@ def build_itself(
         instructions += connection_admin.ABOUT
         connecting = ConnectionAdmin(connected, CustomAgents(queue.pool, loom=business))
     tuned = TuningAdmin(Tuning(queue.pool), CustomAgents(queue.pool), models) if models else None
-    rules = Rules(CustomAgents(queue.pool, shared, business), admins, connecting, tuned)
-    own = [*make_tools(queue.pool, shared, admins, connecting, tuned, business), *opening, *code]
+    agents = CustomAgents(queue.pool, shared, business)
+    plugging = make_plugin_admin(admins, connecting, agents)
+    if plugging:
+        instructions += plugin_admin.ABOUT
+    rules = Rules(agents, admins, connecting, tuned, plugging)
+    own = make_tools(queue.pool, shared, admins, connecting, tuned, business, plugging)
+    own += [*opening, *code]
     # What an admin decided about a tool holds for the assistant too.
     allowed = {
         name: toolbox.access(name, True, modes=modes) if name in toolbox.NAMES else usual

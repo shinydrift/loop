@@ -376,13 +376,15 @@ def as_file(skill: Skill) -> str:
     return f"---\n{text}---\n\n{skill.text}\n"
 
 
-def unzip(data: bytes) -> dict[str, bytes]:
-    """The files in it. It may have been made to do harm."""
+def unzip(data: bytes, hidden: bool = False) -> dict[str, bytes]:
+    """The files in it. It may have been made to do harm.
+
+    hidden: also those whose name begins with a dot."""
     files, room = {}, MAX_BYTES + MAX_TEXT * 4
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             for one in archive.infolist():
-                if one.is_dir() or _is_hidden(one.filename):
+                if one.is_dir() or (_is_hidden(one.filename) and not hidden):
                     continue
                 if stat.S_ISLNK(one.external_attr >> 16):
                     raise BadSkill(f"{one.filename!r} is a link. Put the file itself there.")

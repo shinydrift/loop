@@ -85,6 +85,7 @@ class Personal:
             there = {row["service"]: row for row in await cur.fetchall()}
         ins = self.sign_ins
         missing = "" if ins else "Sign-ins are not set up on this server yet"
+        mail_on = await ins.mail_on() if ins else set()
         about = "New email can start an agent of yours, to draft replies"
         found = [
             *((mail.key, mail.title, about, "link") for mail in MAIL.values()),
@@ -92,7 +93,9 @@ class Personal:
         ]
         problems = {
             **{
-                key: missing or ("" if key in ins.mail else "Not set up on this server yet")
+                key: missing
+                or ("" if key in ins.mail else "Not set up on this server yet")
+                or ("" if key in mail_on else "Its plugin is not installed yet")
                 for key in MAIL
             },
             GITHUB: missing or ("" if ins.github else "Not set up on this server yet"),

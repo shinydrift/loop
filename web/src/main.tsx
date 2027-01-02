@@ -19,6 +19,7 @@ import { HealthPage } from "@/pages/health"
 import { NotePage, SignInPage } from "@/pages/simple"
 import { ConnectionPage, ConnectionsPage } from "@/pages/connections"
 import { PeoplePage } from "@/pages/people"
+import { PluginPage, PluginsPage } from "@/pages/plugins"
 import { SettingsPage } from "@/pages/settings"
 import { SkillPage, SkillsPage } from "@/pages/skills"
 import { SuggestionsPage } from "@/pages/suggestions"
@@ -59,6 +60,10 @@ function Page({ payload }: { payload: Payload }) {
       return <SkillsPage data={payload.data} isAdmin={isAdmin} />
     case "skill":
       return <SkillPage key={visitId} data={payload.data} isAdmin={isAdmin} />
+    case "plugins":
+      return <PluginsPage data={payload.data} isAdmin={isAdmin} />
+    case "plugin":
+      return <PluginPage key={visitId} data={payload.data} isAdmin={isAdmin} />
     case "people":
       return <PeoplePage data={payload.data} isAdmin={isAdmin} />
     case "settings":

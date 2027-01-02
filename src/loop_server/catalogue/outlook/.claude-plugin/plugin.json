@@ -1,0 +1,5 @@
+{
+  "name": "outlook",
+  "version": "1.0.0",
+  "description": "People connect their Outlook inbox. New email can then start an agent of theirs, such as one that drafts replies. loop never sends an email."
+}
