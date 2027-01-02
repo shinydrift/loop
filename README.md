@@ -743,9 +743,9 @@ Skills can also come from the server's disk:
 - **A skill that someone else wrote in Slack counts like their instructions.** An agent that has it
   does not see your notes, and asks again before it uses your access. On a schedule nobody is there to
   answer, so after such a change, talk to the agent once and approve.
-- **To practise selling**, give loop itself the skill [`uber-eats-seller`](skills/uber-eats-seller/SKILL.md)
-  with `LOOP_ASSISTANT_SKILLS`, and write "Let's practise. I own a pizza place and want to know what
-  Uber Eats costs." It then plays the seller in that thread until you write "end practice".
+- **To practise selling**, an admin installs the [plugin](#plugins) for it: "Install the uber-eats-seller
+  plugin". Then write "seller: Let's practise. I own a pizza place and want to know what Uber Eats
+  costs." The agent plays the seller in that thread until you write "end practice".
 - To keep the skills somewhere else, set `LOOP_SKILLS_FOLDER` to the full path of that folder and run
   `docker compose up -d worker api`, with `ui` at the end if you use the web application.
 
@@ -755,7 +755,7 @@ People can connect their own GitHub account, and agents then read code, issues a
 as that person. Say **connect github** to loop, open the link it sends you in a direct message, and
 enter the code. **disconnect github** undoes it.
 
-To set it up, once per server:
+GitHub is a [plugin](#plugins). To set it up, once per server:
 
 1. [Register a GitHub App](https://github.com/settings/apps/new), or do it under your organization.
    Turn off its webhook and turn on **Device Flow**. Give it three repository permissions, all
@@ -768,6 +768,9 @@ To set it up, once per server:
    LOOP_ENCRYPTION_KEY=<the output of: openssl rand -base64 32 | tr '+/' '-_'>
    LOOP_GITHUB_CLIENT_ID=<the client id, not the app id>
    ```
+
+4. Start loop again, and have an admin send it "Install the github plugin". It asks which repositories
+   should have [summaries of pull requests](#pull-request-summaries), which can also be none.
 
 - **An agent uses the access of the person it works for**, and nobody else's. On a schedule, that is
   the person it [runs as](#your-own-agents). Someone who has not connected GitHub is told how to.
@@ -832,6 +835,8 @@ it cannot do yet. These come with loop:
 | `outlook` | People can connect their [Outlook](#outlook) inbox |
 | `gmail` | People can connect their [Gmail](#gmail) inbox |
 | `exa` | An agent for [research on the web](#searching-the-web), with Exa |
+| `github` | People can connect [their own GitHub](#your-own-github-access). If you name repositories, an agent [sums up each new pull request](#pull-request-summaries) |
+| `uber-eats-seller` | An agent that [plays a seller](#skills), to practise with |
 
 **Admins install them**, by asking loop or on the page Plugins of the web application:
 
@@ -849,7 +854,8 @@ it cannot do yet. These come with loop:
   those changes, and so does how you set a tool.
 - **Removing one** takes its connections, skills and everyone's sign-ins for them along. You choose whether
   its agents stay.
-- Whoever had an inbox connected before there were plugins has its plugin installed already.
+- Where somebody had an inbox or GitHub connected before there were plugins, that plugin is installed
+  already. An agent that had the skill of the practice seller keeps it, and so does loop itself.
 
 ### Making your own
 
@@ -869,6 +875,8 @@ short example.
 title: Ticket help
 # Or gmail. People can connect their inbox there.
 mail: outlook
+# True to have people connect their own GitHub.
+github: false
 connections:
   # As in .mcp.json.
   linear:
@@ -879,6 +887,8 @@ connections:
 questions:
   - key: shop
     ask: "What is your shop called?"
+    # True if they can leave it empty.
+    optional: false
 agents:
   - name: tickets
     instructions: Help the people of {{shop}} with their tickets.
@@ -886,6 +896,9 @@ agents:
     skills: []
     # True to have new email to its owner start it.
     watch_inbox: false
+    # New pull requests in these start it. {{...}} works here too, and if its answer is empty, the agent
+    # is not added. An admin adds it in the Slack channel that it should write to.
+    watch_repositories: []
     # True to keep the notes about a person from it.
     without_notes: false
 ```
@@ -1158,7 +1171,11 @@ agent reads the change and posts in Slack what it does and what to look at first
 connected already, and this part has to run:
 `docker compose --profile slack --profile github up --build`.
 
-Once [GitHub sign-in](#your-own-github-access) is set up, a builder who connected GitHub can ask loop in
+The quickest way is the [plugin](#plugins) `github`. Name the repositories when you install it, connect your
+GitHub, and send "Finish the github plugin" in the channel where the summaries should go. To change the
+repositories later, ask loop for that.
+
+Or make your own. Once [GitHub sign-in](#your-own-github-access) is set up, a builder who connected GitHub can ask loop in
 the channel where the summaries should go: "Make an agent that sums up new pull requests in acme/shop
 here, and points out missing tests". It is an agent like any other, and reads with the access of the
 person it [runs as](#your-own-agents). If that access ends, it says so in the channel once, and goes on

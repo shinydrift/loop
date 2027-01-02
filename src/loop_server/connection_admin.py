@@ -105,7 +105,7 @@ class ConnectionAdmin:
             if tool_name == "switch_connection_tools":
                 _wanted(args)
             elif there.sign_in == GITHUB:
-                raise Refused("GitHub came with loop. Its tools can be switched off instead.")
+                raise Refused("GitHub is a plugin. Remove that, or switch off single tools.")
             return person, there
         if not re.fullmatch(NAME, name):
             raise Refused("A name has 2 to 20 lower-case letters and digits.")

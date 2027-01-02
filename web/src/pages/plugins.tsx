@@ -97,12 +97,20 @@ export function PluginsPage({ data, isAdmin }: { data: { plugins: Plugin[] }; is
 }
 
 /** Its questions, and the button that first shows what would change. */
-function Begin({ data, update = false }: { data: Plugin; update?: boolean }) {
+function Begin({
+  data,
+  update = false,
+  title = update ? "There is another version" : "Install it",
+}: {
+  data: Plugin
+  update?: boolean
+  title?: string
+}) {
   const { busy } = useRouter()
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{update ? "There is another version" : "Install it"}</CardTitle>
+        <CardTitle>{title}</CardTitle>
         <CardDescription>
           {update
             ? "You see what changes first. What somebody changed here stays."
@@ -118,7 +126,14 @@ function Begin({ data, update = false }: { data: Plugin; update?: boolean }) {
         >
           {data.questions.map((one) => (
             <Field key={one.key} label={one.ask}>
-              {(id) => <Textarea id={id} name={`answer_${one.key}`} required maxLength={2000} />}
+              {(id) => (
+                <Textarea
+                  id={id}
+                  name={`answer_${one.key}`}
+                  required={!one.optional}
+                  maxLength={2000}
+                />
+              )}
             </Field>
           ))}
           <Button disabled={busy} className="justify-self-start max-sm:w-full">
@@ -198,7 +213,7 @@ function Steps({ data, isAdmin }: { data: Plugin; isAdmin: boolean }) {
               <span className="min-w-0 flex-1 basis-56 break-words">
                 {index + 1}. {one.text}
               </span>
-              {one.kind === "finish" ? (
+              {one.kind === "channel" ? null : one.kind === "finish" ? (
                 <Form
                   action={`/plugins/${data.name}`}
                   hidden={{ do: "finish" }}
@@ -250,6 +265,9 @@ export function PluginPage({ data, isAdmin }: { data: Plugin; isAdmin: boolean }
         <Steps data={data} isAdmin={isAdmin} />
         {isAdmin && !data.installed_by && <Begin data={data} />}
         {isAdmin && data.is_newer && <Begin data={data} update />}
+        {isAdmin && data.installed_by && !data.is_newer && data.questions.length > 0 && (
+          <Begin data={data} update title="What you can still add" />
+        )}
         <Card>
           <CardHeader>
             <CardTitle>All that it adds</CardTitle>

@@ -43,12 +43,11 @@ async def queue(database_url):
             # As on every server.
             await add_github(conn)
             # As on a server where people connected an inbox before there were plugins.
-            for mail in ("gmail", "outlook"):
-                await conn.execute(
-                    "insert into plugins (id, name, mail, installed_by) "
-                    "values (gen_random_uuid(), %s, %s, 'loop')",
-                    (mail, mail),
-                )
+            await conn.execute(
+                "insert into plugins (id, name, mail, installed_by) select gen_random_uuid(), "
+                "name, nullif(name, 'github'), 'loop' "
+                "from unnest('{gmail,outlook,github}'::text[]) as name"
+            )
         yield RunQueue(pool)
 
 

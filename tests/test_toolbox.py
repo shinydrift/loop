@@ -151,7 +151,7 @@ async def test_removing_what_came_with_loop(queue, switch):
     admin = ConnectionAdmin(Connections(queue.pool), CustomAgents(queue.pool))
     for name in ("github", "loom"):
         problem = await admin.refusal(Person(ADA), "remove_connection", {"name": name})
-        assert "switched off instead" in problem
+        assert ("switch off" if name == "github" else "switched off instead") in problem
 
 
 async def test_an_agent_gets_a_single_tool(queue, settings):

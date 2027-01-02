@@ -814,7 +814,7 @@ def _plugin(visitor: Visitor, row: PluginRow) -> Data:
         # Nobody should agree to what they cannot see.
         "text": show_hidden(row.text),
         "questions": [
-            {"key": one.key, "ask": show_hidden(one.ask)}
+            {"key": one.key, "ask": show_hidden(one.ask), "optional": one.optional}
             for one in (row.other or plugin).questions
             if not (there and there.answers.get(one.key))
         ],

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from importlib.resources import files as files_of
 
 import pytest
 import pytest_asyncio
@@ -24,8 +25,8 @@ from loop_server.custom import CustomAgents, Person, Refused
 from loop_server.guard import NotPossible
 from loop_server.plugin_admin import PluginAdmin, describe
 from loop_server.plugins import BadPlugin, Plugins, pack, read_plugin, shipped, unpack
-from loop_server.signin import GMAIL, SignInFailed, SignIns
-from loop_server.skills import Skills
+from loop_server.signin import GITHUB, GMAIL, SignInFailed, SignIns
+from loop_server.skills import Skills, bundled
 from loop_server.slack import make_app, make_client
 from loop_server.worker import Worker
 
@@ -102,7 +103,7 @@ async def upload(plugging, tracker):  # noqa: F811
 
 def test_those_that_come_with_loop():
     there = shipped()
-    assert set(there) == {"outlook", "gmail", "exa"}
+    assert set(there) == {"outlook", "gmail", "exa", "github", "uber-eats-seller"}
     assert (there["outlook"].mail, there["gmail"].mail) == ("outlook", "gmail")
     shown = describe(there["exa"], {})
     assert "https://mcp.exa.ai/mcp" in shown and "web_search_exa: runs at once" in shown
@@ -322,6 +323,107 @@ async def test_a_mail_service_is_there_while_its_plugin_is(queue, plugging, do, 
         await do("install", "outlook")
 
 
+# GitHub, and the practice seller
+
+
+async def test_github_is_there_while_its_plugin_is(queue, plugging, do, sign_ins):
+    sign_ins.github = object()
+    await sign_ins.save(ANN, "ann", {"access_token": "x"}, GITHUB)
+    before = await plugging.connections.approved(await plugging.connections.named(GITHUB))
+    shown, _ = await do("remove", GITHUB)
+    assert "Nobody can connect GitHub any more" in shown
+    assert not await sign_ins.github_on() and await sign_ins.connected(GITHUB) == {}
+    sign_ins.github = None
+    with pytest.raises(Refused, match="Your own GitHub access"):
+        await do("install", GITHUB)
+    sign_ins.github = object()
+    args = {"name": GITHUB, "url": "https://a.example/mcp"}
+    assert "taken" in await plugging.connecting.refusal(BY, "add_connection", args)
+    shown, said = await do("install", GITHUB)
+    assert "only if you name repositories" in shown and said == "Installed. Everything is ready."
+    now = await plugging.connections.approved(await plugging.connections.named(GITHUB))
+    assert await sign_ins.github_on() and [one.name for one in now] == [one.name for one in before]
+
+
+async def test_summaries_go_to_the_channel_where_they_are_added(plugging, do, sign_ins):
+    sign_ins.github, in_channel = object(), Person(ADMIN, "C1")
+    await do("remove", GITHUB)
+    with pytest.raises(Refused, match="owner/name"):
+        await do("install", GITHUB, answers={"repositories": "shop"})
+    repositories = {"repositories": "Acme/Shop, acme/till"}
+    shown, said = await do("install", GITHUB, answers=repositories)
+    assert "new pull requests in acme/shop, acme/till" in shown
+    assert '"connect github"' in said and "in the channel" in said
+    with pytest.raises(NotPossible, match="only be added in Slack"):
+        await do("finish", GITHUB)
+    with pytest.raises(NotPossible, match="pull-requests"):
+        await do("finish", GITHUB, by=in_channel)
+    await sign_ins.save(ADMIN, "ada", {"access_token": "x"}, GITHUB)
+    shown, said = await do("finish", GITHUB, by=in_channel)
+    assert "New agent pull-requests" in shown and said == "Done. Everything is ready."
+    made = await plugging.agents.named("pull-requests")
+    assert (made.watches, made.channel) == (["acme/shop", "acme/till"], "C1")
+    assert "at most 120 words" in made.instructions
+
+    # Other answers can be given later, also where there is no channel.
+    with pytest.raises(Refused, match="no other version"):
+        await do("update", GITHUB, answers=repositories)
+    _, said = await do("update", GITHUB, answers={"repositories": "acme/web"})
+    made = await plugging.agents.named("pull-requests")
+    assert said == "Updated. Everything is ready."
+    assert (made.watches, made.channel) == (["acme/web"], "C1")
+    shown, _ = await do("update", GITHUB, answers={"repositories": ""})
+    assert "pull-requests stays as it is" in shown
+
+
+async def test_who_uses_github_has_its_plugin_already(queue, plugging, sign_ins):
+    """What the migration does, on a server from before."""
+    script = (files_of("loop_server") / "migrations/053_github_plugin.sql").read_text()
+    state = (
+        "select exists (select 1 from plugins where name = 'github') as plugin, "
+        "exists (select 1 from connections where sign_in = 'github' and removed_at is null) as it"
+    )
+
+    async def migrated():
+        async with queue.pool.connection() as conn:
+            await conn.execute("delete from plugins where name = 'github'")
+            await conn.execute(script, prepare=False)
+            return tuple((await (await conn.execute(state)).fetchone()).values())
+
+    await sign_ins.save(ANN, "ann", {"access_token": "x"}, GITHUB)
+    assert await migrated() == (True, True)
+    await sql(queue, "delete from sign_ins")
+    assert await migrated() == (False, False)
+    await sql(queue, "update connections set removed_at = null")
+    args = {"name": "reader", "instructions": "Read.", "tools": ["github"]}
+    await plugging.agents.save(BY, args)
+    assert await migrated() == (True, True)
+
+
+async def test_the_seller(plugging, do):
+    name = "uber-eats-seller"
+    assert name not in (await plugging.admin.shared.current()).names()
+    await do("install", name)
+    made = await plugging.agents.named("seller")
+    assert (made.skills, made.without_notes) == ([name], True)
+    assert (await plugging.admin.shared.current()).load(name).text
+    await do("remove", name, keep_agents=False)
+    assert name not in (await plugging.admin.shared.current()).names()
+
+
+async def test_who_had_the_seller_before_keeps_it(queue, tmp_path, do):
+    name = "uber-eats-seller"
+    had = Skills(tmp_path, queue.pool, had=[name, "other"])
+    now = await had.current()
+    assert now.names() == [name] and now.load(name).text and name in bundled()
+    # The plugin takes over from there, and takes it along when it goes.
+    await do("install", name)
+    assert (await had.current()).by_admin(name)
+    # An agent that has it also counts, whatever the settings say.
+    await sql(queue, "delete from skill_versions")
+    assert (await Skills(tmp_path, queue.pool).current()).names() == [name]
+
+
 # In the web application and the API
 
 
@@ -351,6 +453,20 @@ async def test_the_pages(queue, agents, database_url, sign_ins, tracker, tmp_pat
         await admin.send("/plugins/ticket-help", do="drop")
         await admin.get("/plugins/ticket-help")
         assert admin.page.status_code == 404
+
+
+async def test_repositories_can_be_named_later(queue, agents, database_url, sign_ins):  # noqa: F811
+    sign_ins.github = object()
+    async with visiting(queue, database_url, sign_ins) as enter:
+        admin = await enter(ADMIN)
+        await admin.get("/plugins/github")
+        [question] = admin.data["questions"]
+        assert question["optional"] and admin.data["steps"] == []
+        form = {"do": "update", "answer_repositories": "acme/shop"}
+        assert "acme/shop" in await admin.send("/plugins/github", **form)
+        await admin.get("/plugins/github")
+        assert [one["kind"] for one in admin.data["steps"]] == ["account", "channel"]
+        assert admin.data["questions"] == []
 
 
 async def test_the_api(call, tracker):  # noqa: F811

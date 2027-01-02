@@ -1,0 +1,5 @@
+{
+  "name": "github",
+  "version": "1.0.0",
+  "description": "Agents read code, issues and pull requests, each person with their own GitHub account. If you name repositories, an agent also sums up each new pull request in Slack."
+}

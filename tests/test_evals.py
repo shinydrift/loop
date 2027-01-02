@@ -160,7 +160,8 @@ def test_the_starter_cases_are_valid_and_reach_every_kind():
         "email", "learner", "pull_requests", "assistant",
     }  # fmt: skip
     assert all(case.conversation or evals.message_for(case) for case in cases.values())
-    evals._check(cases, Skills(FOLDER.parent / "skills"), None, evals.Reach())
+    skills = Skills(FOLDER.parent / "skills", had=["uber-eats-seller"])
+    evals._check(cases, skills, None, evals.Reach())
     assert set(load(FOLDER, ["receipt"])) == {"email/receipt"}
 
 

@@ -428,11 +428,11 @@ export type Plugin = {
   is_newer: boolean
   has_agents: boolean
   /** What is left to do for whoever looks. */
-  steps: { kind: "account" | "inbox" | "finish"; text: string; service: string }[]
+  steps: { kind: "account" | "inbox" | "finish" | "channel"; text: string; service: string }[]
   /** All that it adds. */
   text: string
   /** Those without an answer so far. */
-  questions: { key: string; ask: string }[]
+  questions: { key: string; ask: string; optional: boolean }[]
 }
 
 export type People = {

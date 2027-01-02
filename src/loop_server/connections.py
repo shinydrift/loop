@@ -207,6 +207,12 @@ class Connections:
             raise Failed(f"There is no MCP server at this address ({error}).") from None
         return "none"
 
+    async def bring_back_github(self) -> None:
+        """Its connection, with the tools that were on. Every server has it, but it counts only
+        while its plugin is installed."""
+        async with self.pool.connection() as conn:
+            await conn.execute("update connections set removed_at = null where sign_in = 'github'")
+
     async def remove(self, connection: Connection) -> None:
         async with self.pool.connection() as conn, conn.transaction():
             await conn.execute(

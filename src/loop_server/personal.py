@@ -23,7 +23,7 @@ from loop_server.memory import BadNote, Memory, Note
 from loop_server.oauth import Failed
 from loop_server.questions import Asked, waiting
 from loop_server.schedules import SCHEDULE, Schedule
-from loop_server.signin import GITHUB, MAIL, Code, SignInFailed, SignIns
+from loop_server.signin import GITHUB, MAIL, Code, SignInFailed, SignIns, not_installed
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +86,7 @@ class Personal:
         ins = self.sign_ins
         missing = "" if ins else "Sign-ins are not set up on this server yet"
         mail_on = await ins.mail_on() if ins else set()
+        github_on = bool(ins) and await ins.github_on()
         about = "New email can start an agent of yours, to draft replies"
         found = [
             *((mail.key, mail.title, about, "link") for mail in MAIL.values()),
@@ -98,7 +99,9 @@ class Personal:
                 or ("" if key in mail_on else "Its plugin is not installed yet")
                 for key in MAIL
             },
-            GITHUB: missing or ("" if ins.github else "Not set up on this server yet"),
+            GITHUB: missing
+            or ("" if ins.github else "Not set up on this server yet")
+            or ("" if github_on else "Its plugin is not installed yet"),
         }
         for one in await self.connections.all():
             if one.sign_in not in ("none", GITHUB):
@@ -189,6 +192,8 @@ class Personal:
     async def _begin_code(self, person: str) -> None:
         if self.sign_ins.github is None:
             raise Refused("GitHub sign-in is not set up on this server yet.")
+        if not await self.sign_ins.github_on():
+            raise Refused(not_installed(GITHUB, "GitHub"))
         self._end_typing(person)
         try:
             code = await self.sign_ins.github.begin()
