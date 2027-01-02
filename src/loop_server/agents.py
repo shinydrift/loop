@@ -61,10 +61,11 @@ have not connected GitHub, or that access was refused, tell them to send you "co
 cannot connect it for them, and never ask anyone for a password, code or token."""
 
 
-GMAIL_INSTRUCTIONS = """
+MAIL_INSTRUCTIONS = """
 
-Someone who sends you "connect gmail" connects their inbox. You cannot connect it for them. After
-that, new email can start an agent of theirs, such as one that drafts replies."""
+Someone connects their inbox by sending you {ways}. You cannot connect it for
+them. After that, new email can start an agent of theirs, such as one that drafts
+replies."""
 
 
 def build_agents(
@@ -138,8 +139,9 @@ def build_itself(
     instructions = INSTRUCTIONS
     if github:
         instructions += GITHUB_INSTRUCTIONS
-    if sign_ins and sign_ins.gmail:
-        instructions += GMAIL_INSTRUCTIONS
+    if sign_ins and sign_ins.mail:
+        ways = " or ".join(f'"connect {service}"' for service in sign_ins.mail)
+        instructions += MAIL_INSTRUCTIONS.format(ways=ways)
     if any(toolbox.access(name, True, modes=modes) for name in work.ACCESS):
         instructions += work.INSTRUCTIONS
     if business:

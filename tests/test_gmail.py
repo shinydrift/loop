@@ -20,10 +20,11 @@ from test_worker import serving
 
 from loop_server import cli
 from loop_server import gmail as gmail_module
-from loop_server.config import GmailClientSettings, GmailSettings
+from loop_server.config import EmailSettings, GmailClientSettings
 from loop_server.email import ACCESS, INSTRUCTIONS, EmailWatcher, OwnerIsAnswering, email_tools
-from loop_server.gmail import Gmail, Inboxes, SignInExpired, body_text, html_text, login
+from loop_server.gmail import Gmail, SignInExpired, body_text, html_text, login
 from loop_server.google import SCOPES
+from loop_server.inboxes import Inboxes
 from loop_server.signin import GMAIL, SignIns
 
 CLIENT = {"gmail_client_id": "client", "gmail_client_secret": "secret"}
@@ -152,7 +153,7 @@ async def fake():
 
 @pytest_asyncio.fixture
 async def gmail(fake, settings):
-    config = GmailSettings(**{**settings.model_dump(), **CLIENT}, gmail_refresh_token="refresh")
+    config = EmailSettings(**{**settings.model_dump(), **CLIENT}, gmail_refresh_token="refresh")
     async with aiohttp.ClientSession() as session:
         client = Gmail(session, config, "refresh", fake.url, f"{fake.url}/token")
         await client.connect()
@@ -333,7 +334,7 @@ async def test_an_unfinished_catch_up_does_not_forget_the_rest(gmail, fake, monk
 
 async def test_each_person_can_connect_an_inbox(queue, settings, fake, monkeypatch):
     sign_ins = SignIns(queue.pool, Fernet.generate_key().decode(), None)
-    config = GmailSettings(**{**settings.model_dump(), **CLIENT}, gmail_refresh_token="refresh")
+    config = EmailSettings(**{**settings.model_dump(), **CLIENT}, gmail_refresh_token="refresh")
     await for_email(queue, "sam@acme.test")
     await sign_ins.forget("sam@acme.test")
     opened = []

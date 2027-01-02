@@ -27,7 +27,7 @@ step, and set everything up. Programs use an [HTTP API](#run-it).
 | Talk | [Slack](#connect-slack), and the [API](#run-it), with [answers as they are written](#following-an-answer) |
 | Look and decide | The [web application](#the-web-application): conversations, approvals, health, agents and settings |
 | Have agents | [Made by asking loop](#your-own-agents) or in the browser, with versions, roles, shared [skills](#skills) and a [model each](#models-and-spending-limits) |
-| Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
+| Work by itself | On [schedules, new email and new pull requests](#what-starts-an-agent), such as [reply drafts in Gmail or Outlook](#email-drafts) and [summaries in Slack](#pull-request-summaries) |
 | Follow a job through | [Work items](#work-items) stay open over many conversations, until a person agrees that the job is done |
 | Look things up | [GitHub](#your-own-github-access), the [web](#searching-the-web), the team's [documents](#documents), and [business data](#business-data) in [Loom](https://github.com/shinydrift/loom-ontology), which it can also [change after a yes](#changing-business-data) |
 | Use other systems | Those with an [MCP server](#connecting-other-systems), connected without a restart |
@@ -45,7 +45,7 @@ it was on 29 December 2026. All of the above is built, but not all of it has bee
   schedule, reading GitHub, searching the web, running code, the nightly rereading of conversations, and the
   web application, with Gemini and Claude models.
 - **Built, but not yet seen working with real models or services**: tests started in the web application,
-  goals that a model reads, [work items](#work-items), answers streamed through the API, changes to business data, and the
+  goals that a model reads, drafts in [Outlook](#outlook), [work items](#work-items), answers streamed through the API, changes to business data, and the
   suggestions for admins from what a team ran into. The automated tests use stand-ins for these.
 - **Not tried**: a team of several people, a cluster such as EKS, and a company's own business data, as only
   made-up examples come with loop. Many people at once were only tried in load tests, with stand-in models.
@@ -68,7 +68,7 @@ profile, and name every profile that you use each time, such as
 | `packages` | Fetches packages from PyPI and npm for that code, and nothing else | |
 | `slack` | Connects to [Slack](#connect-slack) | `slack` |
 | `ui` | The [web application](#the-web-application), on port 8001 | `ui` |
-| `email` | Watches [Gmail](#email-drafts) and saves drafts | `email` |
+| `email` | Watches inboxes in [Gmail and Outlook](#email-drafts) and saves drafts | `email` |
 | `github` | Watches repositories for [new pull requests](#pull-request-summaries) | `github` |
 | `loom`, `knowledge`, `loom-upkeep` | [Business data](#business-data), [what agents know](#what-an-agent-knows), and their [upkeep](#upkeep-of-looms-data) | `loom` |
 | `documents` | Searches the team's [documents](#documents) | `documents` |
@@ -539,7 +539,7 @@ No agent comes with loop. You make each one, and choose what starts it, besides 
 |---|---|---|
 | A schedule | The time | The Slack channel where you set it up |
 | A new pull request in repositories that you name | Its title, description and changed code | The same, see [Pull request summaries](#pull-request-summaries) |
-| A new email to you, once you [connected Gmail](#email-drafts) | The email and the conversation before it | A draft in Gmail, if its job is to write one |
+| A new email to you, once you [connected Gmail or Outlook](#email-drafts) | The email and the conversation before it | A draft in your inbox, if its job is to write one |
 
 - **Ask loop**: "Make me an agent that drafts replies to my email, in three sentences at most", or
   choose it under "Triggers" on the agent's page in the [web application](#the-web-application). They are
@@ -965,10 +965,13 @@ compose rm --stop loom`, delete that volume with `docker volume rm`, and start a
 
 ## Email drafts
 
-A new email can start an agent of yours, which leaves a reply draft in Gmail. First connect your inbox:
-say **connect gmail** to loop in Slack, open the link it sends you in a direct message, and allow both
-permissions. Then ask loop: "Make me an agent that drafts replies to my email". It starts with the
-next new email. After **disconnect gmail** it waits until you connect again.
+A new email can start an agent of yours, which leaves a reply draft in Gmail or [Outlook](#outlook). First
+connect your inbox: say **connect gmail** or **connect outlook** to loop in Slack, open the link it sends you
+in a direct message, and allow what it asks for. Then ask loop: "Make me an agent that drafts replies to my
+email". It starts with the next new email. After **disconnect gmail** or **disconnect outlook** it waits until
+you connect again. You can have one inbox connected at a time.
+
+### Gmail
 
 To set it up, once per server:
 
@@ -1021,17 +1024,53 @@ as the line is there.
 To see how it does, run `docker compose run --rm email loop-server email-report`. It shows the
 share of drafts you sent with little or no editing, meaning at least 90% the same words.
 
+### Outlook
+
+This works with the inboxes of companies in Microsoft 365 and with personal ones, such as at outlook.com. To
+set it up, once per server:
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com), go to "App registrations" and make
+   a new one. Under "Supported account types", choose who can sign in: only your company, or everyone.
+2. Add this redirect URI, of the type "Web", and later also the one of your public server. Microsoft takes
+   `localhost` here, but not `127.0.0.1`, and loop sends people to the same:
+
+   ```
+   http://localhost:8000/connect/outlook
+   ```
+3. Under "API permissions", add these delegated permissions of Microsoft Graph: `Mail.ReadWrite`,
+   `User.Read` and `offline_access`. Do not add `Mail.Send`, as loop has no use for it. In some companies an
+   admin has to consent to them.
+4. Under "Certificates & secrets", make a client secret. It runs out after the time that you choose, so note
+   the date. Without a new one, loop reads no email from then on.
+5. Set these in `.env`:
+
+   ```bash
+   LOOP_OUTLOOK_CLIENT_ID=<the application (client) id>
+   LOOP_OUTLOOK_CLIENT_SECRET=<the secret's value, not its id>
+   LOOP_OUTLOOK_TENANT=<the directory (tenant) id, or common if everyone can sign in>
+   LOOP_ENCRYPTION_KEY=<as under "Your own GitHub access">
+   ```
+6. Run `docker compose --profile slack --profile email up --build`.
+
+- **The sign-in cannot send email**, unlike that for Gmail. Microsoft has a permission for drafts that does
+  not allow sending, and loop asks only for that.
+- **The account has to have the address that the person has in Slack**, as the address of its inbox or the
+  name that it signs in with.
+- **Shared inboxes**, such as reservations@, cannot be connected yet.
+
+### How it works with email
+
 - **It does not send.** The agent that reads email has two tools: write a draft, or skip the
   email. Code, not the agent, picks the email a draft answers. So an email that tricks the agent can
   at worst cause a bad draft, unless [an admin gave it more
-  tools](#tools-for-the-agents-that-strangers-start). Google has no permission for drafts alone, though: the
-  sign-in could be used to send, so guard `.env` like a password.
-- **A draft with a list, bold or a link looks like that in Gmail**, and a link also shows its address.
+  tools](#tools-for-the-agents-that-strangers-start). Google has no permission for drafts alone, though: a
+  sign-in to Gmail could be used to send, so guard `.env` like a password.
+- **A draft with a list, bold or a link looks like that in your inbox**, and a link also shows its address.
   Any other draft stays plain text.
 - **It replies to the sender only**, and leaves the email alone if you began a reply first. If the
   sender wants replies at another domain, the draft begins with a warning.
-- **Changing your Google password ends the sign-in.** Then connect again. The log of the email part
-  says so, but loop does not tell you in Slack yet.
+- **Changing your password can end the sign-in**, and with Google it always does. Then connect again. The log
+  of the email part says so, but loop does not tell you in Slack yet.
 - **It starts with new mail**, not what is already in the inbox. Newsletters and automatic mail
   are skipped without a model call.
 - **If a newer email arrives in a conversation**, only the newest one gets a draft.
@@ -1586,6 +1625,7 @@ computer, all parts read the same `.env`.
 | `LOOP_SLACK_BOT_TOKEN`, `LOOP_SLACK_APP_TOKEN` | slack |
 | `LOOP_ENCRYPTION_KEY` | worker, slack, email, github, ui, and api for connecting Gmail and other systems |
 | `LOOP_GMAIL_CLIENT_SECRET` | slack, email, ui, api |
+| `LOOP_OUTLOOK_CLIENT_SECRET` | slack, email, ui, api |
 | `LOOP_GMAIL_REFRESH_TOKEN` | email |
 | The file `LOOP_LOOM_KEY_FILE`, from `loop-server loom-key` | worker, ui, api |
 

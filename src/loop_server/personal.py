@@ -23,7 +23,7 @@ from loop_server.memory import BadNote, Memory, Note
 from loop_server.oauth import Failed
 from loop_server.questions import Asked, waiting
 from loop_server.schedules import SCHEDULE, Schedule
-from loop_server.signin import GITHUB, GMAIL, Code, SignInFailed, SignIns
+from loop_server.signin import GITHUB, MAIL, Code, SignInFailed, SignIns
 
 log = logging.getLogger(__name__)
 
@@ -85,17 +85,16 @@ class Personal:
             there = {row["service"]: row for row in await cur.fetchall()}
         ins = self.sign_ins
         missing = "" if ins else "Sign-ins are not set up on this server yet"
+        about = "New email can start an agent of yours, to draft replies"
         found = [
-            (
-                GMAIL,
-                "Gmail",
-                "New email can start an agent of yours, to draft replies",
-                "link",
-            ),
+            *((mail.key, mail.title, about, "link") for mail in MAIL.values()),
             (GITHUB, "GitHub", "Reads code, issues and pull requests, only for you", "code"),
         ]
         problems = {
-            GMAIL: missing or ("" if ins.gmail else "Not set up on this server yet"),
+            **{
+                key: missing or ("" if key in ins.mail else "Not set up on this server yet")
+                for key in MAIL
+            },
             GITHUB: missing or ("" if ins.github else "Not set up on this server yet"),
         }
         for one in await self.connections.all():
@@ -133,10 +132,13 @@ class Personal:
         if service == GITHUB:
             await self._begin_code(person)
             return None
-        if service == GMAIL:
-            if ins.gmail is None:
-                raise Refused("Gmail sign-in is not set up on this server yet.")
-            return await ins.start_link(person)
+        if service in MAIL:
+            if service not in ins.mail:
+                raise Refused(f"{MAIL[service].title} sign-in is not set up on this server yet.")
+            try:
+                return await ins.start_link(person, service)
+            except SignInFailed as error:
+                raise Refused(str(error)) from None
         connection = await self._connection(service)
         if connection.sign_in != "account":
             raise Refused(f"{connection.name} takes no such sign-in.")

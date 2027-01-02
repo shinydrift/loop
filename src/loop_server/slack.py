@@ -59,6 +59,7 @@ from loop_server.signin import (
     GITHUB,
     GMAIL,
     LINK_MINUTES,
+    MAIL,
     Code,
     SignInFailed,
     SignIns,
@@ -319,8 +320,8 @@ class Connecting:
     async def handle(
         self, change: str, service: str, person: str, user_id: str, place: dict[str, str]
     ) -> None:
-        if service == GMAIL:
-            await self._gmail(change, person, user_id, place)
+        if service in MAIL:
+            await self._inbox(change, service, person, user_id, place)
             return
         if self.sign_ins is None or self.sign_ins.github is None:
             await self._say(place, "GitHub sign-in is not set up on this server yet.")
@@ -346,23 +347,32 @@ class Connecting:
         task = asyncio.create_task(self._finish(person, code, private))
         self.waiting[person] = task
 
-    async def _gmail(self, change: str, person: str, user_id: str, place: dict[str, str]) -> None:
+    async def _inbox(
+        self, change: str, service: str, person: str, user_id: str, place: dict[str, str]
+    ) -> None:
+        mail = MAIL[service]
         if change == "disconnect":
             if self.sign_ins:
-                await self.sign_ins.drop_link(person, GMAIL)
-            if self.sign_ins and await self.sign_ins.forget(person, GMAIL):
+                await self.sign_ins.drop_link(person, service)
+            if self.sign_ins and await self.sign_ins.forget(person, service):
                 text = (
-                    "Your Gmail is disconnected, and I deleted the sign-in. To withdraw it at "
-                    "Google too, go to https://myaccount.google.com/connections."
+                    f"Your {mail.title} is disconnected, and I deleted the sign-in. To withdraw it "
+                    f"at {mail.company} too, go to {mail.withdraw}."
                 )
             else:
-                text = "Your Gmail is not connected, or only in the settings of the server."
+                text = f"Your {mail.title} is not connected"
+                # Without people's own sign-ins, Gmail's can be there.
+                text += ", or only in the settings of the server." if service == GMAIL else "."
             await self._say(place, text)
             return
-        if self.sign_ins is None or self.sign_ins.gmail is None:
-            await self._say(place, "Gmail sign-in is not set up on this server yet.")
+        if self.sign_ins is None or service not in self.sign_ins.mail:
+            await self._say(place, f"{mail.title} sign-in is not set up on this server yet.")
             return
-        link = await self.sign_ins.start_link(person)
+        try:
+            link = await self.sign_ins.start_link(person, service)
+        except SignInFailed as error:
+            await self._say(place, str(error))
+            return
         where = (
             " It only works in a browser on the computer that I run on." if self.is_local else ""
         )
@@ -370,13 +380,13 @@ class Connecting:
         private = place if place["channel"].startswith("D") else {"channel": user_id}
         await self._say(
             private,
-            f"To connect your Gmail, <{link}|sign in to Google as {person}> and allow both "
-            f"permissions. The link works once, for {LINK_MINUTES} minutes.{where} After that, new "
-            "email can start an agent of yours, such as one that drafts replies. I never send "
-            "an email.",
+            f"To connect your {mail.title}, <{link}|sign in to {mail.company} as {person}> and "
+            f"allow what it asks for. The link works once, for {LINK_MINUTES} minutes.{where} "
+            "After that, new email can start an agent of yours, such as one that drafts replies. "
+            "I never send an email.",
         )
         if private is not place:
-            await self._say(place, "I sent you a direct message to connect your Gmail.")
+            await self._say(place, f"I sent you a direct message to connect your {mail.title}.")
 
     async def handle_connection(
         self,
@@ -547,7 +557,8 @@ def make_app(
             text = await name_mentions(members, read_text(event))
             if not text:
                 return
-            if asked := re.fullmatch(r"(connect|disconnect) (github|gmail)[ .!]*", text, re.I):
+            own = "|".join((GITHUB, *MAIL))
+            if asked := re.fullmatch(rf"(connect|disconnect) ({own})[ .!]*", text, re.I):
                 change, service = asked[1].lower(), asked[2].lower()
                 await connecting.handle(change, service, person, user["id"], place)
                 return

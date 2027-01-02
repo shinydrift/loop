@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from loop_server.asking import can_be_asked
 from loop_server.config import ApiSettings
-from loop_server.connect import WithoutQuery, connection_router, gmail_router
+from loop_server.connect import WithoutQuery, connection_router, mail_router
 from loop_server.connections import make_connections
 from loop_server.custom import CustomAgents, Refused
 from loop_server.db import IdempotencyConflict, NotPending, Run, RunQueue, open_pool
@@ -295,8 +295,8 @@ def create_app(settings: ApiSettings, models: Models | None = None) -> FastAPI:
     app = FastAPI(title="loop", lifespan=lifespan)
 
     sign_ins = make_sign_ins(pool, settings)
-    if sign_ins and sign_ins.gmail:
-        app.include_router(gmail_router(settings, sign_ins))
+    for service in sign_ins.mail if sign_ins else ():
+        app.include_router(mail_router(settings, sign_ins, service))
     connections = make_connections(pool, settings, sign_ins)
     if sign_ins:
         app.include_router(connection_router(connections))

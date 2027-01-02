@@ -252,7 +252,7 @@ export function Triggers({
           isOn={isMail}
           about={
             isMail
-              ? "Each new email to you starts it. It can save a draft reply in Gmail, and never sends one. Only you see this agent, and it stays for email."
+              ? "Each new email to you starts it. It can save a draft reply in your inbox, and never sends one. Only you see this agent, and it stays for email."
               : "Each new email to you starts it, and it can save a draft reply. It then is for your email alone: only you see it, nothing else starts it, and you cannot switch this off again."
           }
           end={

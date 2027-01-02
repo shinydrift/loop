@@ -26,9 +26,9 @@ from loop_server.changes import Changes
 from loop_server.check import problem_with
 from loop_server.config import (
     ApiSettings,
+    EmailSettings,
     GitHubSettings,
     GmailClientSettings,
-    GmailSettings,
     Settings,
     SlackSettings,
     UiSettings,
@@ -37,16 +37,18 @@ from loop_server.connections import make_connections
 from loop_server.custom import Refused
 from loop_server.db import RunQueue, migrate, open_pool
 from loop_server.documents import make_documents
-from loop_server.gmail import Gmail, Inboxes, login
+from loop_server.gmail import Gmail, login
 from loop_server.goals import Goal, Goals
+from loop_server.inboxes import Inboxes
 from loop_server.knowledge import make_knowledge
 from loop_server.loom import Loom, make_loom, write_keys
 from loop_server.memory import BadNote, Memory
 from loop_server.models import Models, make_model
+from loop_server.outlook import Outlook
 from loop_server.people import as_person
 from loop_server.practice import Runner
 from loop_server.roles import ROLES, Role, Roles
-from loop_server.signin import GMAIL, make_sign_ins
+from loop_server.signin import GMAIL, OUTLOOK, make_sign_ins
 from loop_server.skills import make_skills
 from loop_server.slack import run_slack
 from loop_server.supervise import WATCHED
@@ -123,17 +125,30 @@ async def watch_github(settings: GitHubSettings) -> None:
         )
 
 
-async def watch_email(settings: GmailSettings) -> None:
+async def watch_email(settings: EmailSettings) -> None:
     stop = stop_on_signal()
     async with (
         open_pool(settings.database_url) as pool,
         aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=60)) as session,
     ):
+        sign_ins = make_sign_ins(pool, settings)
+
+        def gmail(token: str) -> Gmail:
+            return Gmail(session, settings, token)
+
+        def outlook(person: str) -> Outlook:
+            async def token() -> str:
+                renew = sign_ins.outlook.renew
+                return await sign_ins.token(person, OUTLOOK, "Outlook", renew)
+
+            return Outlook(session, token)
+
         inboxes = Inboxes(
             RunQueue(pool),
-            lambda token: Gmail(session, settings, token),
-            make_sign_ins(pool, settings),
+            gmail if settings.has_gmail else None,
+            sign_ins,
             settings.gmail_refresh_token.get_secret_value(),
+            outlook if settings.has_outlook else None,
         )
         await inboxes.serve(stop, settings.email_check_seconds, settings.poll_seconds)
 
@@ -370,7 +385,7 @@ def main() -> None:
     ui.add_argument("--port", type=int, default=8001)
     commands.add_parser("worker", help="run agents from the queue")
     commands.add_parser("slack", help="connect the agent to Slack")
-    commands.add_parser("email", help="watch the Gmail inbox and save reply drafts")
+    commands.add_parser("email", help="watch the connected inboxes and save reply drafts")
     commands.add_parser("github", help="watch GitHub for new pull requests")
     report = commands.add_parser("email-report", help="show how many drafts were sent as written")
     report.add_argument("--days", type=int, default=7)
@@ -426,7 +441,7 @@ def main() -> None:
     elif args.command == "slack":
         asyncio.run(serve_slack(SlackSettings()))
     elif args.command == "email":
-        asyncio.run(watch_email(GmailSettings()))
+        asyncio.run(watch_email(EmailSettings()))
     elif args.command == "github":
         asyncio.run(watch_github(GitHubSettings()))
     elif args.command == "email-report":
